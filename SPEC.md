@@ -1,17 +1,20 @@
-# Stand-in 1.0 (candidate)
+# Stand-in 1.0 (release candidate)
 
 Private draft, 2026-10-28. Stays private with the Hushporter repository until Ivan says otherwise.
 
 ## 0. Status
 
-This is the 1.0 candidate. It freezes when all of these hold, and section 0 will then say so:
+This is the 1.0 release candidate (2026-10-28). It freezes when all of these hold:
 
-- every question in section 14 decided (done);
-- the black-box suite (section 11) judges the reference `CONFORMS`, and judges a second implementation, written from
-  this text alone, `CONFORMS` too;
-- `selftest.sh` shows every broken copy of the reference failing the suite;
-- a second independent security review finds nothing left open;
-- the planted-value leak check passes over everything the suite produced, with its positive control.
+| Condition | State |
+| --- | --- |
+| Every question in section 14 decided | Met |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 34/34, MCP 5/5 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 34/34, MCP 5/5 (16.3) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 20 of 20 |
+| A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
+| The planted-value leak check passes with its positive control | Met |
+| Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
 
 Reference implementation: `protocol/poc/` (Node 22, no dependencies, no keychain). Second implementation: `protocol/impl-go/` (Go, written from this text alone, section 16.3). Hushporter's gate is the product
 implementation; section 12 says where it stands. Changes since 0.2: the name, query sites, Content-Type in `rqh`,
@@ -410,7 +413,7 @@ writes a receipt (section 9).
    Method override, on every request that carries a handle, whatever the key's rules (`method-override`): any
    header whose name contains `method` in any case, except `Access-Control-Request-Method`; a field named `_method`
    in the query, a form body or a multipart `name=`; a `_method` key at any depth of a JSON body (after JSON
-   unescaping). Field names are compared the way PHP reads them: percent-decoded, leading spaces dropped, a `[...]`
+   unescaping; a body nested deeper than 64 levels counts as an override). Field names are compared the way PHP reads them: percent-decoded, leading spaces dropped, a `[...]`
    suffix dropped, then space, `.` and `[` read as `_`, any case, so `.method` and `+.method` are `_method`. The body
    is searched as UTF-8 and again with NUL bytes removed, which is how UTF-16 text with ASCII names reads.
    Then the key's paths (`out-of-scope`), and every link of the grant: each link must have a detail for this key that
@@ -680,22 +683,22 @@ relies on is 2.0, with a new handle prefix (`sti2_`) so scanners can tell them a
 
 `node bench.mjs` in `protocol/poc`. Node 22.22, 4-core Xeon VM, receipts written to disk on every decision. These are
 the protocol's costs in a straightforward Node implementation; Hushporter's Swift gate has its own numbers from the
-Mac. Medians.
+Mac. Medians. The 1.0 rc column is after both reviews' fixes (method-override and body checks, the wider stream tail).
 
 | Operation | 0.1 | 0.2 | 1.0 rc | Why it moved |
 | --- | --- | --- | --- | --- |
-| Local decision, allowed, 10 keys | 13 us | 21 us | 21 us | Exact-target parse and the method-override check on every request |
+| Local decision, allowed, 10 keys | 13 us | 21 us | 22 us | Exact-target parse and the method-override check on every request |
 | Local decision, refused | 7 us | 8 us | 8 us | |
-| Remote, 1 link, chain seen before | 283 us | 206 us | 221 us | Verified-chain cache; one DPoP signature left to check |
-| Remote, 1 link, new chain | 283 us | 387 us | 390 us | `rqh` and the cache insert |
-| Remote, 4 links, chain seen before | 728 us | 317 us | 337 us | Cache |
-| Remote, 4 links, new chain | 728 us | 891 us | 874 us | Every link counts budgets and is checked against the request |
+| Remote, 1 link, chain seen before | 283 us | 206 us | 223 us | Verified-chain cache; one DPoP signature left to check |
+| Remote, 1 link, new chain | 283 us | 387 us | 386 us | `rqh` and the cache insert |
+| Remote, 4 links, chain seen before | 728 us | 317 us | 328 us | Cache |
+| Remote, 4 links, new chain | 728 us | 891 us | 848 us | Every link counts budgets and is checked against the request |
 | Making one DPoP proof (consumer) | 27 us | 29 us | 29 us | |
-| Scrub 1 MB, 1 key | 0.7 ms | 3.8 ms | 3.5 ms | One combined pattern is slower than a split for a single key |
+| Scrub 1 MB, 1 key | 0.7 ms | 3.8 ms | 3.3 ms | One combined pattern is slower than a split for a single key |
 | Scrub 1 MB, 10 keys | 6.7 ms | 3.7 ms | 3.6 ms | |
-| Scrub 1 MB, 50 keys | 33.8 ms | 6.4 ms | 6.8 ms | One pass for all keys and forms; 53.9 ms the 0.1 way with today's forms |
-| Scrub 1 MB of escape-dense JSON, 50 keys | | 18.8 ms | 18.5 ms | The decoded view works only when the text has `&`, `\`, `%` or NUL |
-| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | 499 us | The body now streams through the scrub instead of being buffered |
+| Scrub 1 MB, 50 keys | 33.8 ms | 6.4 ms | 6.8 ms | One pass for all keys and forms; 54.8 ms the 0.1 way with today's forms |
+| Scrub 1 MB of escape-dense JSON, 50 keys | | 18.8 ms | 19.1 ms | The decoded view works only when the text has `&`, `\`, `%` or NUL |
+| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | 473 us | The body now streams through the scrub instead of being buffered |
 
 The scrub does not grow with keys times forms: about 150 to 290 MB/s on plain text, 55 to 95 MB/s on JSON with an
 escape every 16 bytes. Hushporter's Swift `Scrubber.replaceAll` loops every needle over the text, the 0.1 shape, so

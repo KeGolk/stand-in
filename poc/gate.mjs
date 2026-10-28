@@ -63,8 +63,10 @@ const fieldName = k => {
   return n.replace(/[ .[]/g, '_').trim().toLowerCase()
 }
 const isOverride = k => fieldName(k) === '_method'
+// Deeper than 64 levels counts as an override: too deep to search is too deep to trust.
 function jsonKeys(v, depth = 0) {
-  if (!v || typeof v !== 'object' || depth > 64) return false
+  if (!v || typeof v !== 'object') return false
+  if (depth > 64) return true
   return Object.entries(v).some(([k, x]) => isOverride(k) || jsonKeys(x, depth + 1))
 }
 export function overridesMethod(headers, path, body) {

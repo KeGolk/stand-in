@@ -247,6 +247,7 @@ test('S1 no method override hides in a compressed or UTF-16 body, behind PHP nam
     [{ headers: [auth, form], body: Buffer.from('+.method=DELETE') }, 'method-override'],
     [{ headers: [auth, form], body: Buffer.from('_method[x]=DELETE') }, 'method-override'],
     [{ headers: [auth], body: Buffer.from('{"a":{"b":[{"\\u005fmethod":"DELETE"}]}}') }, 'method-override'],
+    [{ headers: [auth], body: Buffer.from('['.repeat(70) + '{"\\u005fmethod":"DELETE"}' + ']'.repeat(70)) }, 'method-override'],
     [{ headers: [auth], body: Buffer.from('--b\r\nContent-Disposition: form-data; name=".method"\r\n\r\nDELETE\r\n--b--') }, 'method-override'],
   ]) refused(await gate.decide(req({ host: 'api.example.com', path: '/v1/x', ...t })), code)
   assert.equal(asked, 0)
