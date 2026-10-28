@@ -1,4 +1,4 @@
-// Conformance cases C1 to C13 (ASU section 11), local consumer. Remote consumers are in grant.mjs.
+// Conformance cases C1 to C13 (Stand-in section 11), local consumer. Remote consumers are in grant.mjs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'

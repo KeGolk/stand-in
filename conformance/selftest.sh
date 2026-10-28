@@ -8,7 +8,7 @@ mutate() { # name file perl-expression
   rm -rf "$work/poc"; cp -R ../poc "$work/poc"
   perl -0pi -e "$3" "$work/poc/$2"
   if cmp -s "../poc/$2" "$work/poc/$2"; then echo "$1: mutation not applied"; bad=1; return; fi
-  if node run.mjs -- node "$work/poc/asu-gate.mjs" --config {config} > "$work/out.txt" 2>&1; then echo "$1: NOT caught"; bad=1
+  if node run.mjs -- node "$work/poc/standin-gate.mjs" --config {config} > "$work/out.txt" 2>&1; then echo "$1: NOT caught"; bad=1
   else echo "$1: caught ($(grep -c '^not ok' "$work/out.txt") cases failed$(grep -q 'hits FOUND\|hits [1-9]' "$work/out.txt" && echo ', leak found'))"; fi
 }
 bad=0

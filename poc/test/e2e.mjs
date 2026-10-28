@@ -1,7 +1,7 @@
 // C15: end to end over real sockets. An unmodified client talks to the swap point with a handle; a loopback upstream
-// stands in for the API, reflects what it received, and logs it (the positive control). With ASU_LEAK_DIR set, the
+// stands in for the API, reflects what it received, and logs it (the positive control). With STI_LEAK_DIR set, the
 // agent's view and the upstream log are written there for leakcheck.sh to grep, and the planted forms go to
-// $ASU_LEAK_DIR/plant (0600). Nothing here prints a value.
+// $STI_LEAK_DIR/plant (0600). Nothing here prints a value.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -13,7 +13,7 @@ import { serve } from '../server.mjs'
 import { forms } from '../scrub.mjs'
 import { plant, dir, truthy } from './helpers.mjs'
 
-const work = process.env.ASU_LEAK_DIR || dir()
+const work = process.env.STI_LEAK_DIR || dir()
 mkdirSync(join(work, 'agent'), { recursive: true }); mkdirSync(join(work, 'upstream'), { recursive: true })
 const value = plant()
 writeFileSync(join(work, 'plant'), forms(value).filter(f => !f.includes('\0')).join('\n') + '\n', { mode: 0o600 })
@@ -49,8 +49,8 @@ async function agentSees(path, init = {}) {
 }
 
 test('C15 an unmodified client uses the key through its base URL and never sees it', async () => {
-  const { r: m } = await agentSees('/.well-known/asu')
-  const manifest = await fetch(base + '/.well-known/asu').then(x => x.json())
+  const { r: m } = await agentSees('/.well-known/stand-in')
+  const manifest = await fetch(base + '/.well-known/stand-in').then(x => x.json())
   assert.equal(m.status, 200)
   const k = manifest.keys[0]
   assert.equal(k.base_url, 'https://gate.example/api.example.com')
@@ -62,15 +62,15 @@ test('C15 an unmodified client uses the key through its base URL and never sees 
   truthy(!forms(value).some(f => ok.view.includes(f)), 'a form of the value reached the agent')
 
   const dead = await agentSees('/api.example.com/v1/dead', auth)
-  assert.equal(dead.r.headers.get('asu-notice'), 'key-rejected EXAMPLE_KEY')
+  assert.equal(dead.r.headers.get('sti-notice'), 'key-rejected EXAMPLE_KEY')
 
   const moved = await agentSees('/api.example.com/v1/redirect', auth)
   assert.equal(moved.r.status, 302, 'redirects go back to the client, never followed with the secret')
 
   const no = await agentSees('/evil.example/x', auth)
   assert.equal(no.r.status, 403)
-  assert.equal(no.r.headers.get('asu-refusal'), 'host-not-bound')
-  assert.equal(JSON.parse(no.text).type, 'urn:asu:refusal:host-not-bound')
+  assert.equal(no.r.headers.get('sti-refusal'), 'host-not-bound')
+  assert.equal(JSON.parse(no.text).type, 'tag:ivanm.dev,2026:stand-in:refusal:host-not-bound')
 
   copyFileSync(receiptsPath, join(work, 'agent', 'receipts.jsonl'))
   const up = readFileSync(join(work, 'upstream', 'log.txt'), 'utf8')

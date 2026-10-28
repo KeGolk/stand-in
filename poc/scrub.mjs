@@ -1,4 +1,4 @@
-// Response duty (ASU section 7.5): an upstream that reflects the secret (an echo endpoint, an error that quotes the
+// Response duty (Stand-in section 7.5): an upstream that reflects the secret (an echo endpoint, an error that quotes the
 // header) must not hand it to the agent. The forms are Hushporter's (VaultCore/Scrub.swift): plain; JSON-escaped
 // once and twice, with or without `\/`; percent-encoded the RFC 3986 way and the encodeURIComponent way, in either
 // hex case, with `+` for a space; hex in both cases; standard and URL-safe base64, whole and at all three alignments.

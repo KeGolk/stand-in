@@ -1,4 +1,4 @@
-// Property tests. Seeded, so a failure names the seed that reproduces it: ASU_SEED=<n> node --test test/fuzz.mjs.
+// Property tests. Seeded, so a failure names the seed that reproduces it: STI_SEED=<n> node --test test/fuzz.mjs.
 // They check safety properties independently of how the gate reaches its decisions.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,7 +11,7 @@ import { mint } from '../handle.mjs'
 import { scrub, forms } from '../scrub.mjs'
 import { plainPath, normalizeHost } from '../gate.mjs'
 
-const SEED = Number(process.env.ASU_SEED ?? 20261028)
+const SEED = Number(process.env.STI_SEED ?? 20261028)
 function rng(seed) {
   let a = seed >>> 0
   const next = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -38,7 +38,7 @@ test(`P1 no request, however built, gets a value attached outside its policy (se
     const headers = []
     if (near ? r.chance(0.97) : r.chance(0.85)) headers.push(near && r.chance(0.7) ? ['Authorization', `Bearer ${r.pick([H.gh, H.oa])}`]
       : [r.pick(['Authorization', 'authorization', 'AUTHORIZATION', 'X-Api-Key', 'Proxy-Authorization']), auth()])
-    if (r.chance(near ? 0.08 : 0.15)) headers.push([r.pick(['X-HTTP-Method-Override', 'X-Debug', 'Cookie', 'ASU-Reason']), r.pick(['DELETE', hv(), 'x'])])
+    if (r.chance(near ? 0.08 : 0.15)) headers.push([r.pick(['X-HTTP-Method-Override', 'X-Debug', 'Cookie', 'STI-Reason']), r.pick(['DELETE', hv(), 'x'])])
     const body = Buffer.from(near && r.chance(0.8) ? '' : r.pick(['', '{"a":1}', `{"t":"${hv()}"}`, '_method=DELETE', '{"_method":"DELETE"}']))
     const host = near && r.chance(0.7) ? r.pick(['api.github.com', 'api.openai.com', 'API.GitHub.com.']) : r.pick(hosts)
     const method = near && r.chance(0.7) ? r.pick(['GET', 'POST']) : r.pick(methods)

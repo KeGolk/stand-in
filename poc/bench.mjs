@@ -34,7 +34,7 @@ console.log(`node ${process.version}, ${cpus()[0].model}, ${cpus().length} cores
 const custodian = { id: 'https://custodian.example', ...newKey() }
 const gate = new Gate({
   audience: 'https://gate.example', anchor: { id: custodian.id, jwk: custodian.jwk },
-  receipts: new Receipts(join(mkdtempSync(join(tmpdir(), 'asu-bench-')), 'r.jsonl')),
+  receipts: new Receipts(join(mkdtempSync(join(tmpdir(), 'standin-bench-')), 'r.jsonl')),
   keys: [{ name: 'GITHUB_TOKEN', value: plant(), locations: ['https://api.github.com'], actions: ['GET'], paths: ['/repos/'] },
     ...Array.from({ length: 9 }, (_, i) => ({ name: `KEY_${i}`, value: plant(), locations: [`https://api${i}.example.com`] }))],
 })

@@ -1,10 +1,10 @@
-// Use grants (ASU section 5.3): what a consumer far from the custodian may do with a key, as RFC 9396
+// Use grants (Stand-in section 5.3): what a consumer far from the custodian may do with a key, as RFC 9396
 // authorization_details of type "secret_use", in an ES256 JWS bound to the holder's key. A holder can narrow a grant
 // offline for a sub-agent (the shape of draft-niyikiza-oauth-attenuating-agent-tokens); it can never widen one.
 import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u } from './jose.mjs'
 import { randomUUID } from 'node:crypto'
 
-export const TYP = 'asu-grant+jwt'
+export const TYP = 'sti-grant+jwt'
 const MAX_LINKS = 5, MAX_BYTES = 16384
 const APPROVAL = ['none', 'writes', 'each']
 const tpURI = jwk => `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${thumbprint(jwk)}`

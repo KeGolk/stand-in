@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the ASU conformance cases against an implementation:
+// Runs the Stand-in conformance cases against an implementation:
 //   node run.mjs                                   the Node reference in ../poc
 //   node run.mjs -- ./my-gate --config {config}    any other; "{config}" becomes the config path
 //   node run.mjs --only C1,C9 -- ...               some cases
@@ -17,7 +17,7 @@ import { cases, keysA, Failed } from './cases.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const argv = process.argv.slice(2)
 const dash = argv.indexOf('--')
-const command = dash >= 0 ? argv.slice(dash + 1) : ['node', join(here, '..', 'poc', 'asu-gate.mjs'), '--config', '{config}']
+const command = dash >= 0 ? argv.slice(dash + 1) : ['node', join(here, '..', 'poc', 'standin-gate.mjs'), '--config', '{config}']
 const only = argv.includes('--only') ? new Set(argv[argv.indexOf('--only') + 1].split(',')) : null
 
 const work = scratch()
@@ -29,7 +29,7 @@ const views = []
 
 async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL = 0 }) {
   const config = {
-    asu_harness: 1, audience: `https://${name.toLowerCase()}.gate.example`, relay, test_control: true, upstream: up.url,
+    standin_harness: 1, audience: `https://${name.toLowerCase()}.gate.example`, relay, test_control: true, upstream: up.url,
     custodian: { id: custodian.id, jwk: custodian.jwk },
     approver: { url: approver.url, device_keys: deviceKeys },
     receipts: { path: join(work.dir, `receipts-${name}.jsonl`), key_hex: randomBytes(32).toString('hex') },
@@ -46,12 +46,12 @@ async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL 
       try { text = await r.text() } catch { cut = true }
       const view = `${r.status}\n${[...r.headers].map(([h, v]) => `${h}: ${v}`).join('\n')}\n\n${text}`
       if (!quiet || views.length < 5000) views.push(view)
-      return { status: r.status, headers: r.headers, text, view, cut, refusal: r.headers.get('asu-refusal') ?? undefined }
+      return { status: r.status, headers: r.headers, text, view, cut, refusal: r.headers.get('sti-refusal') ?? undefined }
     },
-    async manifest() { const r = await fetch(proc.url + '/.well-known/asu'); const t = await r.text(); views.push(t); return JSON.parse(t) },
+    async manifest() { const r = await fetch(proc.url + '/.well-known/stand-in'); const t = await r.text(); views.push(t); return JSON.parse(t) },
     async handle(n) { return (await inst.manifest()).keys.find(k => k.name === n)?.handle },
-    async control(what, body = {}) { const r = await fetch(`${proc.url}/.asu-test/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (r.status !== 200) throw new Failed(`control ${what} answered ${r.status}`); return r.json() },
-    async statement(jws) { const r = await fetch(`${proc.url}/.well-known/asu/statements`, { method: 'POST', body: jws }); views.push(await r.text()); return { status: r.status } },
+    async control(what, body = {}) { const r = await fetch(`${proc.url}/.sti-test/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (r.status !== 200) throw new Failed(`control ${what} answered ${r.status}`); return r.json() },
+    async statement(jws) { const r = await fetch(`${proc.url}/.well-known/stand-in/statements`, { method: 'POST', body: jws }); views.push(await r.text()); return { status: r.status } },
   }
   return inst
 }

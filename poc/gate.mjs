@@ -1,5 +1,5 @@
-// The reference swap point (ASU section 7). Holds values in memory only, decides every request fail closed, and
-// writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are ASU's.
+// The reference swap point (Stand-in section 7). Holds values in memory only, decides every request fail closed, and
+// writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are Stand-in's.
 import { createHash } from 'node:crypto'
 import { find, mint } from './handle.mjs'
 import { verifyChain, allows, under } from './grant.mjs'
@@ -17,7 +17,7 @@ const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
 const sha = b => createHash('sha256').update(b).digest('hex')
 
 export function refusal(code, detail) {
-  return { refuse: { status: REFUSALS[code], code, problem: { type: `urn:asu:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
+  return { refuse: { status: REFUSALS[code], code, problem: { type: `tag:ivanm.dev,2026:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
 }
 
 // Lowercase, no trailing dots, ASCII letters, digits, dots and dashes only, optional port. null = refuse.
@@ -85,7 +85,7 @@ export class Gate {
   #seq = {}              // highest statement seq accepted, by type
 
   // `approverKeys`: public P-256 keys of the user's devices (0.2). When set, an approval counts only as a signed
-  // `asu-approval+jwt` from one of them. `handleTTL`: seconds a handle lives before `rotate` must mint a new one.
+  // `sti-approval+jwt` from one of them. `handleTTL`: seconds a handle lives before `rotate` must mint a new one.
   // `publicURL`: where remote consumers reach this swap point; DPoP proofs must name it. Defaults to the audience.
   constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date() }) {
     Object.assign(this, { audience, publicURL, anchor, approver, approverKeys, handleTTL, receipts, clock, proofs: new ProofChecker() })
@@ -101,8 +101,10 @@ export class Gate {
         if (u.protocol !== 'https:' || !h || u.pathname !== '/' || u.search || u.username) throw new Error(`${k.name}: bad location ${l}`)
         return `https://${h}`
       })
-      const site = { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site }
-      if (!site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
+      // Two kinds of site (section 5.2): a header with a template, or one query parameter (Google's `key=`).
+      const site = k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site }
+      if (site.query !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(site.query)) throw new Error(`${k.name}: a query site names one plain parameter`)
+      if (site.query === undefined && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
       if (!/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
       const key = { approval: 'none', actions: [], paths: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()) }
       this.#keys.set(k.name, key)
@@ -120,11 +122,11 @@ export class Gate {
     if (!this.anchor) throw new Error('this swap point has no custodian')
     const { header, claims } = verifyJWS(jws, this.anchor.jwk)
     const now = this.clock().getTime() / 1000
-    if (!['asu-revocation+jwt', 'asu-devices+jwt'].includes(header.typ)) throw new Error('not a custodian statement')
+    if (!['sti-revocation+jwt', 'sti-devices+jwt'].includes(header.typ)) throw new Error('not a custodian statement')
     if (claims.iss !== this.anchor.id || claims.aud !== this.audience) throw new Error('statement is for another swap point')
     if (!(Math.abs(now - claims.iat) <= 300)) throw new Error('statement is stale')
     if (!Number.isInteger(claims.seq) || claims.seq <= (this.#seq[header.typ] ?? -1)) throw new Error('statement is older than one already taken')
-    if (header.typ === 'asu-revocation+jwt') {
+    if (header.typ === 'sti-revocation+jwt') {
       if (!Array.isArray(claims.revoked) || claims.revoked.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti')
       for (const j of claims.revoked) this.#revoked.add(j)
     } else {
@@ -152,13 +154,13 @@ export class Gate {
   // Revoking a grant link revokes every grant derived from it, at once.
   revoke(jti) { this.#revoked.add(jti) }
 
-  // What any agent may read (ASU section 6): names, handles, where they go and the limits. Never a value.
+  // What any agent may read (Stand-in section 6): names, handles, where they go and the limits. Never a value.
   // Reading it mints a new handle for any key whose handle has expired.
   manifest() {
     const now = this.clock().getTime() / 1000
     for (const k of this.#keys.values()) if (k.handleExp && now >= k.handleExp) this.rotate(k.name)
     return {
-      asu: '0.3', audience: this.audience, receipt_jwk: this.receiptSigner.jwk,
+      stand_in: '1.0', audience: this.audience, receipt_jwk: this.receiptSigner.jwk,
       keys: [...this.#keys.values()].map(k => ({
         name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
         limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
@@ -193,7 +195,7 @@ export class Gate {
       let v
       try { v = verifyJWS(jws, jwk) } catch { continue }
       const c = v.claims
-      if (v.header.typ !== 'asu-approval+jwt') return 'not an approval'
+      if (v.header.typ !== 'sti-approval+jwt') return 'not an approval'
       if (c.aud !== this.audience) return 'the approval is for another swap point'
       if (!(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
       for (const [j, t] of this.#approvals) if (now - t > 600_000) this.#approvals.delete(j)
@@ -232,16 +234,25 @@ export class Gate {
 
     // A handle belongs in exactly one place, the site of its key. Anywhere else, something is steering the request.
     if (find(body.toString('utf8')).length) return this.#refuse('handle-outside-site', 'a handle is in the body', ctx)
-    if (find(req.path).length) return this.#refuse('handle-outside-site', 'a handle is in the URL', ctx)
     const placed = req.headers.flatMap(([h, v]) => find(v).map(f => ({ header: h, value: v, ...f })))
-    if (placed.length > 1) return this.#refuse('one-handle', 'one handle per request', ctx)
+    const inURL = find(req.path)
+    if (placed.length + inURL.length > 1) return this.#refuse('one-handle', 'one handle per request', ctx)
+    if (inURL.length) {
+      // In the URL only as one whole query parameter, and only for a key whose site is that parameter.
+      const [pathPart, query = ''] = req.path.split(/\?(.*)/s)
+      const params = query.split('&'), at = params.findIndex(x => find(x).length)
+      const qk = this.#keys.get(this.#handles.get(inURL[0].handle)?.name)
+      if (!qk?.site.query || find(pathPart).length || at < 0) return this.#refuse('handle-outside-site', 'a handle is in the URL', ctx)
+      placed.push({ query: true, param: params[at], at, params, pathPart, ...inURL[0] })
+    }
 
     let leaf = null
     if (req.remote) {
       try {
         leaf = this.#verified(req.remote.grant, now / 1000)
         // The URL the proof must name is the gate's own, built from what it checked, never one the caller passes.
-        this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, now: now / 1000 })
+        const contentType = req.headers.find(([h]) => h.toLowerCase() === 'content-type')?.[1] ?? ''
+        this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, contentType, now: now / 1000 })
       } catch (e) { return this.#refuse('consumer-proof', e.message, ctx) }
       ctx.consumer = `grant:${leaf.sub}:${leaf.jti}`
     }
@@ -249,7 +260,7 @@ export class Gate {
       // Nothing to attach. A remote consumer may not use the swap point as an open proxy even to bound hosts.
       if (leaf) return this.#refuse('out-of-grant', 'a remote request must use a handle', ctx)
       this.#log({ ...ctx, decision: 'forward', name: null, exposure: 'none' })
-      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^asu-/i.test(h)), name: null } }
+      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^sti-/i.test(h)), name: null } }
     }
 
     const p = placed[0]
@@ -259,8 +270,13 @@ export class Gate {
     if (!k) return this.#refuse('unknown-handle', 'this swap point did not issue that handle, or it was rotated', ctx)
     ctx.name = name
     if (h.exp && now / 1000 >= h.exp) return this.#refuse('expired', `this handle for ${name} expired; read the manifest again`, ctx)
-    if (p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
-    if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)
+    if (k.site.query !== undefined) {
+      if (!p.query) return this.#refuse('handle-outside-site', `${name} goes only in the query parameter ${k.site.query}`, ctx)
+      if (p.param !== `${k.site.query}=${k.site.prefix}${k.handle}`) return this.#refuse('site-shape', `the query must hold exactly ${k.site.query}=<handle>`, ctx)
+    } else {
+      if (p.query || p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
+      if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)
+    }
     if (!k.locations.includes(origin)) return this.#refuse('not-bound-here', `${name} is not bound to ${host}`, ctx)
     if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
     const pathOnly = req.path.split('?')[0]
@@ -323,7 +339,12 @@ export class Gate {
     }
 
     try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body) }) } catch { return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
-    const headers = req.headers.filter(([h]) => !/^asu-/i.test(h) && h.toLowerCase() !== p.header.toLowerCase())
+    if (p.query) {
+      const params = [...p.params]
+      params[p.at] = `${k.site.query}=${encodeURIComponent(k.value)}`
+      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: req.headers.filter(([h]) => !/^sti-/i.test(h)), name } }
+    }
+    const headers = req.headers.filter(([h]) => !/^sti-/i.test(h) && h.toLowerCase() !== p.header.toLowerCase())
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
     headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
     return { forward: { url: origin + req.path, headers, name } }

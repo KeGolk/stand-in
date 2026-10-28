@@ -1,6 +1,6 @@
 # protocol/
 
-A draft open protocol, Agent Secret Use (ASU) 0.2, for agents that use secrets they never hold. Hushporter is its
+A draft open protocol, Stand-in 0.2, for agents that use secrets they never hold. Hushporter is its
 reference implementation. Private until Ivan says public.
 
 - `SPEC.md`: the draft: threat model, objects, wire format, decision order, refusals, approval, receipts,

@@ -25,7 +25,7 @@ test('C16 with device keys set, only a fresh approval signed by one of them, for
   const go = () => gate.decide(req({ host: 'api.example.com', headers: [['Authorization', `Bearer ${handle('K')}`]] }))
   assert.ok((await go()).forward)
   const line = readFileSync(gate.receipts.path, 'utf8').trim().split('\n').map(JSON.parse).at(-1)
-  assert.equal(peekJWS(line.approval).header.typ, 'asu-approval+jwt', 'the receipt carries the signed approval, checkable later')
+  assert.equal(peekJWS(line.approval).header.typ, 'sti-approval+jwt', 'the receipt carries the signed approval, checkable later')
 
   const cases = [
     c => ({ decision: 'allow', digest: c.digest }),                                                              // unsigned

@@ -10,17 +10,18 @@ export function htu(url) {
   return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${u.pathname}`
 }
 
-// ASU's addition to RFC 9449 (after the 0.1 review): `rqh` binds the rest of the request, so a proof captured in
+// Stand-in's addition to RFC 9449 (after the 0.1 review): `rqh` binds the rest of the request, so a proof captured in
 // flight cannot carry another query or body. It is base64url SHA-256 of the JSON array
-// [method, path with query, hex SHA-256 of the body]. Headers stay unbound: SDKs add their own, and the gate sets the
-// one that matters.
-export function requestHash(method, url, body = Buffer.alloc(0)) {
+// [method, path with query, hex SHA-256 of the body, Content-Type lowercased and trimmed or ""]. Content-Type is in
+// because a server reads the same bytes differently by it; other headers stay unbound: SDKs add their own, and the
+// gate sets the one that matters.
+export function requestHash(method, url, body = Buffer.alloc(0), contentType = '') {
   const u = new URL(url)
-  return sha256u(JSON.stringify([method.toUpperCase(), u.pathname + u.search, createHash('sha256').update(body).digest('hex')]))
+  return sha256u(JSON.stringify([method.toUpperCase(), u.pathname + u.search, createHash('sha256').update(body ?? Buffer.alloc(0)).digest('hex'), String(contentType).trim().toLowerCase()]))
 }
 
-export function prove({ key, method, url, chain, body, now = Date.now() / 1000 }) {
-  return signJWS({ typ: 'dpop+jwt', jwk: key.jwk }, { htm: method.toUpperCase(), htu: htu(url), rqh: requestHash(method, url, body), iat: Math.floor(now), jti: randomUUID(), ath: sha256u(chain) }, key.privateKey)
+export function prove({ key, method, url, chain, body, contentType = '', now = Date.now() / 1000 }) {
+  return signJWS({ typ: 'dpop+jwt', jwk: key.jwk }, { htm: method.toUpperCase(), htu: htu(url), rqh: requestHash(method, url, body, contentType), iat: Math.floor(now), jti: randomUUID(), ath: sha256u(chain) }, key.privateKey)
 }
 
 export class ProofChecker {
@@ -28,7 +29,7 @@ export class ProofChecker {
   constructor({ window = 60, remember = 300 } = {}) { this.window = window; this.remember = remember }
 
   // Throws the reason unless the proof is fresh, unused, for this request, and signed by `holder`.
-  check(proof, { holder, method, url, chain, body, now = Date.now() / 1000 }) {
+  check(proof, { holder, method, url, chain, body, contentType = '', now = Date.now() / 1000 }) {
     const { header } = peekJWS(proof)
     if (header.typ !== 'dpop+jwt' || !header.jwk) throw new Error('not a DPoP proof')
     if (thumbprint(header.jwk) !== thumbprint(holder)) throw new Error('DPoP key is not the grant holder')
@@ -36,7 +37,7 @@ export class ProofChecker {
     if (claims.htm !== method.toUpperCase()) throw new Error('DPoP proof is for another method')
     if (claims.htu !== htu(url)) throw new Error('DPoP proof is for another URL')
     if (claims.ath !== sha256u(chain)) throw new Error('DPoP proof is for another grant')
-    if (claims.rqh !== requestHash(method, url, body)) throw new Error('DPoP proof is for another query or body')
+    if (claims.rqh !== requestHash(method, url, body, contentType)) throw new Error('DPoP proof is for another query, body or content type')
     if (typeof claims.iat !== 'number' || Math.abs(now - claims.iat) > this.window) throw new Error('DPoP proof too old or from the future')
     if (typeof claims.jti !== 'string' || !claims.jti || claims.jti.length > 128) throw new Error('DPoP proof has no jti')
     for (const [j, t] of this.#seen) if (now - t > this.remember) this.#seen.delete(j)

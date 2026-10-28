@@ -1,4 +1,4 @@
-// Use receipts (ASU section 9): one value-free JSON line per decision, each carrying a hash of the line before,
+// Use receipts (Stand-in section 9): one value-free JSON line per decision, each carrying a hash of the line before,
 // written before the request goes out. An edited, removed or reordered line breaks the chain.
 //
 // After the 0.1 review: a plain SHA-256 chain can be recomputed by anyone who can write the file, and a cut at the
@@ -23,7 +23,7 @@ export class Receipts {
     }
     // Strings an agent controls lose CR and LF so one entry is always one line.
     const clean = Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, typeof v === 'string' ? v.replace(/[\r\n]/g, ' ') : v]))
-    const line = JSON.stringify({ v: 'asu1', n: this.n, ts: new Date().toISOString(), ...clean, prev: this.last })
+    const line = JSON.stringify({ v: 'sti1', n: this.n, ts: new Date().toISOString(), ...clean, prev: this.last })
     appendFileSync(this.path, line + '\n', { mode: 0o600 })
     this.last = link(this.key, line)
     this.n++
@@ -48,18 +48,18 @@ export function verify(text, { key = null, head = null } = {}) {
   return -1
 }
 
-// Exportable receipts (section 9.1): lines `from` to `to` (by `n`), exactly as written, with an `asu-export+jwt`
+// Exportable receipts (section 9.1): lines `from` to `to` (by `n`), exactly as written, with an `sti-export+jwt`
 // from the swap point's receipt key over their SHA-256. Anyone with the manifest's `receipt_jwk` can check that the
 // swap point wrote these lines; the HMAC key never leaves it.
 export function exportReceipts({ path, from, to, signer, issuer, now = Date.now() / 1000 }) {
   const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean).filter(l => { const n = JSON.parse(l).n; return n >= from && n <= to })
-  const jws = signJWS({ typ: 'asu-export+jwt' }, { iss: issuer, from, to, count: lines.length, lines_sha256: sha256u(lines.join('\n')), iat: Math.floor(now) }, signer.privateKey)
+  const jws = signJWS({ typ: 'sti-export+jwt' }, { iss: issuer, from, to, count: lines.length, lines_sha256: sha256u(lines.join('\n')), iat: Math.floor(now) }, signer.privateKey)
   return { lines, jws }
 }
 
 export function verifyExport({ lines, jws }, jwk) {
   const { header, claims } = verifyJWS(jws, jwk)
-  if (header.typ !== 'asu-export+jwt') throw new Error('not a receipt export')
+  if (header.typ !== 'sti-export+jwt') throw new Error('not a receipt export')
   if (claims.count !== lines.length || claims.lines_sha256 !== sha256u(lines.join('\n'))) throw new Error('the lines are not the ones signed')
   const ns = lines.map(l => JSON.parse(l).n)
   if (ns.some((n, i) => n !== claims.from + i) || ns.at(-1) !== claims.to) throw new Error('the lines are not a whole run')

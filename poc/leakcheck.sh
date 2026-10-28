@@ -1,5 +1,5 @@
 #!/bin/bash
-# Planted-value leak check for the ASU reference swap point. Runs the end-to-end case with a random value, then
+# Planted-value leak check for the Stand-in reference swap point. Runs the end-to-end case with a random value, then
 # greps every form of it over what the agent saw, the receipts, and the Claude transcripts. The upstream log is the
 # positive control: it must hold the value, or the check proves nothing. `--mutant` runs the same check on a copy
 # whose scrub does nothing, and passes only if the check catches it. Prints counts and file names only.
@@ -22,7 +22,7 @@ if [ "${1:-}" = "--mutant" ]; then
   src="$work/src"
 fi
 status=0
-(cd "$src" && ASU_LEAK_DIR="$work" node --test test/e2e.mjs) > "$work/test.log" 2>&1 || status=$?
+(cd "$src" && STI_LEAK_DIR="$work" node --test test/e2e.mjs) > "$work/test.log" 2>&1 || status=$?
 [ -s "$work/plant" ] || { echo "no plant file"; exit 1; }
 
 agent=$(grep -rlF -f "$work/plant" "$work/agent" || true)

@@ -1,4 +1,4 @@
-# Agent Secret Use (ASU) 0.2
+# Stand-in 0.2
 
 Draft, private, 2026-10-28. Working name. 0.2 adds signed approvals, one grant per agent, revocation, shared
 budgets and handle expiry, and closes the findings of the 0.1 adversarial review (section 16). Reference implementation: Hushporter (gate, relay, MCP server). Proof of
@@ -6,14 +6,14 @@ concept and conformance cases: `protocol/poc/` (Node 22, no dependencies, no key
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in BCP 14 (RFC 2119, RFC 8174).
 
-## 1. What ASU is
+## 1. What Stand-in is
 
-ASU lets an AI agent use an API key, token or password that it never holds. The agent gets a **handle**, a string
+Stand-in lets an AI agent use an API key, token or password that it never holds. The agent gets a **handle**, a string
 that stands where the secret would stand in a request. A **swap point** that the user controls replaces the handle
 with the real value only in the one place the key's policy names, only for the hosts it names, after any approval
 the policy asks for, and writes a receipt first. Responses come back with the value scrubbed out.
 
-ASU is a profile, not a new security system. It composes RFC 9396 (authorization details), RFC 9449 (DPoP),
+Stand-in is a profile, not a new security system. It composes RFC 9396 (authorization details), RFC 9449 (DPoP),
 RFC 7515 and 7638 (JWS, thumbprints), RFC 9457 (problem details) and the offline narrowing pattern of
 draft-niyikiza-oauth-attenuating-agent-tokens. What it adds is the part none of them define: how an unmodified
 client uses a legacy static secret at a swap point, and what every swap point must refuse, scrub and record.
@@ -41,11 +41,11 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | 1Password Environments for NVIDIA OpenShell | Docs, undated | Gateway outside the sandbox swaps placeholders, bound to host and port, read-only unless writes are allowed | Hushporter's shape, inside one sandbox product, no published format |
 | draft-das-agent-credential-privacy-00 | Individual, Informational, 26 Oct 2026 | Same goal: the agent never receives the raw secret; a credential custodian; use bound to operation, resource and recipient | Requirements, not a wire format |
 | draft-lee-wimse-local-tool-call-proof-01 | Individual, 12 Oct 2026 | A call authority outside the agent signs a single-use digest of each MCP tool call in `_meta` | Tool calls, not upstream secrets; a good fit for wrapped MCP servers |
-| Agent payments: AP2 v0.2, Mastercard Verifiable Intent v0.1, ACP, Stripe `spt_`, Visa | Specs and previews, 2026 | The card number never reaches the agent; the user's device key signs a mandate whose `cnf` is the agent's key; constraints on merchant, amount, expiry | Payment-shaped; the closest working analogue of ASU's grants |
+| Agent payments: AP2 v0.2, Mastercard Verifiable Intent v0.1, ACP, Stripe `spt_`, Visa | Specs and previews, 2026 | The card number never reaches the agent; the user's device key signs a mandate whose `cnf` is the agent's key; constraints on merchant, amount, expiry | Payment-shaped; the closest working analogue of Stand-in's grants |
 | Cedar (AWS AgentCore Policy) | Open source language, in use for agent tool calls | Expressive policy | A language for the policy, not for using a key |
 
 The gap is narrow and real: **using a secret that the upstream will never stop asking for, from a client that will
-never change, without the client holding it.** That is what ASU specifies. Everything else it borrows.
+never change, without the client holding it.** That is what Stand-in specifies. Everything else it borrows.
 
 ## 3. Roles
 
@@ -91,9 +91,9 @@ the value, and side channels in response timing or size.
 | G7 Spending is bounded and visible | Methods, paths, rate, quota, hours, expiry; approval bound to one request digest; receipts first | 5.3, 8, 9 |
 | G8 Every use is accountable | Keyed, numbered, value-free receipts written before the request leaves, with a head kept outside the log; no receipt, no request | 9 |
 
-### 4.4 What ASU does not stop
+### 4.4 What Stand-in does not stop
 
-- Misuse inside the grant. An injected agent can still call the allowed host with the allowed methods. ASU bounds
+- Misuse inside the grant. An injected agent can still call the allowed host with the allowed methods. Stand-in bounds
   and records it; approval (section 8) is the answer for anything costly.
 - An upstream that echoes the value in a form the scrub does not know and the decoded view (7.5) does not undo:
   reversed, split across responses, encrypted, or in a binary encoding.
@@ -104,17 +104,17 @@ the value, and side channels in response timing or size.
 ### 5.1 Handle
 
 ```
-handle  = "asu1_" name "_" random check
+handle  = "sti1_" name "_" random check
 name    = UPALPHA *63( UPALPHA / DIGIT / "_" )
 random  = 24base62        ; from a CSPRNG, unbiased (about 143 bits)
-check   = 6base62         ; base62 of (first 8 bytes of SHA-256("asu1_" name "_" random), big endian) mod 62^6
+check   = 6base62         ; base62 of (first 8 bytes of SHA-256("sti1_" name "_" random), big endian) mod 62^6
 base62  = UPALPHA / LOALPHA / DIGIT
 ```
 
 - A swap point MUST mint handles itself, per run or per grant, and MUST NOT derive them from the value.
 - A handle is not a secret. Logs and transcripts MAY hold it. Scanners SHOULD skip it:
-  `(?<![A-Za-z0-9])asu1_[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])`, with the check verified.
-- Hushporter's current form `hp_NAME_<24>` is ASU's legacy form. A conforming Hushporter accepts both during
+  `(?<![A-Za-z0-9])sti1_[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])`, with the check verified.
+- Hushporter's current form `hp_NAME_<24>` is Stand-in's legacy form. A conforming Hushporter accepts both during
   migration.
 
 ### 5.2 Site
@@ -165,7 +165,7 @@ for its own key, and a request one link refuses spends nothing from the others.
 ### 5.4 Grant (remote consumers)
 
 A grant is a chain of ES256 compact JWS, root first, joined by `~`, at most 5 links and 16 KiB. Header
-`{"typ":"asu-grant+jwt","alg":"ES256"}`. Claims:
+`{"typ":"sti-grant+jwt","alg":"ES256"}`. Claims:
 
 | Claim | Root | Child |
 | --- | --- | --- |
@@ -192,15 +192,15 @@ once. A swap point MAY cache a verified chain by its SHA-256 until its earliest 
 
 ## 6. Discovery
 
-`GET {swap point}/.well-known/asu` returns the manifest. It MUST NOT contain a value.
+`GET {swap point}/.well-known/stand-in` returns the manifest. It MUST NOT contain a value.
 
 ```json
 {
-  "asu": "0.2",
+  "stand_in": "1.0",
   "audience": "https://relay.example.net",
   "keys": [{
     "name": "GITHUB_TOKEN",
-    "handle": "asu1_GITHUB_TOKEN_Q8x3...7KdP2a",
+    "handle": "sti1_GITHUB_TOKEN_Q8x3...7KdP2a",
     "locations": ["https://api.github.com"],
     "site": { "header": "Authorization", "template": "Bearer {secret}", "prefix": "" },
     "actions": ["GET", "POST"], "paths": ["/repos/kegolk/"],
@@ -228,7 +228,7 @@ setting works unchanged.
 ```http
 GET /api.github.com/repos/kegolk/hushporter HTTP/1.1
 Host: 127.0.0.1:8899
-Authorization: Bearer asu1_GITHUB_TOKEN_Q8x3...7KdP2a
+Authorization: Bearer sti1_GITHUB_TOKEN_Q8x3...7KdP2a
 ```
 
 Whether a request is local or remote is decided by the listener, never by a header the consumer sends. A local swap
@@ -249,18 +249,18 @@ A consumer that is not on the custodian's machine adds its grant and a DPoP proo
 ```http
 GET /api.github.com/repos/kegolk/hushporter HTTP/1.1
 Host: relay.example.net
-Authorization: Bearer asu1_GITHUB_TOKEN_Q8x3...7KdP2a
-ASU-Grant: eyJ0eXAiOiJhc3UtZ3JhbnQrand0Ii...~eyJ0eXAiOi...
+Authorization: Bearer sti1_GITHUB_TOKEN_Q8x3...7KdP2a
+STI-Grant: eyJ0eXAiOiJhc3UtZ3JhbnQrand0Ii...~eyJ0eXAiOi...
 DPoP: eyJ0eXAiOiJkcG9wK2p3dCIsImp3ayI6...
 ```
 
 The proof (RFC 9449) MUST be signed by the leaf's `cnf.jwk`, with `htm` the method, `htu` equal to the swap point's
 configured public URL, `/`, the normalised host and the path exactly as checked (scheme and host compared
 case-insensitively, no query; never a suffix match), `iat` within 60 seconds, a `jti` not seen in the last 300
-seconds, and `ath` the base64url SHA-256 of the whole `ASU-Grant` value. The swap point builds the URL it compares
+seconds, and `ath` the base64url SHA-256 of the whole `STI-Grant` value. The swap point builds the URL it compares
 from what it checked, never from a URL the caller hands it.
 
-ASU adds one claim, `rqh`, because RFC 9449 leaves the query and body unbound: a proof captured in flight could
+Stand-in adds one claim, `rqh`, because RFC 9449 leaves the query and body unbound: a proof captured in flight could
 otherwise carry `?state=closed` or another body within its 60 seconds. `rqh` is the base64url SHA-256 of the JSON
 array `[method, path with query, hex SHA-256 of the body]`. Headers stay unbound: SDKs add their own, and the swap
 point sets the one that matters. A remote request without a handle is refused: a swap point is never an open proxy.
@@ -297,7 +297,7 @@ A swap point MUST decide in this order and MUST refuse at the first failure:
 8. Approval (section 8). The safe methods are GET, HEAD and OPTIONS. Every other method, TRACE included, is a write.
 9. Write the receipt; if that fails, refuse (`audit-failed`).
 10. Replace the site with the value (literally: no template expansion of `$` or anything else in the value), drop
-    every `ASU-*` header, forward.
+    every `STI-*` header, forward.
 
 ### 7.5 Response duties
 
@@ -313,15 +313,15 @@ A swap point MUST decide in this order and MUST refuse at the first failure:
   only for encodings the swap point decodes, and scrub the decoded text.
 - A streamed response holds back a tail one byte shorter than the longest form.
 - Never follow a redirect upstream; return it to the consumer.
-- On 401 or 403 from a bound host, add `ASU-Notice: key-rejected NAME`.
+- On 401 or 403 from a bound host, add `STI-Notice: key-rejected NAME`.
 - A token a minter receives MUST be replaced by a new handle before any response reaches the consumer.
 
 ### 7.6 Refusals
 
-Status, an `ASU-Refusal: CODE` header and an RFC 9457 body:
+Status, an `STI-Refusal: CODE` header and an RFC 9457 body:
 
 ```json
-{ "type": "urn:asu:refusal:host-not-bound", "title": "host not bound", "status": 403,
+{ "type": "tag:ivanm.dev,2026:stand-in:refusal:host-not-bound", "title": "host not bound", "status": 403,
   "detail": "evil.example is not bound to any key" }
 ```
 
@@ -362,7 +362,7 @@ shows the approver a card:
 
 When the custodian has registered device keys for the user (P-256, non-exportable, user verification on every use:
 the Secure Enclave behind Touch ID, or a passkey on a phone), an approval counts only as a signed
-`asu-approval+jwt`:
+`sti-approval+jwt`:
 
 ```json
 { "aud": "https://gate.example", "digest": "4be1...", "decision": "allow", "remember": 600, "uses": 20,
@@ -380,7 +380,7 @@ portable.
 One JSON line per decision, refusals included, written before the request leaves:
 
 ```json
-{"v":"asu1","n":41,"ts":"2026-10-28T19:02:11.311Z","method":"GET","host":"api.github.com",
+{"v":"sti1","n":41,"ts":"2026-10-28T19:02:11.311Z","method":"GET","host":"api.github.com",
  "path":"/repos/kegolk/hushporter","consumer":"grant:ci-runner-7:6f0c...","name":"GITHUB_TOKEN",
  "decision":"forward","exposure":"E0","body_sha256":"e3b0...","prev":"9d1f..."}
 ```
@@ -452,15 +452,15 @@ can fail). Each review case (R) was shown to catch its bug: with the fix taken o
 
 ## 12. Relationship to Hushporter today
 
-| ASU | Hushporter 0.4.49 | Change needed |
+| Stand-in | Hushporter 0.4.49 | Change needed |
 | --- | --- | --- |
-| Handle `asu1_` with check | `hp_NAME_<24>`, no check | Accept both; mint `asu1_` |
+| Handle `sti1_` with check | `hp_NAME_<24>`, no check | Accept both; mint `sti1_` |
 | Site with prefix | `header`, `format`, `placeholderPrefix` | Rename only |
 | `secret_use` detail | `hosts`, `methods`, `pathPrefixes`, `perMinute`, `quota`, `hours`, `expiresAt`, `approve` | Map; add per-key expiry to handles |
 | Grant chain plus DPoP | Relay consumer tokens (S15) plus DPoP by thumbprint (S20) | Issue grants with `sub`; exact `htu`; `ath`; `rqh` |
 | Review cases R2 to R7 | Read against GateCore on 2026-10-28: override checked only with a method scope, query missing from the card and remembered scope, prefix scopes and `..;`, no HTML or UTF-16 scrub forms; exact target and literal insert probably fine | Being fixed with failing-first tests in the hardening thread |
-| Refusal codes | Status plus a free-text reason | Add `ASU-Refusal` and the problem body |
-| `/.well-known/asu` | `manifest.json` in the state folder | Serve it |
+| Refusal codes | Status plus a free-text reason | Add `STI-Refusal` and the problem body |
+| `/.well-known/stand-in` | `manifest.json` in the state folder | Serve it |
 | Receipts | Vault audit (S18) already uses an HMAC under a keychain key, a head and a line check; the gate's `audit.log` has no chain | Give the gate log the S18 design |
 | Exposure class | Implicit | State it in `list_keys` and receipts |
 
@@ -480,7 +480,7 @@ shared budgets (5.3, 5.4). Still open, from the vendor and standards sweep of 20
 
 ## 14. Open questions
 
-1. Name. "ASU" is a working name and collides with other uses of the letters.
+1. Name. "Stand-in" is a working name and collides with other uses of the letters.
 2. A registered namespace for the refusal `type` URIs (an owned domain, or IANA if this goes to the IETF).
 3. Query-string sites (Google's `key=`). 0.1 refuses handles in URLs.
 4. Ed25519 next to ES256 (the attenuating-tokens draft requires Ed25519; Hushporter's DPoP is ES256).

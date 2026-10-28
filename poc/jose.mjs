@@ -1,4 +1,4 @@
-// The few JOSE pieces ASU needs, on node:crypto only: ES256 compact JWS and RFC 7638 thumbprints.
+// The few JOSE pieces Stand-in needs, on node:crypto only: ES256 compact JWS and RFC 7638 thumbprints.
 import { createHash, createPublicKey, sign, verify, generateKeyPairSync } from 'node:crypto'
 
 export const b64u = buf => Buffer.from(buf).toString('base64url')

@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+// The MCP binding (Stand-in section 7.3): a stdio MCP server that is itself a swap point.
+//   node mcp.mjs --config FILE
+// Tools: `list_keys` (the manifest's key objects) and `http_request` (the agent names a key; the server puts the
+// handle in the key's site, decides, forwards and scrubs). No tool takes or returns a value. A refusal is a tool
+// error whose structured content is the section 7.6 problem object. Newline-delimited JSON-RPC 2.0 on stdin and
+// stdout; nothing else is written to stdout.
+import { createInterface } from 'node:readline'
+import { fromConfig } from './config.mjs'
+import { sendUpstream, responseHeaders } from './server.mjs'
+
+const at = process.argv.indexOf('--config')
+if (at < 0) { console.error('usage: mcp.mjs --config FILE'); process.exit(2) }
+const { cfg, gate } = fromConfig(process.argv[at + 1])
+const upstream = cfg.upstream?.replace(/\/$/, '')
+const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o
+const PROTOCOL = '2026-07-28'
+const MAX_BODY = 1 << 20
+
+const TOOLS = [
+  {
+    name: 'list_keys',
+    description: 'The keys you may use: names, where each may go, its limits and how close its value comes to you. Never a value.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'http_request',
+    description: 'Call an API with a key you never see. Name the key; the swap point puts it in its place, checks the key\'s rules, and scrubs it from the response.',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['key', 'url'],
+      properties: {
+        key: { type: 'string', description: 'A key name from list_keys' },
+        url: { type: 'string', description: 'https://host/path?query' },
+        method: { type: 'string', default: 'GET' },
+        headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'Other headers; never the key\'s own site' },
+        body: { type: 'string' },
+        reason: { type: 'string', description: 'Why, in your words; shown to the user on an approval card, labelled as yours' },
+      },
+    },
+  },
+]
+
+const text = o => [{ type: 'text', text: JSON.stringify(o) }]
+const toolError = problem => ({ isError: true, content: text(problem), structuredContent: problem })
+
+async function httpRequest(a) {
+  const k = gate.manifest().keys.find(x => x.name === a.key)
+  if (!k) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:unknown-key', title: 'unknown key', status: 404, detail: `no key named ${a.key}; call list_keys` })
+  let u
+  try { u = new URL(a.url) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-host', title: 'bad host', status: 400, detail: 'url is not an absolute URL' }) }
+  if (u.protocol !== 'https:' || u.username || u.password || u.hash) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-host', title: 'bad host', status: 400, detail: 'url must be https, with no userinfo or fragment' })
+  const method = String(a.method ?? 'GET').toUpperCase()
+  const body = Buffer.from(a.body ?? '')
+  if (body.length > MAX_BODY) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:too-large', title: 'too large', status: 413, detail: 'body over 1 MiB' })
+  // The target as the URL parser gives it: what the gate checks is what the server sends.
+  let target = u.pathname + u.search
+  const headers = Object.entries(a.headers ?? {}).map(([h, v]) => [String(h), String(v)])
+  if (k.site.query && u.searchParams.has(k.site.query)) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:site-shape', title: 'site shape', status: 403, detail: `leave out ${k.site.query}=; the swap point adds it` })
+  if (k.site.query) target += (u.search ? '&' : '?') + `${k.site.query}=${k.site.prefix}${k.handle}`
+  else headers.push([k.site.header, k.site.template.replace('{secret}', () => k.site.prefix + k.handle)])
+  const d = await gate.decide({ method, host: u.host, path: target, headers, body, reason: a.reason ?? null })
+  if (d.refuse) return toolError(d.refuse.problem)
+  let up
+  try { up = await sendUpstream(d.forward, { method, body, dial }) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream unreachable', status: 502, detail: 'the upstream did not answer' }) }
+  const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name), body: gate.scrubber.scrub(Buffer.from(await up.arrayBuffer()).toString('utf8')) }
+  return { content: text(out), structuredContent: out }
+}
+
+async function handle(msg) {
+  const { id, method, params } = msg
+  switch (method) {
+    case 'initialize': return { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'stand-in-reference', version: '1.0.0-rc' } }
+    case 'ping': return {}
+    case 'tools/list': return { tools: TOOLS }
+    case 'tools/call': {
+      if (params?.name === 'list_keys') { const keys = gate.manifest().keys; return { content: text({ keys }), structuredContent: { keys } } }
+      if (params?.name === 'http_request') return httpRequest(params.arguments ?? {})
+      throw Object.assign(new Error(`unknown tool ${params?.name}`), { code: -32602 })
+    }
+    default: if (id === undefined) return undefined; throw Object.assign(new Error(`unknown method ${method}`), { code: -32601 })
+  }
+}
+
+const out = o => process.stdout.write(JSON.stringify(o) + '\n')
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue
+  let msg
+  try { msg = JSON.parse(line) } catch { out({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); continue }
+  try {
+    const result = await handle(msg)
+    if (msg.id !== undefined && result !== undefined) out({ jsonrpc: '2.0', id: msg.id, result })
+  } catch (e) { if (msg.id !== undefined) out({ jsonrpc: '2.0', id: msg.id, error: { code: e.code ?? -32603, message: e.code ? e.message : 'internal error' } }) }
+}

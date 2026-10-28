@@ -10,7 +10,7 @@ import { newKey } from '../jose.mjs'
 // Secret values never go into an assertion: a failing assert prints both sides, and that output reaches transcripts.
 export const truthy = (cond, msg) => assert.ok(cond, msg)
 export const plant = () => 'pv_' + randomBytes(24).toString('base64url')
-export const dir = () => mkdtempSync(join(tmpdir(), 'asu-'))
+export const dir = () => mkdtempSync(join(tmpdir(), 'sti-'))
 
 export function refused(d, code) {
   assert.ok(d.refuse, `expected refusal ${code}, got a forward`)

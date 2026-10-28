@@ -6,7 +6,7 @@ import { plant, truthy } from './helpers.mjs'
 
 test('C14 a minted handle is found, valid, and carries its name', () => {
   const h = mint('GITHUB_TOKEN')
-  assert.match(h, /^asu1_GITHUB_TOKEN_[A-Za-z0-9]{30}$/)
+  assert.match(h, /^sti1_GITHUB_TOKEN_[A-Za-z0-9]{30}$/)
   assert.deepEqual(find(`Authorization: Bearer ${h}`), [{ handle: h, name: 'GITHUB_TOKEN', valid: true }])
 })
 
@@ -26,7 +26,7 @@ test('C14 handles are unique and names are checked', () => {
 })
 
 test('C14 the scanner pattern is one regex anyone can copy', () => {
-  assert.ok(HANDLE.source.includes('asu1_'))
+  assert.ok(HANDLE.source.includes('sti1_'))
 })
 
 test('C9 scrub removes plain, JSON, percent, hex and every base64 alignment', () => {

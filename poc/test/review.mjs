@@ -182,7 +182,7 @@ test('M6 a relay swap point refuses a handle that comes without a grant', async 
   try {
     const res = await fetch(`http://127.0.0.1:${server.address().port}/api.openai.com/v1/models`, { headers: { authorization: `Bearer ${handle('OPENAI_API_KEY')}` } })
     assert.equal(res.status, 401)
-    assert.equal(res.headers.get('asu-refusal'), 'consumer-proof')
+    assert.equal(res.headers.get('sti-refusal'), 'consumer-proof')
   } finally { server.close() }
 })
 
@@ -196,9 +196,37 @@ test('Spec 5.3 a root grant lives an hour at most, and a child is never older th
   const { gate, custodian } = setup()
   const a = newKey(), b = newKey()
   const now = Math.floor(Date.now() / 1000)
-  const long = signJWS({ typ: 'asu-grant+jwt' }, { iss: custodian.id, sub: 'x', aud: gate.audience, iat: now, exp: now + 7200, jti: 'j1', cnf: { jwk: a.jwk }, depth: 0, max_depth: 2, authorization_details: [GH] }, custodian.privateKey)
+  const long = signJWS({ typ: 'sti-grant+jwt' }, { iss: custodian.id, sub: 'x', aud: gate.audience, iat: now, exp: now + 7200, jti: 'j1', cnf: { jwk: a.jwk }, depth: 0, max_depth: 2, authorization_details: [GH] }, custodian.privateKey)
   assert.throws(() => verifyChain(long, { anchor: gate.anchor, audience: gate.audience }), /an hour/)
   const root = issue({ custodian, audience: gate.audience, holder: a.jwk, agent: 'a', details: [GH], now })
   const old = derive({ chain: root, holderKey: a.privateKey, child: b.jwk, agent: 'b', details: [GH], now: now - 30 })
   assert.throws(() => verifyChain(old, { anchor: gate.anchor, audience: gate.audience }), /older than its parent/)
+})
+
+test('1.0 a query-parameter site: the handle only as that one whole parameter, the value only there', async () => {
+  const { gate, handle } = setup({ keys: [{ name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } }, { name: 'H', value: plant(), locations: ['https://maps.example.com'] }] })
+  const h = handle('MAPS_KEY')
+  const d = await gate.decide(req({ host: 'maps.example.com', path: `/v1/geo?q=paris&key=${h}&n=1` }))
+  assert.ok(d.forward, 'the query site was refused')
+  const u = new URL(d.forward.url)
+  truthy(u.searchParams.get('key') !== h && u.searchParams.get('q') === 'paris' && u.searchParams.get('n') === '1', 'the value did not take the handle\'s place')
+  for (const [path, code, headers] of [
+    [`/v1/geo?q=${h}`, 'site-shape'],
+    [`/v1/geo?key=-${h}`, 'site-shape'],
+    [`/v1/${h}?key=1`, 'handle-outside-site'],
+    [`/v1/geo?key=${h}&key2=${h}`, 'one-handle'],
+    ['/v1/geo', 'handle-outside-site', [['Authorization', `Bearer ${h}`]]],
+    [`/v1/geo?key=${handle('H')}`, 'handle-outside-site'],
+  ]) refused(await gate.decide(req({ host: 'maps.example.com', path, headers: headers ?? [] })), code)
+})
+
+test('1.0 a proof binds the Content-Type: the same bytes cannot be resent as another type', async () => {
+  const { gate, custodian, handle } = setup()
+  const cloud = newKey(), h = handle('GITHUB_TOKEN')
+  const chain = issue({ custodian, audience: gate.audience, holder: cloud.jwk, agent: 'cloud', details: [GH] })
+  const path = '/repos/kegolk/hushporter/issues', url = URLBASE + path, body = Buffer.from('a=1')
+  const proof = ct => prove({ key: cloud, method: 'POST', url, chain, body, contentType: ct })
+  const go = (ct, pf) => gate.decide(req({ method: 'POST', path, body, headers: [['Authorization', `Bearer ${h}`], ['Content-Type', ct]], remote: { grant: chain, proof: pf } }))
+  refused(await go('application/x-www-form-urlencoded', proof('application/json')), 'consumer-proof')
+  assert.ok((await go('Application/JSON ', proof('application/json'))).forward, 'case and spaces in Content-Type are not a change')
 })

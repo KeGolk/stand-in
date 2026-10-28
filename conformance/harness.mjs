@@ -1,4 +1,4 @@
-// The conformance harness (ASU section 11.1). It plays every party around the implementation under test (IUT): the
+// The conformance harness (Stand-in section 11.1). It plays every party around the implementation under test (IUT): the
 // agent and consumer (plain HTTP to the IUT's route), the upstream (a loopback server that records and reflects), the
 // custodian (issues grants and statements) and the approver (answers cards). It launches the IUT with a config file,
 // and never prints a value: results are booleans, counts, codes and names.
@@ -118,7 +118,7 @@ export function raw(base, requestLine, headers = []) {
     let data = Buffer.alloc(0)
     sock.on('data', d => { data = Buffer.concat([data, d]) })
     sock.on('error', () => resolve({ status: 0, text: '' }))
-    sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nasu-refusal: *([a-z-]+)/i)?.[1], text: t }) })
+    sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t }) })
     sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\nHost: ${hostname}:${port}\r\n${headers.map(h => h + '\r\n').join('')}Connection: close\r\n\r\n`)]))
     setTimeout(() => sock.destroy(), 5000)
   })
@@ -131,6 +131,6 @@ export function leaks(text, values) {
 }
 
 export function scratch() {
-  const d = mkdtempSync(join(tmpdir(), 'asu-conform-'))
+  const d = mkdtempSync(join(tmpdir(), 'standin-conform-'))
   return { dir: d, files: () => readdirSync(d).map(f => join(d, f)).filter(f => statSync(f).isFile()), remove: () => rmSync(d, { recursive: true, force: true }), read: f => readFileSync(f) }
 }

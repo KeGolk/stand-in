@@ -1,4 +1,4 @@
-// Conformance case C10 (ASU section 11): remote consumers with grant chains and DPoP proofs.
+// Conformance case C10 (Stand-in section 11): remote consumers with grant chains and DPoP proofs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setup, req, refused, header, truthy } from './helpers.mjs'
@@ -11,7 +11,7 @@ const GH = { identifier: 'GITHUB_TOKEN', locations: ['https://api.github.com'], 
 function remoteCall(gate, { chain, key, method = 'GET', path = '/repos/kegolk/hushporter', h, proofURL, proof }) {
   const url = `https://gate.example/api.github.com${path}`
   return gate.decide(req({
-    method, path, headers: [['Authorization', `Bearer ${h}`], ['ASU-Grant', chain]],
+    method, path, headers: [['Authorization', `Bearer ${h}`], ['STI-Grant', chain]],
     remote: { grant: chain, url, proof: proof ?? prove({ key, method, url: proofURL ?? url, chain }) },
   }))
 }
@@ -27,7 +27,7 @@ test('C10 a valid grant and proof from the holder go through, narrowed by the gr
   const { gate, values, cloud, chain, h } = world()
   const d = await remoteCall(gate, { chain, key: cloud, h })
   truthy(header(d, 'authorization') === `Bearer ${values.GITHUB_TOKEN}`, 'value not attached for a valid remote call')
-  truthy(!header(d, 'asu-grant'), 'the grant must not travel upstream')
+  truthy(!header(d, 'sti-grant'), 'the grant must not travel upstream')
   refused(await remoteCall(gate, { chain, key: cloud, h, path: '/user' }), 'out-of-grant')
   refused(await remoteCall(gate, { chain, key: cloud, h, method: 'POST', path: '/repos/kegolk/x' }), 'out-of-grant')
 })
