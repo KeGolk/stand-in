@@ -1,0 +1,121 @@
+// Use grants (ASU section 5.3): what a consumer far from the custodian may do with a key, as RFC 9396
+// authorization_details of type "secret_use", in an ES256 JWS bound to the holder's key. A holder can narrow a grant
+// offline for a sub-agent (the shape of draft-niyikiza-oauth-attenuating-agent-tokens); it can never widen one.
+import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u } from './jose.mjs'
+import { randomUUID } from 'node:crypto'
+
+export const TYP = 'asu-grant+jwt'
+const MAX_LINKS = 5, MAX_BYTES = 16384
+const APPROVAL = ['none', 'writes', 'each']
+const tpURI = jwk => `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${thumbprint(jwk)}`
+
+const KNOWN = new Set(['type', 'identifier', 'locations', 'actions', 'paths', 'limits', 'approval'])
+const LIMITS = new Set(['per_minute', 'quota', 'hours'])
+
+// Closed world: a member this version does not know is refused, never ignored, so nobody can smuggle in a widening.
+export function detail(d) {
+  if (Object.keys(d).some(k => !KNOWN.has(k)) || Object.keys(d.limits ?? {}).some(k => !LIMITS.has(k))) throw new Error('unknown member in a secret_use detail')
+  if ((d.type ?? 'secret_use') !== 'secret_use') throw new Error('not a secret_use detail')
+  const out = {
+    type: 'secret_use', identifier: d.identifier, locations: [...(d.locations ?? [])], actions: (d.actions ?? []).map(a => a.toUpperCase()),
+    paths: [...(d.paths ?? [])], limits: { ...(d.limits ?? {}) }, approval: d.approval ?? 'none',
+  }
+  if (!out.identifier || !out.locations.length) throw new Error('a secret_use detail needs an identifier and at least one location')
+  if (!APPROVAL.includes(out.approval)) throw new Error('approval is none, writes or each')
+  return out
+}
+
+// Path scopes match whole segments: "/user" covers "/user" and "/user/repos", never "/users/someone". A scope that
+// ends in "/" covers what is below it.
+export const under = (path, scope) => path === scope || path.startsWith(scope.endsWith('/') ? scope : scope + '/')
+
+function limitOK(p, c) {
+  if (!(p > 0)) return true
+  return c > 0 && c <= p
+}
+
+// Is `c` (child) equal to or narrower than `p` (parent)? Both are normalised details.
+export function narrower(p, c) {
+  if (c.identifier !== p.identifier) return false
+  if (!c.locations.length || !c.locations.every(l => p.locations.includes(l))) return false
+  if (p.actions.length && (!c.actions.length || !c.actions.every(a => p.actions.includes(a)))) return false
+  if (p.paths.length && (!c.paths.length || !c.paths.every(x => p.paths.some(q => under(x, q))))) return false
+  if (!limitOK(p.limits.per_minute, c.limits.per_minute) || !limitOK(p.limits.quota, c.limits.quota)) return false
+  if (p.limits.hours && c.limits.hours !== p.limits.hours) return false
+  return APPROVAL.indexOf(c.approval) >= APPROVAL.indexOf(p.approval)
+}
+
+const covered = (parents, children) => children.length > 0 && children.every(c => parents.some(p => narrower(p, c)))
+
+// The custodian issues the root. `holder` is the consumer's public jwk; it signs any child and every DPoP proof.
+// `agent` names the one consumer this grant is for (0.2: one grant per agent, never shared); it shows on approval
+// cards and in receipts.
+export function issue({ custodian, audience, holder, agent, details, ttl = 900, maxDepth = 2, now = Date.now() / 1000 }) {
+  const iat = Math.floor(now)
+  if (!agent) throw new Error('a grant names the agent it is for')
+  return signJWS({ typ: TYP }, {
+    iss: custodian.id, sub: agent, aud: audience, iat, exp: iat + Math.min(ttl, 3600), jti: randomUUID(),
+    cnf: { jwk: holder }, depth: 0, max_depth: maxDepth, authorization_details: details.map(detail),
+  }, custodian.privateKey)
+}
+
+// A holder narrows its grant for a sub-agent: signed with the holder's own key, linked to the parent by hash.
+export function derive({ chain, holderKey, child, agent, details, ttl = 900, now = Date.now() / 1000 }) {
+  const links = chain.split('~')
+  const parent = peekJWS(links.at(-1)).claims
+  const iat = Math.floor(now)
+  if (!agent) throw new Error('a grant names the agent it is for')
+  const jws = signJWS({ typ: TYP }, {
+    iss: tpURI(parent.cnf.jwk), sub: agent, aud: parent.aud, iat, exp: Math.min(iat + ttl, parent.exp), jti: randomUUID(),
+    cnf: { jwk: child }, depth: parent.depth + 1, max_depth: parent.max_depth,
+    par: sha256u(links.at(-1).split('.').slice(0, 2).join('.')), authorization_details: details.map(detail),
+  }, holderKey)
+  return `${chain}~${jws}`
+}
+
+// Checks every link offline against one trust anchor. Returns the leaf's claims, with `links` holding every link's
+// claims root first; throws a reason on any doubt. `revoked` holds jti values: revoking a link revokes all below it.
+export function verifyChain(chain, { anchor, audience, revoked = new Set(), now = Date.now() / 1000 }) {
+  if (typeof chain !== 'string' || chain.length > MAX_BYTES) throw new Error('grant missing or too large')
+  const links = chain.split('~')
+  if (links.length > MAX_LINKS) throw new Error('grant chain too long')
+  let parent = null, parentInput = null
+  const seen = new Set(), all = []
+  for (const link of links) {
+    const signer = parent ? parent.cnf.jwk : anchor.jwk
+    const { header, claims, input } = verifyJWS(link, signer)
+    if (header.typ !== TYP) throw new Error('not a grant')
+    if (seen.has(claims.jti)) throw new Error('grant chain repeats a link')
+    if (revoked.has(claims.jti)) throw new Error('grant revoked')
+    if (typeof claims.sub !== 'string' || !claims.sub) throw new Error('grant names no agent')
+    seen.add(claims.jti)
+    if (claims.aud !== audience) throw new Error('grant is for another swap point')
+    if (!(claims.exp > now) || !(claims.iat <= now + 60)) throw new Error('grant expired or not yet valid')
+    if (!Number.isInteger(claims.iat) || !(claims.exp - claims.iat <= 3600)) throw new Error('a grant lives an hour at most')
+    if (!claims.cnf?.jwk) throw new Error('grant is not bound to a key')
+    thumbprint(claims.cnf.jwk)
+    const details = (claims.authorization_details ?? []).map(detail)
+    if (!parent) {
+      if (claims.iss !== anchor.id || claims.depth !== 0 || claims.par) throw new Error('root grant not from this custodian')
+    } else {
+      if (claims.iss !== tpURI(parent.cnf.jwk)) throw new Error('child grant not signed by the parent holder')
+      if (claims.par !== sha256u(parentInput)) throw new Error('child grant does not name its parent')
+      if (claims.depth !== parent.depth + 1 || claims.max_depth !== parent.max_depth || claims.depth > claims.max_depth) throw new Error('grant depth')
+      if (claims.exp > parent.exp) throw new Error('child grant outlives its parent')
+      if (claims.iat < parent.iat) throw new Error('child grant is older than its parent')
+      if (!covered(parent.authorization_details.map(detail), details)) throw new Error('child grant is wider than its parent')
+    }
+    parent = claims; parentInput = input
+    all.push(claims)
+  }
+  return { ...parent, links: all }
+}
+
+// The leaf detail that allows this request, or null.
+export function allows(leaf, { name, origin, method, path }) {
+  const p = path.split('?')[0]
+  return (leaf.authorization_details ?? []).map(detail).find(d =>
+    d.identifier === name && d.locations.includes(origin) &&
+    (!d.actions.length || d.actions.includes(method.toUpperCase())) &&
+    (!d.paths.length || d.paths.some(q => under(p, q)))) ?? null
+}

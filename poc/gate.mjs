@@ -1,0 +1,297 @@
+// The reference swap point (ASU section 7). Holds values in memory only, decides every request fail closed, and
+// writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are ASU's.
+import { createHash } from 'node:crypto'
+import { find, mint } from './handle.mjs'
+import { verifyChain, allows, under } from './grant.mjs'
+import { ProofChecker } from './dpop.mjs'
+import { verifyJWS } from './jose.mjs'
+import { Scrubber } from './scrub.mjs'
+
+export const REFUSALS = {
+  'bad-host': 400, 'host-not-bound': 403, 'handle-outside-site': 403, 'unknown-handle': 403, 'site-shape': 403,
+  'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
+  'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
+  'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503,
+}
+const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
+const sha = b => createHash('sha256').update(b).digest('hex')
+
+export function refusal(code, detail) {
+  return { refuse: { status: REFUSALS[code], code, problem: { type: `urn:asu:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
+}
+
+// Lowercase, no trailing dots, ASCII letters, digits, dots and dashes only, optional port. null = refuse.
+// ASCII is checked before lowercasing: JavaScript lowercases the Kelvin sign U+212A to "k".
+export function normalizeHost(raw) {
+  if (/[^\x21-\x7e]/.test(String(raw))) return null
+  let h = String(raw).toLowerCase()
+  if (/[@/\\%]/.test(h)) return null
+  const m = h.match(/^(.*?)(:\d+)?$/)
+  h = m[1].replace(/\.+$/, '')
+  if (!h || !/^[a-z0-9.-]+$/.test(h) || h.startsWith('.') || h.includes('..')) return null
+  return h + (m[2] ?? '')
+}
+
+// The request target the gate forwards byte for byte: it starts with "/", holds printable ASCII only (no space, tab,
+// CR, LF, "#" or "\\"), and the URL parser gives it back unchanged, so what was checked is what goes out.
+export function exactTarget(origin, target) {
+  if (typeof target !== 'string' || !target.startsWith('/') || /[^\x21-\x7e]|[#\\]/.test(target)) return false
+  try {
+    const u = new URL(origin + target)
+    return u.origin === origin && u.pathname + u.search === target
+  } catch { return false }
+}
+
+// No dot segments in any spelling (including `..;`, which Tomcat and Spring read as `..`), no encoded dot, slash or
+// backslash, no empty segment.
+export function plainPath(p) {
+  const l = p.toLowerCase()
+  if (l.includes('//') || /%2e|%2f|%5c|%25/.test(l)) return false
+  return !p.split('/').some(s => { const seg = s.split(';')[0]; return seg === '.' || seg === '..' })
+}
+
+// Any way a server might take another method than the request line says. Checked on every request that carries a
+// handle: header names with "method" in them (CORS preflight aside), and a `_method` field in the query, a form
+// body (key percent-decoded), a multipart part or a JSON body.
+export function overridesMethod(headers, path, body) {
+  if (headers.some(([k]) => /method/i.test(k) && k.toLowerCase() !== 'access-control-request-method')) return true
+  const text = body.toString('utf8')
+  const fieldNames = q => { try { return [...new URLSearchParams(q).keys()] } catch { return [] } }
+  if ([...fieldNames(path.split('?')[1] ?? ''), ...fieldNames(text)].some(k => k.toLowerCase().trim() === '_method')) return true
+  if (/name\s*=\s*"?_method/i.test(text) || /"_method"\s*:/i.test(text)) return true
+  try { const j = JSON.parse(text); if (j && typeof j === 'object' && Object.keys(j).some(k => k.toLowerCase() === '_method')) return true } catch { /* not JSON */ }
+  return false
+}
+
+// What the approval card shows the user as the agent's words: no control, zero-width or bidi characters, 500 at most.
+const plainWords = s => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ').slice(0, 500)
+
+function withinHours(hours, at) {
+  const p = String(hours).split('-').map(Number)
+  if (p.length !== 2 || p.some(n => !Number.isInteger(n) || n < 0 || n > 24) || p[0] === p[1]) return false
+  const h = at.getHours()
+  return p[0] < p[1] ? h >= p[0] && h < p[1] : h >= p[0] || h < p[1]
+}
+
+export class Gate {
+  #keys = new Map()      // by name, each with its value
+  #handles = new Map()   // { name, exp } by handle
+  #recent = new Map()
+  #sent = new Map()
+  #remembered = new Map()
+  #revoked = new Set()   // grant jti values
+  #approvals = new Map() // approval jti values seen, with when
+  #chains = new Map()    // verified grant chains by SHA-256, so a busy agent's chain is checked once, not per request
+
+  // `approverKeys`: public P-256 keys of the user's devices (0.2). When set, an approval counts only as a signed
+  // `asu-approval+jwt` from one of them. `handleTTL`: seconds a handle lives before `rotate` must mint a new one.
+  // `publicURL`: where remote consumers reach this swap point; DPoP proofs must name it. Defaults to the audience.
+  constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date() }) {
+    Object.assign(this, { audience, publicURL, anchor, approver, approverKeys, handleTTL, receipts, clock, proofs: new ProofChecker() })
+    for (const k of keys) {
+      if (typeof k.value !== 'string' || k.value.length < 8) throw new Error(`${k.name}: value missing or shorter than 8 characters`)
+      if (!k.locations?.length) throw new Error(`${k.name}: a key with no locations is refused`)
+      const locations = k.locations.map(l => {
+        const u = new URL(l)
+        const h = normalizeHost(u.host)
+        if (u.protocol !== 'https:' || !h || u.pathname !== '/' || u.search || u.username) throw new Error(`${k.name}: bad location ${l}`)
+        return `https://${h}`
+      })
+      const site = { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site }
+      if (!site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
+      if (!/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
+      const key = { approval: 'none', actions: [], paths: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()) }
+      this.#keys.set(k.name, key)
+      this.rotate(k.name)
+    }
+    this.scrubber = new Scrubber(this.secrets())
+  }
+
+  // A new handle for `name`; the old one stops working at once. Returns the new handle.
+  rotate(name) {
+    const k = this.#keys.get(name)
+    if (!k) throw new Error(`no key ${name}`)
+    if (k.handle) this.#handles.delete(k.handle)
+    k.handle = mint(name)
+    k.handleExp = this.handleTTL > 0 ? Math.floor(this.clock().getTime() / 1000) + this.handleTTL : null
+    this.#handles.set(k.handle, { name, exp: k.handleExp })
+    return k.handle
+  }
+
+  // Revoking a grant link revokes every grant derived from it, at once.
+  revoke(jti) { this.#revoked.add(jti) }
+
+  // What any agent may read (ASU section 6): names, handles, where they go and the limits. Never a value.
+  manifest() {
+    return {
+      asu: '0.1', audience: this.audience,
+      keys: [...this.#keys.values()].map(k => ({
+        name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
+        limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
+        ...(k.note ? { note: k.note } : {}),
+        base_url: `${this.audience}/${k.locations[0].slice('https://'.length)}`,
+      })),
+    }
+  }
+
+  secrets() { return [...this.#keys.values()].map(k => ({ name: k.name, value: k.value })) }
+
+  #log(entry) { this.receipts.write(entry) }
+
+  #refuse(code, detail, ctx) {
+    try { this.#log({ ...ctx, decision: 'refuse', code }) } catch { /* the refusal stands either way */ }
+    return refusal(code, detail)
+  }
+
+  // Is there room under `limit` for one more? Prunes old entries; records nothing.
+  #room(map, id, limit, windowMs, now) {
+    if (!(limit > 0)) return true
+    const list = (map.get(id) ?? []).filter(t => windowMs === Infinity || now - t < windowMs)
+    map.set(id, list)
+    return list.length < limit
+  }
+
+  // 0.2 signed approval: an ES256 JWS from one of the user's device keys over the card digest, for this swap point,
+  // fresh and used once. Its claims decide; unsigned fields next to it count for nothing. Returns the answer or why not.
+  #signedApproval(jws, now) {
+    if (typeof jws !== 'string') return 'the approval is not signed'
+    for (const jwk of this.approverKeys) {
+      let v
+      try { v = verifyJWS(jws, jwk) } catch { continue }
+      const c = v.claims
+      if (v.header.typ !== 'asu-approval+jwt') return 'not an approval'
+      if (c.aud !== this.audience) return 'the approval is for another swap point'
+      if (!(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
+      for (const [j, t] of this.#approvals) if (now - t > 600_000) this.#approvals.delete(j)
+      if (typeof c.jti !== 'string' || this.#approvals.has(c.jti)) return 'the approval was already used'
+      this.#approvals.set(c.jti, now)
+      return { decision: c.decision, digest: c.digest, remember: c.remember ?? 0, uses: c.uses, jws }
+    }
+    return 'the approval is not signed by a device of the user'
+  }
+
+  // A chain verified before is reused until its earliest link expires. Revocation is still checked on every request,
+  // against every link, so a cached chain stops the moment any of its links is revoked.
+  #verified(chain, now) {
+    const id = typeof chain === 'string' && chain.length <= 16384 ? sha(chain) : null
+    let leaf = id && this.#chains.get(id)
+    if (!leaf || !(leaf.until > now)) {
+      leaf = verifyChain(chain, { anchor: this.anchor, audience: this.audience, revoked: this.#revoked, now })
+      leaf.until = Math.min(...leaf.links.map(l => l.exp))
+      if (this.#chains.size >= 1024) this.#chains.delete(this.#chains.keys().next().value)
+      if (id) this.#chains.set(id, leaf)
+    }
+    if (leaf.links.some(l => this.#revoked.has(l.jti))) throw new Error('grant revoked')
+    return leaf
+  }
+
+  // req: { method, host, path, headers: [[name, value]], body: Buffer, reason?, remote?: { grant, proof, url } }
+  async decide(req) {
+    const at = this.clock(), now = at.getTime()
+    const method = req.method.toUpperCase(), body = req.body ?? Buffer.alloc(0)
+    const host = normalizeHost(req.host)
+    const ctx = { method, host: host ?? String(req.host).slice(0, 255), path: String(req.path).slice(0, 2048), consumer: req.remote ? 'remote' : 'local' }
+    if (!host) return this.#refuse('bad-host', 'the host is not a plain DNS name', ctx)
+    const origin = `https://${host}`
+    if (!exactTarget(origin, req.path)) return this.#refuse('path-not-plain', 'the target must start with / and survive URL parsing unchanged', ctx)
+    if (![...this.#keys.values()].some(k => k.locations.includes(origin))) return this.#refuse('host-not-bound', `${host} is not bound to any key`, ctx)
+
+    // A handle belongs in exactly one place, the site of its key. Anywhere else, something is steering the request.
+    if (find(body.toString('utf8')).length) return this.#refuse('handle-outside-site', 'a handle is in the body', ctx)
+    if (find(req.path).length) return this.#refuse('handle-outside-site', 'a handle is in the URL', ctx)
+    const placed = req.headers.flatMap(([h, v]) => find(v).map(f => ({ header: h, value: v, ...f })))
+    if (placed.length > 1) return this.#refuse('one-handle', 'one handle per request', ctx)
+
+    let leaf = null
+    if (req.remote) {
+      try {
+        leaf = this.#verified(req.remote.grant, now / 1000)
+        // The URL the proof must name is the gate's own, built from what it checked, never one the caller passes.
+        this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, now: now / 1000 })
+      } catch (e) { return this.#refuse('consumer-proof', e.message, ctx) }
+      ctx.consumer = `grant:${leaf.sub}:${leaf.jti}`
+    }
+    if (!placed.length) {
+      // Nothing to attach. A remote consumer may not use the swap point as an open proxy even to bound hosts.
+      if (leaf) return this.#refuse('out-of-grant', 'a remote request must use a handle', ctx)
+      this.#log({ ...ctx, decision: 'forward', name: null, exposure: 'none' })
+      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^asu-/i.test(h)), name: null } }
+    }
+
+    const p = placed[0]
+    const h = this.#handles.get(p.handle)
+    const name = h?.name
+    const k = name && this.#keys.get(name)
+    if (!k) return this.#refuse('unknown-handle', 'this swap point did not issue that handle, or it was rotated', ctx)
+    ctx.name = name
+    if (h.exp && now / 1000 >= h.exp) return this.#refuse('expired', `this handle for ${name} expired; read the manifest again`, ctx)
+    if (p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
+    if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)
+    if (!k.locations.includes(origin)) return this.#refuse('not-bound-here', `${name} is not bound to ${host}`, ctx)
+    if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
+    const pathOnly = req.path.split('?')[0]
+    if ((k.paths.length || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
+    if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
+    if (overridesMethod(req.headers, req.path, body)) return this.#refuse('method-override', 'method override headers or fields', ctx)
+    if (k.paths.length && !k.paths.some(q => under(pathOnly, q))) return this.#refuse('out-of-scope', `${name} does not allow this path`, ctx)
+
+    // The grant only narrows what the custodian's own policy for the key already allows.
+    // Every link must allow the request, and every link's limits count it: children share their parents' budget,
+    // so ten sub-agents with a quota of 10 each still spend at most the parent's quota between them.
+    const linked = []
+    if (leaf) {
+      for (const link of leaf.links) {
+        const ld = allows(link, { name, origin, method, path: pathOnly })
+        if (!ld) return this.#refuse('out-of-grant', `the grant does not allow ${method} ${host}${pathOnly} with ${name}`, ctx)
+        linked.push([ld, link.jti])
+      }
+    }
+    const d = linked.at(-1)?.[0] ?? null
+    // All counters are checked first and charged together, so a request refused by one link spends no other budget.
+    const budgets = [[k.limits, name], ...linked.map(([ld, jti]) => [ld.limits, `${jti}:${name}`])]
+    for (const [lim, id] of budgets) {
+      if (lim.hours && !withinHours(lim.hours, at)) return this.#refuse('outside-hours', `${name} only between ${lim.hours} local time`, ctx)
+      if (!this.#room(this.#recent, id, lim.per_minute, 60_000, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx)
+      if (!this.#room(this.#sent, id, lim.quota, Infinity, now)) return this.#refuse('quota', `${name} used its quota`, ctx)
+    }
+    for (const [lim, id] of budgets) {
+      if (lim.per_minute > 0) this.#recent.get(id).push(now)
+      if (lim.quota > 0) this.#sent.get(id).push(now)
+    }
+
+    // Approval is bound to this one request: the approver signs off the digest it was shown, nothing wider.
+    const ranks = ['none', 'writes', 'each']
+    const need = ranks[Math.max(ranks.indexOf(k.approval), ...linked.map(([ld]) => ranks.indexOf(ld.approval)))]
+    if (need === 'each' || (need === 'writes' && !SAFE.has(method))) {
+      const card = {
+        // `path` is the whole target, query included: `?amount=999999` is part of what the user approves.
+        name, consumer: ctx.consumer, method, origin, path: req.path, body_sha256: sha(body), body_bytes: body.length,
+        agent_says: req.reason ? plainWords(req.reason) : null, exposure: 'E0',
+      }
+      const digest = sha(JSON.stringify([card.name, card.consumer, card.method, card.origin, card.path, card.body_sha256]))
+      const rem = this.#remembered.get(digest)
+      if (SAFE.has(method) && rem && rem.until > now && rem.uses > 0) rem.uses--
+      else {
+        let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
+        if (this.approverKeys.length && answer?.decision !== 'timeout') {
+          const signed = this.#signedApproval(answer?.jws, now)
+          if (typeof signed === 'string') return this.#refuse('approval-denied', signed, ctx)
+          answer = signed
+        }
+        if (answer?.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
+        if (answer?.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
+        if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
+        // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
+        if (answer.jws) ctx.approval = answer.jws
+        if (SAFE.has(method) && answer.remember > 0) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+      }
+      ctx.approved = digest
+    }
+
+    try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body) }) } catch { return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
+    const headers = req.headers.filter(([h]) => !/^asu-/i.test(h) && h.toLowerCase() !== p.header.toLowerCase())
+    // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
+    headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
+    return { forward: { url: origin + req.path, headers, name } }
+  }
+}

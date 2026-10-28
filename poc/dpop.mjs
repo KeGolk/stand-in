@@ -1,0 +1,46 @@
+// DPoP (RFC 9449) for remote consumers: each request carries a one-time proof signed by the grant holder's key, for
+// this exact method and URL, tied to the grant chain by `ath`. A chain copied out of a transcript is useless alone.
+import { randomUUID, createHash } from 'node:crypto'
+import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u } from './jose.mjs'
+
+// RFC 9449 section 4.3: scheme and host compared case-insensitively, no query, no fragment. Nothing else is folded:
+// a proof for /user is not a proof for /evil/user (Hushporter's relay accepts either path as a suffix of the other).
+export function htu(url) {
+  const u = new URL(url)
+  return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${u.pathname}`
+}
+
+// ASU's addition to RFC 9449 (after the 0.1 review): `rqh` binds the rest of the request, so a proof captured in
+// flight cannot carry another query or body. It is base64url SHA-256 of the JSON array
+// [method, path with query, hex SHA-256 of the body]. Headers stay unbound: SDKs add their own, and the gate sets the
+// one that matters.
+export function requestHash(method, url, body = Buffer.alloc(0)) {
+  const u = new URL(url)
+  return sha256u(JSON.stringify([method.toUpperCase(), u.pathname + u.search, createHash('sha256').update(body).digest('hex')]))
+}
+
+export function prove({ key, method, url, chain, body, now = Date.now() / 1000 }) {
+  return signJWS({ typ: 'dpop+jwt', jwk: key.jwk }, { htm: method.toUpperCase(), htu: htu(url), rqh: requestHash(method, url, body), iat: Math.floor(now), jti: randomUUID(), ath: sha256u(chain) }, key.privateKey)
+}
+
+export class ProofChecker {
+  #seen = new Map()
+  constructor({ window = 60, remember = 300 } = {}) { this.window = window; this.remember = remember }
+
+  // Throws the reason unless the proof is fresh, unused, for this request, and signed by `holder`.
+  check(proof, { holder, method, url, chain, body, now = Date.now() / 1000 }) {
+    const { header } = peekJWS(proof)
+    if (header.typ !== 'dpop+jwt' || !header.jwk) throw new Error('not a DPoP proof')
+    if (thumbprint(header.jwk) !== thumbprint(holder)) throw new Error('DPoP key is not the grant holder')
+    const { claims } = verifyJWS(proof, header.jwk)
+    if (claims.htm !== method.toUpperCase()) throw new Error('DPoP proof is for another method')
+    if (claims.htu !== htu(url)) throw new Error('DPoP proof is for another URL')
+    if (claims.ath !== sha256u(chain)) throw new Error('DPoP proof is for another grant')
+    if (claims.rqh !== requestHash(method, url, body)) throw new Error('DPoP proof is for another query or body')
+    if (typeof claims.iat !== 'number' || Math.abs(now - claims.iat) > this.window) throw new Error('DPoP proof too old or from the future')
+    if (typeof claims.jti !== 'string' || !claims.jti || claims.jti.length > 128) throw new Error('DPoP proof has no jti')
+    for (const [j, t] of this.#seen) if (now - t > this.remember) this.#seen.delete(j)
+    if (this.#seen.has(claims.jti)) throw new Error('DPoP proof was already used')
+    this.#seen.set(claims.jti, now)
+  }
+}

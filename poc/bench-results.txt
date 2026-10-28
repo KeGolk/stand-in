@@ -1,0 +1,53 @@
+node v22.22.0, Intel(R) Xeon(R) Processor, 4 cores
+
+Decisions (receipt written to disk each time)
+local, allowed, 10 keys loaded                       p50   20.9 us   p99  121.2 us   (20000 runs)
+local, refused (host not bound)                      p50    7.9 us   p99   24.8 us   (20000 runs)
+remote, 1 link, chain seen before (cached)           p50  205.5 us   p99    1.2 ms   (3000 runs)
+remote, 1 link, new chain (every signature checked)  p50  386.6 us   p99    2.2 ms   (800 runs)
+remote, 4 links, chain seen before (cached)          p50  317.2 us   p99    1.4 ms   (3000 runs)
+remote, 4 links, new chain (every signature checked) p50  890.5 us   p99    3.3 ms   (800 runs)
+consumer side: make one DPoP proof                   p50   29.0 us   p99   61.3 us   (5000 runs)
+
+Response scrub: one pass for all keys plus the decoded-view check, against one pass per form (0.1)
+1 key, 1 KB, base64 text                             p50    1.8 us   p99    2.7 us   (300 runs)
+1 key, 1 KB, escaped JSON                            p50   11.7 us   p99   43.2 us   (300 runs)
+1 key, 1 KB, base64 text, 0.1 sequential             p50   22.6 us   p99  100.5 us   (300 runs)
+                                                     = 537 / 83 / 43 MB/s
+1 key, 64 KB, base64 text                            p50  177.8 us   p99  224.9 us   (300 runs)
+1 key, 64 KB, escaped JSON                           p50  648.0 us   p99    1.2 ms   (300 runs)
+1 key, 64 KB, base64 text, 0.1 sequential            p50   82.3 us   p99  187.5 us   (300 runs)
+                                                     = 351 / 96 / 759 MB/s
+1 key, 1 MB, base64 text                             p50    3.8 ms   p99    4.1 ms   (30 runs)
+1 key, 1 MB, escaped JSON                            p50   16.7 ms   p99   32.8 ms   (30 runs)
+1 key, 1 MB, base64 text, 0.1 sequential             p50    1.1 ms   p99    1.2 ms   (30 runs)
+                                                     = 262 / 60 / 929 MB/s
+10 keys, 1 KB, base64 text                           p50    1.9 us   p99   10.9 us   (300 runs)
+10 keys, 1 KB, escaped JSON                          p50   11.4 us   p99   17.1 us   (300 runs)
+10 keys, 1 KB, base64 text, 0.1 sequential           p50  190.9 us   p99  736.1 us   (300 runs)
+                                                     = 508 / 86 / 5 MB/s
+10 keys, 64 KB, base64 text                          p50  174.3 us   p99  226.8 us   (300 runs)
+10 keys, 64 KB, escaped JSON                         p50  654.5 us   p99    1.2 ms   (300 runs)
+10 keys, 64 KB, base64 text, 0.1 sequential          p50  824.3 us   p99    1.4 ms   (300 runs)
+                                                     = 359 / 96 / 76 MB/s
+10 keys, 1 MB, base64 text                           p50    3.7 ms   p99    4.1 ms   (30 runs)
+10 keys, 1 MB, escaped JSON                          p50   16.3 ms   p99   26.7 ms   (30 runs)
+10 keys, 1 MB, base64 text, 0.1 sequential           p50   11.2 ms   p99   12.2 ms   (30 runs)
+                                                     = 273 / 61 / 89 MB/s
+50 keys, 1 KB, base64 text                           p50    5.0 us   p99    7.4 us   (300 runs)
+50 keys, 1 KB, escaped JSON                          p50   14.5 us   p99   50.0 us   (300 runs)
+50 keys, 1 KB, base64 text, 0.1 sequential           p50  856.7 us   p99    1.4 ms   (300 runs)
+                                                     = 194 / 68 / 1 MB/s
+50 keys, 64 KB, base64 text                          p50  391.8 us   p99  444.0 us   (300 runs)
+50 keys, 64 KB, escaped JSON                         p50  808.6 us   p99    1.4 ms   (300 runs)
+50 keys, 64 KB, base64 text, 0.1 sequential          p50    4.2 ms   p99    5.4 ms   (300 runs)
+                                                     = 160 / 77 / 15 MB/s
+50 keys, 1 MB, base64 text                           p50    6.4 ms   p99    6.8 ms   (30 runs)
+50 keys, 1 MB, escaped JSON                          p50   18.8 ms   p99   30.5 ms   (30 runs)
+50 keys, 1 MB, base64 text, 0.1 sequential           p50   59.7 ms   p99   66.5 ms   (30 runs)
+                                                     = 156 / 53 / 17 MB/s
+
+End to end over loopback (fetch default, keep-alive on), 2000 sequential GETs, 2 KB JSON responses
+direct to the upstream                               p50  250.3 us   p99  703.4 us   (2000 runs)
+through the swap point                               p50  641.7 us   p99    3.4 ms   (2000 runs)
+added by the swap point                              p50  391.5 us
