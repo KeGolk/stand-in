@@ -190,8 +190,11 @@ described in Hushporter's grant fields.
 | `limits.hours` | `"HH-HH"`, integers 0 to 24, start not equal to end, in the swap point's local time; a start above the end wraps midnight |
 | `approval` | `none` (default), `writes` (every method but GET, HEAD and OPTIONS) or `each` |
 
-The same members describe a key's own policy in the custodian (a key adds `name`, `site`, `exp` and `note`). Unknown
-members, and unknown members of `limits`, MUST be refused, never ignored, so a widening cannot be smuggled in.
+`per_minute` and `quota` are positive integers; there is no zero limit (one implementation would read 0 as "none
+allowed", another as "no limit"). The same members describe a key's own policy in the custodian (a key adds `name`,
+`site`, `exp` and `note`). Unknown members, unknown members of `limits` or `site`, and values outside these rules
+MUST be refused, never ignored, in a grant and in a key policy alike: a misspelt `approval` must never turn an
+approval off.
 
 Budgets are shared down a chain. A request counts against the key's own limits and against the limits of every link
 of its grant. It passes only if all of them have room, and then all are charged at once. So ten sub-agents with a
@@ -325,7 +328,7 @@ The proof (RFC 9449) MUST be signed by the leaf's `cnf.jwk`, carry that key in i
   exactly; never a prefix or suffix match. The swap point builds the URL it compares from what it checked, never
   from a URL the caller hands it.
 - `iat` within 60 seconds of the swap point's clock, and a `jti` (at most 128 characters) not seen in the last 300
-  seconds.
+  seconds. Swap points that serve one audience MUST share that memory of seen `jti` values.
 - `ath`: base64url SHA-256 of the whole `STI-Grant` value.
 - `rqh`: Stand-in's addition, because RFC 9449 leaves the query and body unbound. It is base64url SHA-256 of the
   JSON array `[method, path and query of the proof URL, SHA-256 hex of the body, Content-Type]`. The path and query
@@ -381,17 +384,25 @@ writes a receipt (section 9).
 6. Scope. When the key has paths or the request is remote, the path must be plain: no dot segment in any spelling
    (`.`, `..`, and `..;`, which Tomcat and Spring read as `..`), no `%2e`, `%2f`, `%5c` or `%25` in any case, no `//`
    (`path-not-plain`). Then the key's methods (`out-of-scope`).
-7. Method override, on every request that carries a handle, whatever the key's rules (`method-override`): any
-   header whose name contains `method` in any case, except `Access-Control-Request-Method`; a `_method` field in the
-   query or a form body (names percent-decoded, any case); `name="_method"` in a multipart body; a `_method` key in
-   a JSON body (after JSON unescaping, any case). Then the key's paths (`out-of-scope`), and every link of the grant:
-   each link must have a detail for this key that allows the origin, method and path (`out-of-grant`).
-8. Limits of the key and of every link: hours (`outside-hours`), rate (`rate-limited`), quota (`quota`), checked
+7. Body encoding, on every request that carries a handle: refuse a `Content-Encoding` other than `identity`, and a
+   `Content-Type` charset other than UTF-8 or US-ASCII (`encoded-body`). The checks read the body as UTF-8; a body the
+   upstream would read another way could hide what they look for.
+   Method override, on every request that carries a handle, whatever the key's rules (`method-override`): any
+   header whose name contains `method` in any case, except `Access-Control-Request-Method`; a field named `_method`
+   in the query, a form body or a multipart `name=`; a `_method` key at any depth of a JSON body (after JSON
+   unescaping). Field names are compared the way PHP reads them: percent-decoded, leading spaces dropped, a `[...]`
+   suffix dropped, then space, `.` and `[` read as `_`, any case, so `.method` and `+.method` are `_method`. The body
+   is searched as UTF-8 and again with NUL bytes removed, which is how UTF-16 text with ASCII names reads.
+   Then the key's paths (`out-of-scope`), and every link of the grant: each link must have a detail for this key that
+   allows the origin, method and path (`out-of-grant`). Every detail of a link that allows the request applies, not
+   the first one: each one's limits count in step 8 and the strictest approval of all of them applies in step 9, so
+   the order of details never changes a decision.
+8. Limits of the key and of every applying detail of every link: hours (`outside-hours`), rate (`rate-limited`), quota (`quota`), checked
    together and charged together (section 5.3).
 9. Approval (section 8), when the key or any link asks for it: the strictest of them applies.
 10. Write the receipt. If that fails, refuse (`audit-failed`) and send nothing.
 11. Put the value in the site, literally (no template expansion of `$` or anything else in the value), drop every
-    `STI-*` header, and forward. Never follow a redirect.
+    `STI-*` header and any `Range` or `If-Range`, and forward. Never follow a redirect.
 
 ### 7.5 Response duties
 
@@ -402,12 +413,17 @@ writes a receipt (section 9).
   URL-safe base64, whole, without padding, and at all three byte alignments (only the characters whose six bits all
   come from the value); UTF-16 in either byte order as it reads after a UTF-8 decode. Forms shorter than 8
   characters are skipped. Each form is replaced by `[secret NAME]`, longest form first.
-- Then check a decoded view of the scrubbed text: NUL characters dropped, then HTML numeric and common named
-  entities, `\uXXXX`, `\xXX`, backslash escapes and percent escapes undone, all of that twice. If any value is
-  readable there, or any form is still present, withhold the body or header rather than send it.
+- Then check a decoded view of the scrubbed text: NUL characters dropped, then HTML numeric entities (with any
+  number of leading zeros) and common named entities, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
+  undone, all of that twice. If any value is readable there, or any form is still present, withhold the body or
+  header rather than send it.
 - A streamed body is released as it arrives except a held-back tail one character shorter than the longest form.
-  The decoded-view check runs on what is released, with a window of what went before it. If it finds a value, the
-  stream is cut where it stands; what already went out held no form.
+  The decoded-view check runs on what is released together with the end of what went before: enough of it that its
+  decoded view holds at least twice the longest value plus 8 characters (up to 1 MiB), so an encoding of any length
+  is seen whole, as a buffered check would see it. If the check finds a value, the stream is cut where it stands;
+  what already went out held no form.
+- The consumer does not choose how much of the response it gets: `Range` and `If-Range` are not forwarded with a
+  value (section 7.4 step 11), so a reflecting upstream cannot hand the value back a few bytes per response.
 - The consumer does not choose the response encoding: the swap point drops its `Accept-Charset` and
   `Accept-Encoding`, asks upstream only for encodings it decodes, and scrubs the decoded text.
 - Never follow a redirect; return it, with `Location` scrubbed.
@@ -434,6 +450,7 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `expired` | 403 | Read the manifest again; if the key itself expired, ask the user |
 | `out-of-scope`, `path-not-plain`, `method-override`, `outside-hours`, `out-of-grant` | 403 | Stop, or ask the user to widen the rule |
 | `rate-limited`, `quota` | 429 | Wait for `Retry-After`; a quota needs the user |
+| `encoded-body` | 415 | Send the body uncompressed, in UTF-8 |
 | `consumer-proof` | 401 | Make a new proof, or get a grant; never resend an old proof |
 | `approval-denied` | 403 | Do not retry; tell the user |
 | `approval-timeout` | 403 | Retry once later at most |
@@ -523,7 +540,8 @@ An implementation conforms to Stand-in 1.0 when the black-box suite in `protocol
 implementation under test: the agent and consumer over HTTP, the upstream (a loopback server that records and
 reflects), the custodian (grants and statements) and the approver. It ends with a leak check over everything the
 agent saw, every receipts file and the implementation's own output, with the upstream as the positive control.
-`selftest.sh` runs the suite against broken copies of the reference to show it can fail.
+The leak check decodes with code of its own as well as the reference's, so an encoding the reference misses is not
+missed by the judge too. `selftest.sh` runs the suite against broken copies of the reference to show it can fail.
 
 ```
 node run.mjs -- ./your-swap-point --config {config}
@@ -557,14 +575,18 @@ Test routes, each `POST {url}/.sti-test/NAME` with a JSON body: `clock {now}` se
 
 The black-box suite, run over HTTP: C1 site and origin; C2 unbound host; C3 host spellings; C4 handle placement, shape,
 vendor prefix, header sites; C4q query sites; C5 cross-key hosts; C6 methods, segment scopes, plain paths, overrides;
-C7 rate and quota; C8 hours and key expiry; C9 fifteen reflected forms for two values, one holding `/`, `+` and `=`;
-C9s a streamed body with the value split across chunks; C9r redirects and `STI-Notice`; C10 grants and proofs (replay,
+C6e overrides in PHP-mangled names, deep JSON and UTF-16, compressed and non-UTF-8 bodies; C7 rate and quota; C8
+hours and key expiry; C9 sixteen reflected forms for two values, one holding `/`, `+` and `=`; C9s a streamed body
+with the value split across chunks; C9p zero-padded entities, whole and streamed in 16-character pieces; C9g no
+`Range` upstream; C9r redirects and `STI-Notice`; C10 grants and proofs (replay,
 wrong key, other path, longer path, other grant, forged root, other audience, expired, no handle); C10d narrowing,
-widening, depth, a child older than its parent, a root over an hour, an unknown member; C11 approvals (digest, query,
+widening, depth, a child older than its parent, a root over an hour, an unknown member; C10m two matching details in
+either order; C11 approvals (digest, query,
 fields, `agent_says`, writes once, denial, timeout, remembered reads used up, another query asks again); C12 receipts
 (chain under the key, head, value-free, export, an edited export refused); C13 manifest; C14 handle syntax, checksum,
 rotation; C16 signed approvals and device lists; C17 shared and unresettable budgets; C18 revocation lists; C19
-handle expiry; C20 the agent named on the card and in receipts; R4 targets that are not exact, sent byte for byte;
+handle expiry; C20 the agent named on the card and in receipts; C21 a key policy with an unknown
+member, a typo or a zero limit stops the implementation from starting; R4 targets that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.
 
@@ -661,9 +683,32 @@ Sound against what the reviewer tried: host spellings, dot segments over sockets
 DPoP replay and key, URL and grant mismatch, signature algorithms and ECDSA malleability, chain widening, depth,
 lifetime and truncation, receipt line injection, and the manifest.
 
-### 16.2 Second review (1.0 candidate)
+### 16.2 Second review (1.0 candidate, commit ef03624)
 
-Pending. Findings and fixes go here before the freeze.
+A second, independent adversarial review proved each finding with a script against the reference. All are fixed;
+each new case failed against ef03624, and `selftest.sh` has a mutant for each fix.
+
+| Finding | Severity | Fix | Case |
+| --- | --- | --- | --- |
+| A method override in a gzip or UTF-16 body, behind PHP name mangling (`.method`, `+.method`), or deep in JSON passed; on a `writes` key a GET ran upstream as an unapproved DELETE (shown against a real `php -S`) | High | `encoded-body`; PHP name rules; NUL-dropped view; JSON at any depth (7.4 step 7) | S1, C6e |
+| A reflecting upstream that honours `Range` gave the value back 6 bytes per response; no piece held a form | High | `Range` and `If-Range` not forwarded with a value | S2, C9g |
+| Zero-padded entities (`&#00000097;`) were not undone by the decoded view, so the value reached the agent, MCP results included | High | Any number of leading zeros | S3, C9p |
+| Key policies were not closed world: `aproval`, `approval: write`, an unknown limit or `quota: 0` started the gate and failed open | Medium | Key policies checked like grant details; limits are positive integers | S4, C21 |
+| With two matching details in one link, the first in array order decided approval and budget | Spec | Every matching detail applies; the strictest approval wins | S5, C10m |
+| The streamed decoded-view window was shorter than a long encoding, so the stream let through what the buffered check withheld | Spec | The window covers twice the longest value in decoded text | S3, C9p |
+
+Suspected but not shown, and judged out of scope or already covered: two processes writing one receipts file (one
+writer per file is assumed); a captured proof replayed within 60 seconds at a second swap point that shares the
+audience but not the `jti` memory (deployments with several swap points behind one audience MUST share it); a
+statement implementation that checks freshness but not `seq` (section 5.5 requires both).
+
+Held up under the second review: signing keys only from the anchor or parent link, ES256 only, a mixed public and
+private JWK, every chain rule, revocation with cached chains, statement `seq`, DPoP replay and binding, host
+normalisation, the exact target, segment scopes, the literal insert, signed approvals, and receipts with the head.
+
+The suite gaps the review named are closed as well: key-policy cases (C21), encoded override bodies (C6e), `Range`
+(C9g), an encoding both the reference and the judge missed (the judge now decodes with its own code too), two
+matching details (C10m), and a long encoding streamed in small pieces (C9p).
 
 ## Appendix A. Wire examples
 

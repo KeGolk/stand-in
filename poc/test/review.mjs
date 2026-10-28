@@ -9,7 +9,9 @@ import { setup, req, refused, header, truthy, plant, dir } from './helpers.mjs'
 import { issue, derive, verifyChain } from '../grant.mjs'
 import { prove } from '../dpop.mjs'
 import { newKey, signJWS } from '../jose.mjs'
-import { Scrubber, forms, WITHHELD } from '../scrub.mjs'
+import { Scrubber, StreamScrub, forms, WITHHELD } from '../scrub.mjs'
+import { gzipSync } from 'node:zlib'
+import { Gate } from '../gate.mjs'
 import { Receipts, verify } from '../receipts.mjs'
 import { serve } from '../server.mjs'
 import { normalizeHost } from '../gate.mjs'
@@ -229,4 +231,65 @@ test('1.0 a proof binds the Content-Type: the same bytes cannot be resent as ano
   const go = (ct, pf) => gate.decide(req({ method: 'POST', path, body, headers: [['Authorization', `Bearer ${h}`], ['Content-Type', ct]], remote: { grant: chain, proof: pf } }))
   refused(await go('application/x-www-form-urlencoded', proof('application/json')), 'consumer-proof')
   assert.ok((await go('Application/JSON ', proof('application/json'))).forward, 'case and spaces in Content-Type are not a change')
+})
+
+// Second review (1.0 candidate, 2026-10-28). Each failed against commit ef03624.
+
+test('S1 no method override hides in a compressed or UTF-16 body, behind PHP name mangling, or deep in JSON', async () => {
+  let asked = 0
+  const { gate, handle } = setup({ approver: async () => { asked++; return { decision: 'deny' } }, keys: [{ name: 'K', value: 'a-long-test-value-s1', locations: ['https://api.example.com'], approval: 'writes' }] })
+  const auth = ['Authorization', `Bearer ${handle('K')}`], form = ['Content-Type', 'application/x-www-form-urlencoded']
+  for (const [t, code] of [
+    [{ headers: [auth, form, ['Content-Encoding', 'gzip']], body: gzipSync('_method=DELETE') }, 'encoded-body'],
+    [{ headers: [auth, ['Content-Type', 'application/json; charset=utf-16le']], body: Buffer.from('{"_method":"DELETE"}', 'utf16le') }, 'encoded-body'],
+    [{ headers: [auth, ['Content-Type', 'application/json']], body: Buffer.from('{"_method":"DELETE"}', 'utf16le') }, 'method-override'],
+    [{ headers: [auth, form], body: Buffer.from('.method=DELETE') }, 'method-override'],
+    [{ headers: [auth, form], body: Buffer.from('+.method=DELETE') }, 'method-override'],
+    [{ headers: [auth, form], body: Buffer.from('_method[x]=DELETE') }, 'method-override'],
+    [{ headers: [auth], body: Buffer.from('{"a":{"b":[{"\\u005fmethod":"DELETE"}]}}') }, 'method-override'],
+    [{ headers: [auth], body: Buffer.from('--b\r\nContent-Disposition: form-data; name=".method"\r\n\r\nDELETE\r\n--b--') }, 'method-override'],
+  ]) refused(await gate.decide(req({ host: 'api.example.com', path: '/v1/x', ...t })), code)
+  assert.equal(asked, 0)
+  assert.ok((await gate.decide(req({ host: 'api.example.com', path: '/v1/x', headers: [auth, ['Content-Type', 'application/json; charset=UTF-8']] }))).forward, 'plain UTF-8 was refused')
+})
+
+test('S2 a request that carries a value never forwards Range or If-Range', async () => {
+  const { gate, handle } = setup()
+  const d = await gate.decide(req({ headers: [['Authorization', `Bearer ${handle('GITHUB_TOKEN')}`], ['Range', 'bytes=7-12'], ['If-Range', 'x']] }))
+  truthy(d.forward && !header(d, 'range') && !header(d, 'if-range'), 'Range went upstream with the value')
+})
+
+test('S3 zero-padded HTML entities are undone by the decoded view, buffered and streamed in small pieces', () => {
+  const value = plant(), s = new Scrubber([{ name: 'K', value }])
+  for (const d of [7, 8, 12]) {
+    const body = `<p>${[...value].map(c => `&#${String(c.codePointAt(0)).padStart(d, '0')};`).join('')}</p>` + ' '.repeat(400)
+    assert.equal(s.scrub(body), WITHHELD)
+    const st = new StreamScrub(s)
+    let cut = false
+    try { for (let i = 0; i < body.length; i += 16) st.push(body.slice(i, i + 16)); st.end() } catch { cut = true }
+    truthy(cut, `a ${d}-digit entity stream was not cut`)
+  }
+})
+
+test('S4 key policies are closed world: an unknown member, a typo or a zero limit stops the swap point', () => {
+  const base = { name: 'K', value: plant(), locations: ['https://api.example.com'] }
+  for (const bad of [{ aproval: 'each' }, { approve: 'each' }, { approval: 'write' }, { limits: { quota: 0 } }, { limits: { per_hour: 1 } }, { limits: { hours: '9-9' } }, { site: { header: 'X', query: 'k' } }, { exp: '2027' }]) {
+    assert.throws(() => new Gate({ audience: 'https://g.example', receipts: new Receipts(join(dir(), 'r.jsonl')), keys: [{ ...base, ...bad }] }), undefined, `accepted ${Object.keys(bad)[0]}`)
+  }
+  assert.ok(new Gate({ audience: 'https://g.example', receipts: new Receipts(join(dir(), 'r.jsonl')), keys: [{ ...base, limits: { quota: 1, hours: '09-18' }, approval: 'each', note: 'n', exp: 2000000000 }] }))
+})
+
+test('S5 every detail of a link that allows a request applies, whatever their order', async () => {
+  const out = []
+  for (const order of [0, 1]) {
+    let asked = 0
+    const { gate, custodian, handle } = setup({ approver: async () => { asked++; return { decision: 'timeout' } } })
+    const loose = { ...GH }, strict = { ...GH, approval: 'each', limits: { quota: 1 } }
+    const cloud = newKey()
+    const chain = issue({ custodian, audience: gate.audience, holder: cloud.jwk, agent: 'cloud', details: order ? [loose, strict] : [strict, loose] })
+    const d = await remote(gate, { chain, key: cloud, h: handle('GITHUB_TOKEN') })
+    out.push(`${d.refuse?.code}:${asked}`)
+  }
+  assert.equal(out[0], out[1])
+  assert.equal(out[0], 'approval-timeout:1')
 })

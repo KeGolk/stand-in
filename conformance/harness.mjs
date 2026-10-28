@@ -40,6 +40,13 @@ export class Upstream {
       for (const c of cuts) { s.write(text.slice(at, c)); at = c; await new Promise(r => setTimeout(r, 5)) }
       return s.end(text.slice(at))
     }
+    if (path.endsWith('/stream-padded')) {
+      // Zero-padded entities, far longer than any form, in 16-character pieces that arrive apart.
+      s.writeHead(200, { 'content-type': 'text/html' })
+      const text = '<p>' + padded(cred, 8) + '</p>' + ' '.repeat(400)
+      for (let i = 0; i < text.length; i += 16) { s.write(text.slice(i, i + 16)); await new Promise(r => setTimeout(r, 3)) }
+      return s.end()
+    }
     if (path.endsWith('/reflect')) {
       const bytes = reflect(cred, form)
       s.writeHead(200, { 'content-type': form === 'utf16le' ? 'text/plain; charset=utf-16le' : 'text/plain', 'x-echo': form === 'header' ? cred : 'none' })
@@ -51,7 +58,8 @@ export class Upstream {
 }
 
 // How a careless or hostile API might hand the credential back.
-export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json']
+export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities']
+const padded = (v, d) => [...v].map(c => `&#${String(c.codePointAt(0)).padStart(d, '0')};`).join('')
 function reflect(v, form) {
   const half = (f) => [...v].map((c, i) => i % 2 ? f(c) : c).join('')
   switch (form) {
@@ -67,6 +75,7 @@ function reflect(v, form) {
     case 'half-unicode': return half(c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
     case 'half-percent': return half(c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'))
     case 'double-json': return JSON.stringify(JSON.stringify({ v }))
+    case 'padded-entities': return padded(v, 8)
     default: return 'unknown form'
   }
 }
@@ -125,9 +134,23 @@ export function raw(base, requestLine, headers = []) {
 }
 
 // Every form of every planted value, and whether any of them, or a raw value in the decoded view, is in `text`.
+// Besides the reference's own decoded view, the judge has one of its own that shares no code with it: numeric
+// entities of any length, \u, \x and percent escapes, NULs, undone three times over. An encoding the reference
+// misses is then not missed by the judge too.
 export function leaks(text, values) {
   const t = String(text)
-  return values.some(v => forms(v).some(f => t.includes(f)) || decodedView(t).includes(v))
+  const mine = judgeDecode(t)
+  return values.some(v => forms(v).some(f => t.includes(f)) || decodedView(t).includes(v) || mine.includes(v))
+}
+function judgeDecode(t) {
+  const ch = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
+  for (let i = 0; i < 3; i++) {
+    t = t.replace(/\0/g, '').replace(/&#[xX]([0-9a-fA-F]+);?/g, (_, h) => ch(parseInt(h, 16))).replace(/&#([0-9]+);?/g, (_, d) => ch(parseInt(d, 10)))
+      .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&apos;|&#039;/gi, "'")
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => ch(parseInt(h, 16))).replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => ch(parseInt(h, 16))).replace(/\\(.)/g, '$1')
+      .replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  }
+  return t
 }
 
 export function scratch() {

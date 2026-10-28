@@ -42,7 +42,8 @@ const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // escapes. Used only to look for a raw value after the scrub, never sent.
 const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", sol: '/', equals: '=', plus: '+', num: '#', colon: ':' }
 const cp = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
-const ESCAPE = /\0|&#x([0-9a-f]{1,6});?|&#([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
+// Numeric entities may carry any number of leading zeros (`&#00000097;` is "a" in every browser).
+const ESCAPE = /\0|&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
 // One regex, one pass: seven separate replaces cost seven scans of a large response.
 const unescapeOnce = s => s.replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
   m === '\0' ? '' : hx ? cp(parseInt(hx, 16)) : dec ? cp(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
@@ -64,6 +65,7 @@ export class Scrubber {
     list.sort((a, b) => b.length - a.length)
     this.re = list.length ? new RegExp(list.map(escapeRe).join('|'), 'g') : null
     const raw = [...new Set(secrets.map(s => s.value))]
+    this.longestValue = Math.max(0, ...raw.map(v => v.length))
     this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : null
   }
 
@@ -86,6 +88,7 @@ export const scrub = (text, secrets) => new Scrubber(secrets).scrub(text)
 // inside what is held, so the one-pass replace sees it whole. After each release the decoded view of the released
 // text, with a window of the text released before, is checked; a value readable there throws, and the caller cuts
 // the stream. What already went out held no form.
+const MAX_TAIL = 1 << 20
 export class StreamScrub {
   constructor(scrubber) {
     this.s = scrubber
@@ -110,8 +113,18 @@ export class StreamScrub {
     const left = re.test(seen)
     re.lastIndex = 0
     if (left || this.s.raw.test(decodedView(seen))) throw new Error('a secret was still readable in a streamed response')
-    this.window = seen.slice(-(this.keep + 1))
+    this.window = this.#tail(seen)
     return out
+  }
+
+  // The text released before that the next check must see again: enough raw text that its decoded view holds twice
+  // the longest value and then some, so an encoding of any length (zero-padded entities, say) is decoded whole across
+  // releases, as the buffered check would decode it. Grows by doubling; most text stops at the first try.
+  #tail(seen) {
+    const need = 2 * this.s.longestValue + 8
+    let n = Math.max(this.keep + 1, need)
+    while (n < seen.length && n < MAX_TAIL && decodedView(seen.slice(-n)).length < need) n *= 2
+    return seen.slice(-n)
   }
 
   push(chunk) { this.pending += chunk; return this.pending.length > this.keep ? this.#release(false) : '' }

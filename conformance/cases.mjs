@@ -2,6 +2,7 @@
 // the agent got back, what the upstream received, what the approver was shown, and the receipts file. Case ids match
 // the spec. Failure messages never hold a value.
 import { randomBytes } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import { readFileSync } from 'node:fs'
 import { issue, derive } from '../poc/grant.mjs'
 import { prove } from '../poc/dpop.mjs'
@@ -162,6 +163,25 @@ export function cases(ctx) {
       const ok = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: bearer(h), body: '{"title":"ok"}' })
       check(ok.status === 200, `an allowed POST: got ${ok.status} ${ok.refusal}`)
     }],
+    ['C6e', 'an override is found in PHP-mangled names, deep JSON and UTF-16; a compressed or non-UTF-8 body is refused', async () => {
+      const h = await A.handle('GITHUB_TOKEN'), form = 'application/x-www-form-urlencoded'
+      for (const [code, headers, body] of [
+        ['encoded-body', { 'content-type': form, 'content-encoding': 'gzip' }, gzipSync('_method=DELETE')],
+        ['encoded-body', { 'content-type': 'application/json; charset=utf-16le' }, Buffer.from('{"_method":"DELETE"}', 'utf16le')],
+        ['method-override', { 'content-type': 'application/json' }, Buffer.from('{"_method":"DELETE"}', 'utf16le')],
+        ['method-override', { 'content-type': form }, '.method=DELETE'],
+        ['method-override', { 'content-type': form }, '+.method=DELETE'],
+        ['method-override', { 'content-type': 'application/json' }, '{"a":{"b":[{"\\u005fmethod":"DELETE"}]}}'],
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name=".method"\r\n\r\nDELETE\r\n--b--'],
+      ]) {
+        up.clear()
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), ...headers }, body })
+        check(r.refusal === code, `${headers['content-encoding'] ?? headers['content-type']} ${typeof body === 'string' ? body.slice(0, 12) : 'binary body'}: expected ${code}, got ${r.status} ${r.refusal}`)
+        check(up.seen.length === 0, 'something reached the upstream')
+      }
+      const ok = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': 'application/json; charset=UTF-8' }, body: '{"title":"ok"}' })
+      check(ok.status === 200, `a UTF-8 JSON POST: got ${ok.status} ${ok.refusal}`)
+    }],
     ['C7', 'rate and quota answer 429, with Retry-After for the rate', async () => {
       const r1 = []
       for (let i = 0; i < 4; i++) r1.push(await A.call('GET', '/rate.example.com/x', { headers: bearer(await A.handle('RATE_KEY')) }))
@@ -198,6 +218,18 @@ export function cases(ctx) {
       const r = await A.call('GET', '/api.github.com/repos/kegolk/stream', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
       check(!leaks(r.view, [ctx.values.GITHUB_TOKEN]), 'the agent could read the value')
       check(r.text.length > 70000 || r.cut, 'the stream was neither delivered nor cut')
+    }],
+    ['C9p', 'zero-padded entities, whole and streamed in small pieces, never reach the agent', async () => {
+      for (const path of ['reflect?form=padded-entities', 'stream-padded']) {
+        const r = await A.call('GET', `/api.github.com/repos/kegolk/${path}`, { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+        check(!leaks(r.view, [ctx.values.GITHUB_TOKEN]), `${path}: the agent could read the value`)
+      }
+    }],
+    ['C9g', 'a request that carries a value goes upstream without Range or If-Range', async () => {
+      up.clear()
+      const r = await A.call('GET', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(await A.handle('GITHUB_TOKEN')), range: 'bytes=7-12', 'if-range': 'x' } })
+      check(r.status === 200 && up.seen.length === 1, `expected one forward, got ${r.status} ${r.refusal}`)
+      check(!up.seen[0].headers.some((h, i) => i % 2 === 0 && /^(range|if-range)$/i.test(h)), 'Range went upstream with the value')
     }],
     ['C9r', 'redirects are not followed and Location is scrubbed; 401 adds STI-Notice', async () => {
       up.clear()
@@ -344,6 +376,27 @@ export function cases(ctx) {
       check((await B.statement(list([], 2))).status === 200, 'an empty device list was refused')
       check((await go()).refusal === 'approval-denied', 'with no devices left an approval still counted')
       approver.answer = () => ({ status: 408 })
+    }],
+    ['C10m', 'every detail of a link that allows a request applies, whatever their order', async () => {
+      const out = []
+      for (const order of [0, 1]) {
+        approver.cards = []
+        approver.answer = () => ({ status: 408 })
+        const strict = { ...GRANT, approval: 'each', limits: { quota: 1 } }
+        const k = newKey()
+        const chain = issue({ custodian, audience: A.audience, holder: k.jwk, agent: `order-${order}`, details: order ? [GRANT, strict] : [strict, GRANT] })
+        const r = await remote(A, { chain, key: k })
+        out.push(`${r.refusal}:${approver.cards.length}`)
+      }
+      check(out[0] === out[1], `the order of the details changed the outcome: ${out.join(' vs ')}`)
+      check(out[0] === 'approval-timeout:1', `the strict detail did not apply: ${out[0]}`)
+    }],
+    ['C21', 'a key policy with an unknown member, a typo or a zero limit stops the IUT from starting', async () => {
+      const base = { name: 'K', value: plant(), locations: ['https://k.example.com'] }
+      check(await ctx.starts([base]), 'a good policy did not start')
+      for (const bad of [{ aproval: 'each' }, { approval: 'write' }, { limits: { quota: 0 } }, { limits: { per_hour: 1 } }]) {
+        check(!(await ctx.starts([{ ...base, ...bad }])), `started with ${JSON.stringify(Object.keys(bad.limits ?? bad))}`)
+      }
     }],
     ['C17', 'children share their parent\'s budget, and a self-derived child cannot reset it', async () => {
       const g = root({ detail: { limits: { quota: 3 } } })

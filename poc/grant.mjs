@@ -22,6 +22,13 @@ export function detail(d) {
   }
   if (!out.identifier || !out.locations.length) throw new Error('a secret_use detail needs an identifier and at least one location')
   if (!APPROVAL.includes(out.approval)) throw new Error('approval is none, writes or each')
+  // A limit is a positive integer: 0 would read as "no limit" in one implementation and "nothing" in another.
+  for (const m of ['per_minute', 'quota']) if (m in out.limits && !(Number.isInteger(out.limits[m]) && out.limits[m] > 0)) throw new Error(`${m} is a positive integer`)
+  if ('hours' in out.limits) {
+    const h = String(out.limits.hours).match(/^(\d{1,2})-(\d{1,2})$/)
+    if (typeof out.limits.hours !== 'string' || !h || +h[1] > 24 || +h[2] > 24 || +h[1] === +h[2]) throw new Error('hours is "HH-HH", 0 to 24, start and end different')
+  }
+  if (!out.actions.every(a => /^[A-Z]+$/.test(a)) || !out.paths.every(x => typeof x === 'string' && x.startsWith('/'))) throw new Error('actions are methods and paths start with /')
   return out
 }
 
@@ -111,11 +118,14 @@ export function verifyChain(chain, { anchor, audience, revoked = new Set(), now 
   return { ...parent, links: all }
 }
 
-// The leaf detail that allows this request, or null.
-export function allows(leaf, { name, origin, method, path }) {
+// Every detail of a link that allows this request, each with its index in the link: [[detail, index]].
+export function allowing(leaf, { name, origin, method, path }) {
   const p = path.split('?')[0]
-  return (leaf.authorization_details ?? []).map(detail).find(d =>
+  return (leaf.authorization_details ?? []).map(detail).map((d, i) => [d, i]).filter(([d]) =>
     d.identifier === name && d.locations.includes(origin) &&
     (!d.actions.length || d.actions.includes(method.toUpperCase())) &&
-    (!d.paths.length || d.paths.some(q => under(p, q)))) ?? null
+    (!d.paths.length || d.paths.some(q => under(p, q))))
 }
+
+// The first detail that allows the request, or null.
+export const allows = (leaf, r) => allowing(leaf, r)[0]?.[0] ?? null

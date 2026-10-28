@@ -2,7 +2,7 @@
 // writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are Stand-in's.
 import { createHash } from 'node:crypto'
 import { find, mint } from './handle.mjs'
-import { verifyChain, allows, under } from './grant.mjs'
+import { verifyChain, allowing, under, detail } from './grant.mjs'
 import { ProofChecker } from './dpop.mjs'
 import { verifyJWS, newKey, thumbprint } from './jose.mjs'
 import { Scrubber } from './scrub.mjs'
@@ -11,7 +11,7 @@ export const REFUSALS = {
   'bad-host': 400, 'host-not-bound': 403, 'handle-outside-site': 403, 'unknown-handle': 403, 'site-shape': 403,
   'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
   'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
-  'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503,
+  'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
 }
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
 const sha = b => createHash('sha256').update(b).digest('hex')
@@ -52,15 +52,55 @@ export function plainPath(p) {
 
 // Any way a server might take another method than the request line says. Checked on every request that carries a
 // handle: header names with "method" in them (CORS preflight aside), and a `_method` field in the query, a form
-// body (key percent-decoded), a multipart part or a JSON body.
+// body, a multipart part or a JSON body at any depth. Field names are read the way PHP reads them (leading spaces
+// dropped, space, dot and an unclosed `[` turned into `_`, `name[...]` taken as `name`), so `.method` counts. The body
+// is read as UTF-8 and again with NUL bytes dropped, which is how UTF-16 text with ASCII names reads.
+const fieldName = k => {
+  let n = String(k).replace(/^\s+/, '')
+  const b = n.indexOf('[')
+  if (b > 0 && n.indexOf(']', b) > b) n = n.slice(0, b)
+  return n.replace(/[ .[]/g, '_').trim().toLowerCase()
+}
+const isOverride = k => fieldName(k) === '_method'
+function jsonKeys(v, depth = 0) {
+  if (!v || typeof v !== 'object' || depth > 64) return false
+  return Object.entries(v).some(([k, x]) => isOverride(k) || jsonKeys(x, depth + 1))
+}
 export function overridesMethod(headers, path, body) {
   if (headers.some(([k]) => /method/i.test(k) && k.toLowerCase() !== 'access-control-request-method')) return true
-  const text = body.toString('utf8')
   const fieldNames = q => { try { return [...new URLSearchParams(q).keys()] } catch { return [] } }
-  if ([...fieldNames(path.split('?')[1] ?? ''), ...fieldNames(text)].some(k => k.toLowerCase().trim() === '_method')) return true
-  if (/name\s*=\s*"?_method/i.test(text) || /"_method"\s*:/i.test(text)) return true
-  try { const j = JSON.parse(text); if (j && typeof j === 'object' && Object.keys(j).some(k => k.toLowerCase() === '_method')) return true } catch { /* not JSON */ }
+  if (fieldNames(path.split('?')[1] ?? '').some(isOverride)) return true
+  const utf8 = body.toString('utf8')
+  for (const text of new Set([utf8, utf8.replace(/\0/g, '')])) {
+    if (fieldNames(text).some(isOverride)) return true
+    for (const m of text.matchAll(/name\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) if (isOverride(m[1] ?? m[2])) return true
+    if (/"_method"\s*:/i.test(text)) return true
+    try { if (jsonKeys(JSON.parse(text))) return true } catch { /* not JSON */ }
+  }
   return false
+}
+
+// The checks read the body as UTF-8. A body the upstream would read another way (compressed, or in another charset)
+// could hide an override or a handle from them, so a request that carries a handle may not have one.
+function encodedBody(headers) {
+  const get = n => headers.filter(([h]) => h.toLowerCase() === n).map(([, v]) => String(v).trim().toLowerCase())
+  if (get('content-encoding').some(v => v !== '' && v !== 'identity')) return true
+  const cs = get('content-type').map(v => v.match(/;\s*charset\s*=\s*"?([^";\s]+)/)?.[1]).filter(Boolean)
+  return cs.some(c => !['utf-8', 'utf8', 'us-ascii'].includes(c))
+}
+
+// Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
+// not know stops it from starting, so a typo can never turn an approval or a limit off.
+const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'limits', 'approval', 'exp', 'note'])
+const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query'])
+function keyPolicy(k) {
+  const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
+  if (bad.length) throw new Error(`${k.name}: unknown member ${bad[0]}`)
+  if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined)))) throw new Error(`${k.name}: bad site`)
+  if (k.exp !== undefined && !Number.isInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
+  if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
+  // The rest is exactly a secret_use detail's rules.
+  detail({ identifier: k.name, locations: k.locations, actions: k.actions, paths: k.paths, limits: k.limits, approval: k.approval })
 }
 
 // What the approval card shows the user as the agent's words: no control, zero-width or bidi characters, 500 at most.
@@ -93,6 +133,7 @@ export class Gate {
     // last device must never fall back to unsigned answers.
     this.signedOnly = approverKeys.length > 0
     for (const k of keys) {
+      keyPolicy(k)
       if (typeof k.value !== 'string' || k.value.length < 8) throw new Error(`${k.name}: value missing or shorter than 8 characters`)
       if (!k.locations?.length) throw new Error(`${k.name}: a key with no locations is refused`)
       const locations = k.locations.map(l => {
@@ -282,6 +323,7 @@ export class Gate {
     const pathOnly = req.path.split('?')[0]
     if ((k.paths.length || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
     if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
+    if (encodedBody(req.headers)) return this.#refuse('encoded-body', 'a request with a handle sends its body uncompressed, in UTF-8', ctx)
     if (overridesMethod(req.headers, req.path, body)) return this.#refuse('method-override', 'method override headers or fields', ctx)
     if (k.paths.length && !k.paths.some(q => under(pathOnly, q))) return this.#refuse('out-of-scope', `${name} does not allow this path`, ctx)
 
@@ -291,12 +333,13 @@ export class Gate {
     const linked = []
     if (leaf) {
       for (const link of leaf.links) {
-        const ld = allows(link, { name, origin, method, path: pathOnly })
-        if (!ld) return this.#refuse('out-of-grant', `the grant does not allow ${method} ${host}${pathOnly} with ${name}`, ctx)
-        linked.push([ld, link.jti])
+        // Every detail of the link that allows the request applies, not the first: its limits count and the strictest
+        // approval wins, so the order of the details never decides anything.
+        const lds = allowing(link, { name, origin, method, path: pathOnly })
+        if (!lds.length) return this.#refuse('out-of-grant', `the grant does not allow ${method} ${host}${pathOnly} with ${name}`, ctx)
+        for (const [ld, i] of lds) linked.push([ld, `${link.jti}:${i}`])
       }
     }
-    const d = linked.at(-1)?.[0] ?? null
     // All counters are checked first and charged together, so a request refused by one link spends no other budget.
     const budgets = [[k.limits, name], ...linked.map(([ld, jti]) => [ld.limits, `${jti}:${name}`])]
     for (const [lim, id] of budgets) {
@@ -339,12 +382,15 @@ export class Gate {
     }
 
     try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body) }) } catch { return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
+    // A request that carries a value asks for the whole response: with Range, a reflecting upstream could hand the
+    // value back a few bytes at a time, no piece holding a form the scrub knows.
+    const kept = req.headers.filter(([h]) => !/^sti-/i.test(h) && !/^(range|if-range)$/i.test(h))
     if (p.query) {
       const params = [...p.params]
       params[p.at] = `${k.site.query}=${encodeURIComponent(k.value)}`
-      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: req.headers.filter(([h]) => !/^sti-/i.test(h)), name } }
+      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: kept, name } }
     }
-    const headers = req.headers.filter(([h]) => !/^sti-/i.test(h) && h.toLowerCase() !== p.header.toLowerCase())
+    const headers = kept.filter(([h]) => h.toLowerCase() !== p.header.toLowerCase())
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
     headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
     return { forward: { url: origin + req.path, headers, name } }

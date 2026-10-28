@@ -25,6 +25,12 @@ mutate revocation     gate.mjs  's/if \(leaf\.links\.some\(l => this\.#revoked\.
 mutate signed-only    gate.mjs  's/this\.signedOnly = true/this.signedOnly = false/'
 mutate relay          server.mjs 's/if \(relay && !remote\)/if (false)/'
 mutate redirect       server.mjs "s/redirect: 'manual'/redirect: 'follow'/"
+mutate encoded-body   gate.mjs  's/if \(encodedBody\(req\.headers\)\)/if (false)/'
+mutate php-names      gate.mjs  's/return n\.replace\(\/\[ \.\[\]\/g, \x27_\x27\)/return n/'
+mutate key-policy     gate.mjs  's/^      keyPolicy\(k\)$/      void k/m'
+mutate first-detail   gate.mjs  's/for \(const \[ld, i\] of lds\) linked\.push/for (const [ld, i] of lds.slice(0, 1)) linked.push/'
+mutate no-range-drop  gate.mjs  's/ \&\& !\/\^\(range\|if-range\)\$\/i\.test\(h\)//'
+mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\)/this.window = seen.slice(-(this.keep + 1))/'
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.
 exit $bad

@@ -66,7 +66,12 @@ const plainC = { name: 'PLAIN_KEY', value: plant(), locations: ['https://plain.e
 const C = await instance('C', { keys: [plainC], relay: true })
 const allValues = [...Object.values(values), plainB.value, eachB.value, plainC.value]
 
-const ctx = { A, B, C, up, approver, custodian, device, values }
+// Whether the IUT starts at all with these keys (C21): it must refuse a policy it does not fully understand.
+async function starts(keys) {
+  for (const k of keys) allValues.push(k.value)
+  try { const i = await instance('D', { keys }); i.stop(); return true } catch { return false }
+}
+const ctx = { A, B, C, up, approver, custodian, device, values, starts }
 const list = cases(ctx)
 // Receipts and the manifest are judged last, after every other case has written to them.
 list.sort((a, b) => (['C12', 'C13'].includes(a[0]) ? 1 : 0) - (['C12', 'C13'].includes(b[0]) ? 1 : 0))
