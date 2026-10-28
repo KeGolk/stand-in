@@ -9,9 +9,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 src=.
 if [ "${1:-}" = "--mutant" ]; then
+  # Two mutants, run one at a time by `--mutant whole` and `--mutant stream`; plain `--mutant` runs both.
+  if [ -z "${2:-}" ]; then "$0" --mutant whole && "$0" --mutant stream; exit $?; fi
   mkdir "$work/src" && cp -R ./*.mjs test "$work/src/"
-  perl -pi -e 's/^  scrub\(text\) \{$/  scrub(text) { return String(text) }\n  unused(text) {/' "$work/src/scrub.mjs"
-  grep -q 'return String(text) }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; }
+  case "$2" in
+    whole) perl -pi -e 's/^  scrub\(text\) \{$/  scrub(text) { return String(text) }\n  unused(text) {/' "$work/src/scrub.mjs"
+           grep -q 'scrub(text) { return String(text) }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
+    stream) perl -pi -e 's/^  push\(chunk\) \{.*$/  push(chunk) { return chunk }/; s/^  end\(\) \{.*$/  end() { return "" }/' "$work/src/scrub.mjs"
+           grep -q 'push(chunk) { return chunk }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
+    *) echo "mutants: whole, stream"; exit 2 ;;
+  esac
   src="$work/src"
 fi
 status=0
@@ -28,8 +35,8 @@ echo "agent side: $(ls "$work/agent" | wc -l | tr -d ' ') files, hits: $(echo "$
 echo "transcripts: hits: $(echo "$transcripts" | grep -c . || true)"
 echo "positive control (upstream log): $([ -n "$control" ] && echo found || echo MISSING)"
 if [ "$src" != . ]; then
-  [ -n "$agent" ] && echo "mutant (scrub off): caught, the check can fail" && exit 0
-  echo "mutant (scrub off): NOT caught"; exit 1
+  [ -n "$agent" ] && echo "mutant ($2 scrub off): caught, the check can fail" && exit 0
+  echo "mutant ($2 scrub off): NOT caught"; exit 1
 fi
 [ $status -eq 0 ] && [ -z "$agent" ] && [ -z "$transcripts" ] && [ -n "$control" ] && echo "leak check: PASS" && exit 0
 echo "leak check: FAIL"; exit 1

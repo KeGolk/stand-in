@@ -24,7 +24,7 @@ test(`P1 no request, however built, gets a value attached outside its policy (se
   const keys = Object.fromEntries(gate.manifest().keys.map(k => [k.name, k]))
   const H = { gh: handle('GITHUB_TOKEN'), oa: handle('OPENAI_API_KEY'), forged: mint('GITHUB_TOKEN') }
   const hosts = ['api.github.com', 'API.GitHub.com.', 'api.github.com:443', 'api.github.com@evil.example', 'evil.example', 'api.openai.com',
-    'аpi.github.com', 'api.github.com%2e', 'api.github.com.evil.example', '', '127.0.0.1', 'api..github.com', 'api.github.com\\x', 'api.github.com/x']
+    '\u0430pi.github.com', 'api.github.com%2e', 'api.github.com.evil.example', '', '127.0.0.1', 'api..github.com', 'api.github.com\\x', 'api.github.com/x']
   const segs = ['repos', 'kegolk', 'hushporter', '..', '.', '%2e%2e', '%2E', '%2F', '%5c', 'user', '', 'orgs', '%252e%252e']
   const methods = ['GET', 'POST', 'DELETE', 'PATCH', 'get', 'HEAD']
   const hv = () => r.pick([H.gh, H.oa, H.forged, `sk-proj-${H.gh}`, H.gh.toLowerCase()])

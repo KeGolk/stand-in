@@ -188,8 +188,8 @@ test('M6 a relay swap point refuses a handle that comes without a grant', async 
 
 test('Spec 7.2 a host that only lowercases to ASCII (the Kelvin sign) is refused', () => {
   assert.equal(normalizeHost('Key.example'), 'key.example')
-  assert.equal(normalizeHost('Key.example'), null)
-  assert.equal(normalizeHost('аpi.github.com'), null)
+  assert.equal(normalizeHost('\u212Aey.example'), null)
+  assert.equal(normalizeHost('\u0430pi.github.com'), null)
 })
 
 test('Spec 5.3 a root grant lives an hour at most, and a child is never older than its parent', () => {

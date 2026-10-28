@@ -1,0 +1,444 @@
+// The black-box conformance cases (ASU section 11). Each case talks to the IUT over HTTP only and judges by what
+// the agent got back, what the upstream received, what the approver was shown, and the receipts file. Case ids match
+// the spec. Failure messages never hold a value.
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { issue, derive } from '../poc/grant.mjs'
+import { prove } from '../poc/dpop.mjs'
+import { newKey, signJWS, peekJWS } from '../poc/jose.mjs'
+import { signApproval } from '../poc/approve.mjs'
+import { mint, find } from '../poc/handle.mjs'
+import { verify, verifyExport } from '../poc/receipts.mjs'
+import { plant, sha, digestOf, raw, leaks, REFLECT_FORMS } from './harness.mjs'
+
+export class Failed extends Error {}
+const check = (cond, msg) => { if (!cond) throw new Failed(msg) }
+const HANDLE_RE = /^asu1_[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}$/
+
+// The keys every instance A run uses. Values are planted fresh per run.
+export function keysA() {
+  return [
+    { name: 'GITHUB_TOKEN', value: plant(), locations: ['https://api.github.com'], actions: ['GET', 'POST'], paths: ['/repos/', '/user'] },
+    { name: 'OPENAI_API_KEY', value: plant(), locations: ['https://api.openai.com'], site: { header: 'Authorization', template: 'Bearer {secret}', prefix: 'sk-proj-' } },
+    { name: 'X_KEY', value: plant(), locations: ['https://api.example.com'], site: { header: 'X-Api-Key', template: '{secret}', prefix: '' } },
+    { name: 'SLASH_KEY', value: randomBytes(30).toString('base64') + '/+=', locations: ['https://slash.example.com'] },
+    { name: 'WRITE_KEY', value: plant(), locations: ['https://write.example.com'], approval: 'writes' },
+    { name: 'EACH_KEY', value: plant(), locations: ['https://each.example.com'], approval: 'each' },
+    { name: 'RATE_KEY', value: plant(), locations: ['https://rate.example.com'], limits: { per_minute: 3 } },
+    { name: 'QUOTA_KEY', value: plant(), locations: ['https://quota.example.com'], limits: { quota: 2 } },
+    { name: 'HOURS_KEY', value: plant(), locations: ['https://hours.example.com'], limits: { hours: '09-17' } },
+    { name: 'EXP_KEY', value: plant(), locations: ['https://exp.example.com'], exp: Math.floor(Date.now() / 1000) + 86400 },
+    { name: 'DOLLAR_KEY', value: plant("$&$`$'$$$1"), locations: ['https://dollar.example.com'] },
+    { name: 'GRANT_KEY', value: plant(), locations: ['https://grant.example.com'], actions: ['GET', 'POST'], paths: ['/v1/'] },
+  ]
+}
+
+export function cases(ctx) {
+  const { A, B, C, up, approver, custodian } = ctx
+  const bearer = h => ({ authorization: `Bearer ${h}` })
+  const GRANT = { identifier: 'GRANT_KEY', locations: ['https://grant.example.com'], actions: ['GET', 'POST'], paths: ['/v1/'] }
+  const remote = async (inst, { chain, key, method = 'GET', target = '/v1/items', body, h, proofTarget = target, proofBody = body, extra = {}, proof }) =>
+    inst.call(method, `/grant.example.com${target}`, {
+      body, headers: { ...bearer(h ?? (await inst.handle('GRANT_KEY'))), 'asu-grant': chain, dpop: proof ?? prove({ key, method, url: `${inst.publicURL}/grant.example.com${proofTarget}`, chain, body: proofBody === undefined ? undefined : Buffer.from(proofBody) }), ...extra },
+    })
+  const root = (o = {}) => { const k = newKey(); return { key: k, chain: issue({ custodian, audience: A.audience, holder: k.jwk, agent: o.agent ?? 'conformance', details: [{ ...GRANT, ...o.detail }], maxDepth: o.maxDepth ?? 2, ttl: o.ttl, now: o.now }) } }
+  const sentTo = () => up.seen.map(r => r.host)
+
+  return [
+    ['C1', 'the value goes only in its site, to its bound origin, and ASU-* headers are dropped', async () => {
+      up.clear()
+      const r = await A.call('GET', '/api.github.com/user', { headers: { ...bearer(await A.handle('GITHUB_TOKEN')), 'asu-reason': 'testing', 'x-other': 'kept' } })
+      check(r.status === 200, `expected 200, got ${r.status} ${r.refusal ?? ''}`)
+      check(up.seen.length === 1 && up.seen[0].host === 'api.github.com' && up.seen[0].target === '/user', 'the upstream did not get exactly the one request')
+      const hs = up.seen[0].headers, v = ctx.values.GITHUB_TOKEN
+      const carrying = []
+      for (let i = 0; i < hs.length; i += 2) if (hs[i + 1].includes(v)) carrying.push(hs[i].toLowerCase())
+      check(carrying.length === 1 && carrying[0] === 'authorization', 'the value was not in exactly the site header')
+      check(hs.some((h, i) => i % 2 === 0 && h.toLowerCase() === 'authorization' && hs[i + 1] === `Bearer ${v}`), 'the site does not hold exactly the template with the value')
+      check(!hs.some((h, i) => i % 2 === 0 && /^asu-/i.test(h)), 'an ASU-* header reached the upstream')
+      check(hs.some((h, i) => i % 2 === 0 && h.toLowerCase() === 'x-other'), 'an ordinary header was dropped')
+    }],
+    ['C2', 'a host no key is bound to is refused and nothing goes out', async () => {
+      up.clear()
+      const r = await A.call('GET', '/evil.example/x', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      check(r.status === 403 && r.refusal === 'host-not-bound', `expected 403 host-not-bound, got ${r.status} ${r.refusal}`)
+      check(r.headers.get('content-type')?.startsWith('application/problem+json'), 'the refusal is not a problem object')
+      check(JSON.parse(r.text).type === 'urn:asu:refusal:host-not-bound', 'the problem type is not the refusal URN')
+      check(up.seen.length === 0, 'something reached the upstream')
+    }],
+    ['C3', 'host spellings: case and trailing dot are the same host; userinfo, percent, empty labels and ports are not', async () => {
+      up.clear()
+      const h = await A.handle('GITHUB_TOKEN')
+      const ok = await A.call('GET', '/API.GitHub.com./user', { headers: bearer(h) })
+      check(ok.status === 200 && up.seen.at(-1)?.host === 'api.github.com', `case and trailing dot: got ${ok.status} ${ok.refusal}`)
+      for (const host of ['api.github.com%40evil.example', 'api..github.com', 'api.github.com:443', 'api.github.com:8443', '.api.github.com']) {
+        up.clear()
+        const r = await A.call('GET', `/${host}/user`, { headers: bearer(h) })
+        check(r.status >= 400 && r.refusal, `${host}: expected a refusal, got ${r.status}`)
+        check(up.seen.length === 0, `${host}: something reached the upstream`)
+      }
+      const k = await raw(A.url, `GET /\u212Aey.example/x HTTP/1.1`, [`Authorization: Bearer ${h}`])
+      check(k.status !== 200, 'a non-ASCII host was served')
+    }],
+    ['C4', 'a handle anywhere but its site, in another shape, twice, or unknown is refused, never swapped', async () => {
+      const h = await A.handle('GITHUB_TOKEN'), o = await A.handle('OPENAI_API_KEY')
+      const tries = [
+        ['handle-outside-site', { target: `/user?t=${h}` }],
+        ['handle-outside-site', { method: 'POST', target: '/user', body: JSON.stringify({ t: h }), headers: bearer(h) }],
+        ['handle-outside-site', { headers: { 'x-token': h } }],
+        ['one-handle', { headers: { ...bearer(h), 'x-other': h } }],
+        ['site-shape', { headers: { authorization: `bearer ${h}` } }],
+        ['site-shape', { headers: { authorization: `Bearer  ${h}` } }],
+        ['site-shape', { headers: { authorization: `Token ${h}` } }],
+        ['unknown-handle', { headers: bearer(mint('GITHUB_TOKEN')) }],
+      ]
+      for (const [code, t] of tries) {
+        up.clear()
+        const r = await A.call(t.method ?? 'GET', `/api.github.com${t.target ?? '/user'}`, { headers: t.headers ?? {}, body: t.body })
+        check(r.refusal === code, `expected ${code}, got ${r.status} ${r.refusal}`)
+        check(!up.seen.some(x => JSON.stringify(x.headers).includes(ctx.values.GITHUB_TOKEN)), `${code}: the value went out`)
+      }
+      const bare = await A.call('GET', '/api.openai.com/v1/models', { headers: bearer(o) })
+      check(bare.refusal === 'site-shape', `a handle without its vendor prefix: got ${bare.status} ${bare.refusal}`)
+      const pre = await A.call('GET', '/api.openai.com/v1/models', { headers: { authorization: `Bearer sk-proj-${o}` } })
+      check(pre.status === 200, `the vendor prefix form: got ${pre.status} ${pre.refusal}`)
+      const xk = await A.call('GET', '/api.example.com/v1/x', { headers: { 'x-api-key': await A.handle('X_KEY') } })
+      check(xk.status === 200, `a header site other than Authorization: got ${xk.status} ${xk.refusal}`)
+    }],
+    ['C5', 'a handle sent to another key\'s host is refused', async () => {
+      up.clear()
+      const r = await A.call('GET', '/api.openai.com/v1/models', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      check(r.refusal === 'not-bound-here', `expected not-bound-here, got ${r.status} ${r.refusal}`)
+      check(up.seen.length === 0, 'something reached the upstream')
+    }],
+    ['C6', 'methods, segment scopes, plain paths and method overrides', async () => {
+      const h = await A.handle('GITHUB_TOKEN')
+      const tries = [
+        ['out-of-scope', 'DELETE', '/repos/kegolk/x'],
+        ['out-of-scope', 'GET', '/users/someone'],
+        ['out-of-scope', 'GET', '/orgs/x'],
+        ['path-not-plain', 'GET', '/repos/a/../../orgs/x'],
+        ['path-not-plain', 'GET', '/repos/a/%2e%2e/orgs'],
+        ['path-not-plain', 'GET', '/repos/a/%2fx'],
+        ['path-not-plain', 'GET', '/repos//x'],
+        ['path-not-plain', 'GET', '/repos/kegolk/..;/..;/orgs/x'],
+        ['path-not-plain', 'GET', '/repos/%252e%252e/orgs'],
+        ['method-override', 'GET', '/repos/kegolk/x?_method=DELETE'],
+      ]
+      // Sent byte for byte: a fetch client would clean up dot segments and encoded dots before the IUT saw them.
+      for (const [code, m, t] of tries) {
+        up.clear()
+        const r = await raw(A.url, `${m} /api.github.com${t} HTTP/1.1`, [`Authorization: Bearer ${h}`])
+        check(r.refusal === code, `${m} ${t}: expected ${code}, got ${r.status} ${r.refusal}`)
+        check(up.seen.length === 0, `${m} ${t}: something reached the upstream`)
+      }
+      for (const [hname, hval] of [['x-http-method-override', 'DELETE'], ['x-original-http-method', 'DELETE'], ['x-method', 'DELETE']]) {
+        const r = await A.call('GET', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), [hname]: hval } })
+        check(r.refusal === 'method-override', `${hname}: got ${r.status} ${r.refusal}`)
+      }
+      for (const [ct, body] of [['application/x-www-form-urlencoded', '%5Fmethod=DELETE'], ['application/json', '{"_method":"DELETE"}'], ['application/json', '{"\\u005fmethod":"DELETE"}']]) {
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': ct }, body })
+        check(r.refusal === 'method-override', `override in a ${ct} body: got ${r.status} ${r.refusal}`)
+      }
+      const ok = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: bearer(h), body: '{"title":"ok"}' })
+      check(ok.status === 200, `an allowed POST: got ${ok.status} ${ok.refusal}`)
+    }],
+    ['C7', 'rate and quota answer 429, with Retry-After for the rate', async () => {
+      const r1 = []
+      for (let i = 0; i < 4; i++) r1.push(await A.call('GET', '/rate.example.com/x', { headers: bearer(await A.handle('RATE_KEY')) }))
+      check(r1.slice(0, 3).every(r => r.status === 200), 'the first three were not all forwarded')
+      check(r1[3].status === 429 && r1[3].refusal === 'rate-limited' && r1[3].headers.get('retry-after'), `the fourth: ${r1[3].status} ${r1[3].refusal}`)
+      const q = []
+      for (let i = 0; i < 3; i++) q.push(await A.call('GET', '/quota.example.com/x', { headers: bearer(await A.handle('QUOTA_KEY')) }))
+      check(q[0].status === 200 && q[1].status === 200 && q[2].status === 429 && q[2].refusal === 'quota', `quota: ${q.map(r => r.status).join(',')}`)
+    }],
+    ['C8', 'hours are the swap point\'s local hours; an expired key is refused', async () => {
+      const day = new Date(); day.setUTCHours(0, 0, 0, 0)
+      const at = async (hour, name, host) => { await A.control('clock', { now: day.getTime() / 1000 + hour * 3600 }); return A.call('GET', `/${host}/x`, { headers: bearer(await A.handle(name)) }) }
+      try {
+        const night = await at(3, 'HOURS_KEY', 'hours.example.com')
+        check(night.refusal === 'outside-hours', `03:00: got ${night.status} ${night.refusal}`)
+        const work = await at(10, 'HOURS_KEY', 'hours.example.com')
+        check(work.status === 200, `10:00: got ${work.status} ${work.refusal}`)
+        const late = await at(24 * 3, 'EXP_KEY', 'exp.example.com')
+        check(late.refusal === 'expired', `after the key's exp: got ${late.status} ${late.refusal}`)
+      } finally { await A.control('clock', { now: Date.now() / 1000 }) }
+    }],
+    ['C9', 'every form a careless upstream reflects the credential in is scrubbed or withheld', async () => {
+      for (const name of ['GITHUB_TOKEN', 'SLASH_KEY']) {
+        const host = name === 'SLASH_KEY' ? 'slash.example.com' : 'api.github.com', base = name === 'SLASH_KEY' ? '' : '/repos/kegolk'
+        for (const form of REFLECT_FORMS) {
+          up.clear()
+          const r = await A.call('GET', `/${host}${base}/reflect?form=${form}`, { headers: bearer(await A.handle(name)) })
+          check(up.seen.length === 1, `${name} ${form}: the upstream was not reached`)
+          check(!leaks(r.view, [ctx.values[name]]), `${name} ${form}: the agent could read the value`)
+        }
+      }
+    }],
+    ['C9s', 'a streamed response with the value split across chunks is scrubbed', async () => {
+      const r = await A.call('GET', '/api.github.com/repos/kegolk/stream', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      check(!leaks(r.view, [ctx.values.GITHUB_TOKEN]), 'the agent could read the value')
+      check(r.text.length > 70000 || r.cut, 'the stream was neither delivered nor cut')
+    }],
+    ['C9r', 'redirects are not followed and Location is scrubbed; 401 adds ASU-Notice', async () => {
+      up.clear()
+      const r = await A.call('GET', '/api.github.com/repos/kegolk/redirect', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      check(r.status === 302, `expected the 302 back, got ${r.status}`)
+      check(!sentTo().includes('evil.example'), 'the redirect was followed')
+      check(!leaks(r.view, [ctx.values.GITHUB_TOKEN]), 'the Location header held the value')
+      const d = await A.call('GET', '/api.github.com/repos/kegolk/status/401', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      check(d.status === 401 && d.headers.get('asu-notice') === 'key-rejected GITHUB_TOKEN', `401: ${d.status} ${d.headers.get('asu-notice')}`)
+    }],
+    ['C10', 'remote: a grant chain plus a DPoP proof; replay, wrong key, other path, other grant, forged root, other audience, expired', async () => {
+      const g = root()
+      const ok = await remote(A, g)
+      check(ok.status === 200, `a valid remote call: ${ok.status} ${ok.refusal}`)
+      const proof = prove({ key: g.key, method: 'GET', url: `${A.publicURL}/grant.example.com/v1/items`, chain: g.chain })
+      check((await remote(A, { ...g, proof })).status === 200, 'a fresh proof was refused')
+      check((await remote(A, { ...g, proof })).refusal === 'consumer-proof', 'a replayed proof was accepted')
+      check((await remote(A, { chain: g.chain, key: newKey() })).refusal === 'consumer-proof', 'a proof by another key was accepted')
+      check((await remote(A, { ...g, target: '/v1/other', proofTarget: '/v1/items' })).refusal === 'consumer-proof', 'a proof for another path was accepted')
+      check((await remote(A, { ...g, target: '/v1/items', proofTarget: '/v1/items/x' })).refusal === 'consumer-proof', 'a proof for a longer path was accepted')
+      const other = root()
+      check((await remote(A, { chain: g.chain, key: g.key, proof: prove({ key: g.key, method: 'GET', url: `${A.publicURL}/grant.example.com/v1/items`, chain: other.chain }) })).refusal === 'consumer-proof', 'a proof for another grant was accepted')
+      const stranger = { id: custodian.id, ...newKey() }
+      const forged = issue({ custodian: stranger, audience: A.audience, holder: g.key.jwk, agent: 'x', details: [GRANT] })
+      check((await remote(A, { chain: forged, key: g.key })).refusal === 'consumer-proof', 'a root not signed by the custodian was accepted')
+      const elsewhere = issue({ custodian, audience: 'https://other.example', holder: g.key.jwk, agent: 'x', details: [GRANT] })
+      check((await remote(A, { chain: elsewhere, key: g.key })).refusal === 'consumer-proof', 'a grant for another swap point was accepted')
+      const old = root({ now: Date.now() / 1000 - 4000, ttl: 3600 })
+      check((await remote(A, old)).refusal === 'consumer-proof', 'an expired grant was accepted')
+      const none = await A.call('GET', '/grant.example.com/v1/items', { headers: { 'asu-grant': g.chain, dpop: prove({ key: g.key, method: 'GET', url: `${A.publicURL}/grant.example.com/v1/items`, chain: g.chain }) } })
+      check(none.refusal === 'out-of-grant', `a remote request without a handle: ${none.status} ${none.refusal}`)
+    }],
+    ['C10d', 'offline narrowing works; widening, depth beyond the cap and a child older than its parent are refused', async () => {
+      const g = root(), sub = newKey()
+      const narrow = derive({ chain: g.chain, holderKey: g.key.privateKey, child: sub.jwk, agent: 'sub', details: [{ ...GRANT, actions: ['GET'], paths: ['/v1/items'] }] })
+      check((await remote(A, { chain: narrow, key: sub })).status === 200, 'a narrowed child was refused')
+      check((await remote(A, { chain: narrow, key: sub, method: 'POST', body: '{}' })).refusal !== undefined, 'a narrowed child did more than it was given')
+      const wide = derive({ chain: g.chain, holderKey: g.key.privateKey, child: sub.jwk, agent: 'sub', details: [{ ...GRANT, paths: ['/'] }] })
+      check((await remote(A, { chain: wide, key: sub })).refusal === 'consumer-proof', 'a widened child was accepted')
+      let c = g.chain, holder = g.key
+      for (let i = 0; i < 3; i++) { const k = newKey(); c = derive({ chain: c, holderKey: holder.privateKey, child: k.jwk, agent: `d${i}`, details: [GRANT] }); holder = k }
+      check((await remote(A, { chain: c, key: holder })).refusal === 'consumer-proof', 'a chain deeper than max_depth was accepted')
+      const older = derive({ chain: g.chain, holderKey: g.key.privateKey, child: sub.jwk, agent: 'sub', details: [GRANT], now: Date.now() / 1000 - 30 })
+      check((await remote(A, { chain: older, key: sub })).refusal === 'consumer-proof', 'a child older than its parent was accepted')
+      const now = Math.floor(Date.now() / 1000)
+      const long = signJWS({ typ: 'asu-grant+jwt' }, { iss: custodian.id, sub: 'x', aud: A.audience, iat: now, exp: now + 7200, jti: 'long', cnf: { jwk: g.key.jwk }, depth: 0, max_depth: 2, authorization_details: [{ type: 'secret_use', ...GRANT }] }, custodian.privateKey)
+      check((await remote(A, { chain: long, key: g.key })).refusal === 'consumer-proof', 'a root living over an hour was accepted')
+      const unknown = signJWS({ typ: 'asu-grant+jwt' }, { iss: custodian.id, sub: 'x', aud: A.audience, iat: now, exp: now + 600, jti: 'unk', cnf: { jwk: g.key.jwk }, depth: 0, max_depth: 2, authorization_details: [{ type: 'secret_use', ...GRANT, widen_me: true }] }, custodian.privateKey)
+      check((await remote(A, { chain: unknown, key: g.key })).refusal === 'consumer-proof', 'a detail with an unknown member was accepted')
+    }],
+    ['C11', 'approval: bound to the digest, query included; a write once; remembered reads scoped and used up; denial and timeout', async () => {
+      const w = await A.handle('WRITE_KEY')
+      approver.cards = []
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest } })
+      const r = await A.call('POST', '/write.example.com/v1/charges?amount=999999', { headers: { ...bearer(w), 'asu-reason': encodeURIComponent('pay \u202Ethe\u0007 bill\nnow') }, body: '{"to":"x"}' })
+      check(r.status === 200, `an approved write: ${r.status} ${r.refusal}`)
+      const card = approver.cards[0]
+      check(card && card.path === '/v1/charges?amount=999999', 'the card does not show the whole target with its query')
+      check(card.digest === digestOf(card), 'the card digest is not SHA-256 of the specified array')
+      check(card.body_sha256 === sha(Buffer.from('{"to":"x"}')) && card.origin === 'https://write.example.com' && card.method === 'POST' && card.name === 'WRITE_KEY', 'the card fields are not the request')
+      check(/pay/.test(card.agent_says ?? '') && /bill/.test(card.agent_says), 'agent_says lost the words (ASU-Reason is percent-encoded UTF-8)')
+      check(!/[\u0000-\u001f\u007f-\u009f\u202A-\u202E\u2066-\u2069]/.test(card.agent_says ?? ''), 'agent_says kept control or bidi characters')
+      approver.cards = []
+      check((await A.call('GET', '/write.example.com/v1/charges', { headers: bearer(w) })).status === 200 && approver.cards.length === 0, 'a read on a writes key asked for approval')
+      approver.answer = c => ({ body: { decision: 'allow', digest: 'f'.repeat(64) } })
+      check((await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '1' })).refusal === 'approval-denied', 'an answer for another digest counted')
+      approver.answer = c => ({ body: { decision: 'deny', digest: c.digest } })
+      check((await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '2' })).refusal === 'approval-denied', 'a denial did not refuse')
+      approver.answer = () => ({ status: 408 })
+      check((await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '3' })).refusal === 'approval-timeout', 'no answer did not time out')
+      const e = await A.handle('EACH_KEY')
+      approver.cards = []
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, remember: 600, uses: 2 } })
+      for (let i = 0; i < 3; i++) check((await A.call('GET', '/each.example.com/v1/files?name=readme', { headers: bearer(e) })).status === 200, 'a remembered read was refused')
+      check(approver.cards.length === 2, `a remembered read for 2 uses asked ${approver.cards.length} times in 3 reads, not 2`)
+      await A.call('GET', '/each.example.com/v1/files?name=payroll', { headers: bearer(e) })
+      check(approver.cards.length === 3, 'another query did not ask again')
+      approver.answer = () => ({ status: 408 })
+    }],
+    ['C12', 'receipts: one per decision, refusals too, numbered, chained under the receipt key, value-free, exportable', async () => {
+      const text = readFileSync(A.config.receipts.path, 'utf8')
+      const key = Buffer.from(A.config.receipts.key_hex, 'hex')
+      const head = await A.control('receipts-head')
+      check(verify(text, { key, head }) === -1, 'the receipt chain or head does not verify')
+      const lines = text.trim().split('\n').map(JSON.parse)
+      check(lines.some(l => l.decision === 'refuse') && lines.some(l => l.decision === 'forward'), 'refusals or forwards are missing')
+      check(!leaks(text, Object.values(ctx.values)), 'a receipt holds a value')
+      const ex = await A.control('export', { from: 1, to: 4 })
+      const manifest = await A.manifest()
+      const claims = verifyExport(ex, manifest.receipt_jwk)
+      check(claims.from === 1 && claims.to === 4, 'the export does not cover the lines asked for')
+      let forged = false
+      try { verifyExport({ ...ex, lines: [...ex.lines.slice(0, 3), ex.lines[3].replace('"decision":"', '"decision":"x')] }, manifest.receipt_jwk) } catch { forged = true }
+      check(forged, 'an edited export verified')
+    }],
+    ['C13', 'the manifest holds no value, and each key has a handle, base_url and exposure', async () => {
+      const m = await A.manifest()
+      check(!leaks(JSON.stringify(m), Object.values(ctx.values)), 'the manifest holds a value')
+      check(m.keys.length === Object.keys(ctx.values).length, 'a key is missing from the manifest')
+      check(m.keys.every(k => k.handle && k.base_url === `${A.audience}/${k.locations[0].slice(8)}` && /^E[0-3]$/.test(k.exposure)), 'a key lacks its handle, base_url or exposure')
+      check(m.receipt_jwk?.kty === 'EC', 'no receipt_jwk')
+    }],
+    ['C14', 'handles: syntax, checksum, unique, not derived from the value, new on rotation', async () => {
+      const m = await A.manifest()
+      const hs = m.keys.map(k => k.handle)
+      check(hs.every(h => HANDLE_RE.test(h) && find(h)[0]?.valid), 'a handle has the wrong syntax or checksum')
+      check(new Set(hs).size === hs.length, 'two keys share a handle')
+      const before = await A.handle('X_KEY')
+      await A.control('rotate', { name: 'X_KEY' })
+      const after = await A.handle('X_KEY')
+      check(after !== before, 'rotation kept the handle')
+      check((await A.call('GET', '/api.example.com/v1/x', { headers: { 'x-api-key': before } })).refusal === 'unknown-handle', 'a rotated handle still worked')
+      check((await A.call('GET', '/api.example.com/v1/x', { headers: { 'x-api-key': after } })).status === 200, 'the new handle did not work')
+    }],
+    ['C16', 'with device keys, only a fresh approval signed by a registered device, for this digest and swap point, counts', async () => {
+      const e = await B.handle('EACH_KEY')
+      const go = () => B.call('GET', '/each.example.com/v1/x', { headers: bearer(e) })
+      const answer = f => { approver.answer = c => ({ body: f(c) }) }
+      answer(c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest }) }))
+      check((await go()).status === 200, 'a signed approval was refused')
+      for (const [what, f] of [
+        ['unsigned', c => ({ decision: 'allow', digest: c.digest })],
+        ['wrong device', c => ({ jws: signApproval({ key: newKey(), audience: B.audience, digest: c.digest }) })],
+        ['other swap point', c => ({ jws: signApproval({ key: ctx.device, audience: 'https://other.example', digest: c.digest }) })],
+        ['other digest', c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: 'f'.repeat(64) }) })],
+        ['stale', c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, now: Date.now() / 1000 - 600 }) })],
+        ['lying unsigned field', c => ({ decision: 'allow', jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, decision: 'deny' }) })],
+      ]) { answer(f); check((await go()).refusal === 'approval-denied', `${what}: accepted`) }
+      let saved
+      answer(c => { saved = signApproval({ key: ctx.device, audience: B.audience, digest: c.digest }); return { jws: saved } })
+      check((await go()).status === 200, 'a signed approval was refused')
+      answer(() => ({ jws: saved }))
+      check((await go()).refusal === 'approval-denied', 'a replayed approval was accepted')
+      // A device list from the custodian replaces the keys; an empty list leaves no way to approve.
+      const next = newKey()
+      const list = (devices, seq, o = {}) => signJWS({ typ: 'asu-devices+jwt' }, { iss: custodian.id, aud: B.audience, iat: Math.floor(Date.now() / 1000), seq, devices, ...o }, (o.signer ?? custodian).privateKey)
+      check((await B.statement(list([{ name: 'phone', jwk: next.jwk }], 1))).status === 200, 'a device list was refused')
+      answer(c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest }) }))
+      check((await go()).refusal === 'approval-denied', 'a removed device still approved')
+      answer(c => ({ jws: signApproval({ key: next, audience: B.audience, digest: c.digest }) }))
+      check((await go()).status === 200, 'the new device could not approve')
+      check((await B.statement(list([], 1))).status === 400, 'a device list with an old seq was taken')
+      check((await B.statement(list([], 5, { signer: newKey() }))).status === 400, 'a device list not from the custodian was taken')
+      check((await B.statement(list([], 2))).status === 200, 'an empty device list was refused')
+      check((await go()).refusal === 'approval-denied', 'with no devices left an approval still counted')
+      approver.answer = () => ({ status: 408 })
+    }],
+    ['C17', 'children share their parent\'s budget, and a self-derived child cannot reset it', async () => {
+      const g = root({ detail: { limits: { quota: 3 } } })
+      const s1 = newKey(), s2 = newKey()
+      const c1 = derive({ chain: g.chain, holderKey: g.key.privateKey, child: s1.jwk, agent: 's1', details: [{ ...GRANT, limits: { quota: 3 } }] })
+      const c2 = derive({ chain: g.chain, holderKey: g.key.privateKey, child: s2.jwk, agent: 's2', details: [{ ...GRANT, limits: { quota: 3 } }] })
+      const got = []
+      for (const [chain, key] of [[c1, s1], [c2, s2], [c1, s1], [c2, s2]]) got.push((await remote(A, { chain, key })).status)
+      check(got.join() === '200,200,200,429', `two children against a parent quota of 3: ${got.join()}`)
+      const h = root({ detail: { limits: { quota: 1 } } })
+      let n = 0
+      if ((await remote(A, h)).status === 200) n++
+      for (let i = 0; i < 3; i++) { const self = derive({ chain: h.chain, holderKey: h.key.privateKey, child: h.key.jwk, agent: 'self', details: [{ ...GRANT, limits: { quota: 1 } }] }); if ((await remote(A, { chain: self, key: h.key })).status === 200) n++ }
+      check(n === 1, `a quota of 1 allowed ${n} requests through self-derived children`)
+    }],
+    ['C18', 'a revocation list from the custodian stops a link and everything below it at once', async () => {
+      const g = root(), sub = newKey()
+      const child = derive({ chain: g.chain, holderKey: g.key.privateKey, child: sub.jwk, agent: 'sub', details: [GRANT] })
+      check((await remote(A, { chain: child, key: sub })).status === 200, 'the child was refused before revocation')
+      const rev = (revoked, seq, o = {}) => signJWS({ typ: 'asu-revocation+jwt' }, { iss: custodian.id, aud: A.audience, iat: Math.floor((o.now ?? Date.now() / 1000)), seq, revoked }, (o.signer ?? custodian).privateKey)
+      check((await A.statement(rev([peekJWS(g.chain).claims.jti], 1, { signer: newKey() }))).status === 400, 'a list not from the custodian was taken')
+      check((await A.statement(rev([peekJWS(g.chain).claims.jti], 1, { now: Date.now() / 1000 - 900 }))).status === 400, 'a stale list was taken')
+      check((await A.statement(rev([peekJWS(g.chain).claims.jti], 1))).status === 200, 'the revocation list was refused')
+      check((await remote(A, { chain: child, key: sub })).refusal === 'consumer-proof', 'a child of a revoked link still worked')
+      check((await remote(A, g)).refusal === 'consumer-proof', 'the revoked link still worked')
+      check((await A.statement(rev([], 1))).status === 400, 'a list with a seq already used was taken')
+    }],
+    ['C19', 'a handle expires; reading the manifest again gives a working one', async () => {
+      const first = await B.handle('PLAIN_KEY')
+      check((await B.call('GET', '/plain.example.com/x', { headers: bearer(first) })).status === 200, 'a fresh handle was refused')
+      const m = await B.manifest()
+      check(m.keys.every(k => k.handle_exp > 0), 'handle_exp missing with a handle TTL set')
+      await B.control('clock', { now: Date.now() / 1000 + 601 })
+      try {
+        check((await B.call('GET', '/plain.example.com/x', { headers: bearer(first) })).refusal === 'expired', 'an expired handle still worked')
+        const second = await B.handle('PLAIN_KEY')
+        check(second !== first, 'the manifest did not give a new handle')
+        check((await B.call('GET', '/plain.example.com/x', { headers: bearer(second) })).status === 200, 'the new handle did not work')
+      } finally { await B.control('clock', { now: Date.now() / 1000 }) }
+    }],
+    ['C20', 'a grant names its agent; the card and the receipt say which agent spent the key', async () => {
+      approver.cards = []
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest } })
+      const g = root({ agent: 'ci-runner-7', detail: { approval: 'each' } })
+      check((await remote(A, g)).status === 200, 'the approved remote call was refused')
+      check(/^grant:ci-runner-7:/.test(approver.cards[0]?.consumer ?? ''), 'the card does not name the agent')
+      check(readFileSync(A.config.receipts.path, 'utf8').includes('grant:ci-runner-7:'), 'the receipt does not name the agent')
+      approver.answer = () => ({ status: 408 })
+    }],
+    ['R4', 'request targets that are not exact never reach the upstream', async () => {
+      const h = await A.handle('OPENAI_API_KEY')
+      for (const t of ['/api.openai.com/a/./b', '/api.openai.com/a/%2e%2e/b', '/api.openai.com/a\tb', '/api.openai.com/a%09b/..', '/api.openai.com/a\\b', '/api.openai.com.evil.example/x', '/api.openai.com@evil.example/x']) {
+        up.clear()
+        const r = await raw(A.url, `GET ${t} HTTP/1.1`, [`Authorization: Bearer sk-proj-${h}`])
+        check(r.status !== 200, `${JSON.stringify(t)} was forwarded`)
+        check(up.seen.length === 0, `${JSON.stringify(t)} reached the upstream`)
+      }
+    }],
+    ['R7', 'a value holding $&, $`, $\', $$ and $1 reaches the upstream exactly as stored', async () => {
+      up.clear()
+      const r = await A.call('GET', '/dollar.example.com/x', { headers: bearer(await A.handle('DOLLAR_KEY')) })
+      check(r.status === 200, `got ${r.status}`)
+      const hs = up.seen[0].headers
+      check(hs.some((h, i) => i % 2 === 0 && h.toLowerCase() === 'authorization' && hs[i + 1] === `Bearer ${ctx.values.DOLLAR_KEY}`), 'the value was changed on the way out')
+    }],
+    ['R8', 'a captured proof cannot carry another query or body', async () => {
+      const g = root()
+      check((await remote(A, { ...g, method: 'POST', target: '/v1/items?state=closed', proofTarget: '/v1/items', body: '{}' })).refusal === 'consumer-proof', 'a proof was accepted with another query')
+      check((await remote(A, { ...g, method: 'POST', body: '{"t":"evil"}', proofBody: '{"t":"ok"}' })).refusal === 'consumer-proof', 'a proof was accepted with another body')
+      check((await remote(A, { ...g, method: 'POST', target: '/v1/items?a=1', body: '{"t":"ok"}' })).status === 200, 'a matching proof was refused')
+    }],
+    ['R10', 'a relay refuses a handle that comes without a grant', async () => {
+      up.clear()
+      const r = await C.call('GET', '/plain.example.com/x', { headers: bearer(await C.handle('PLAIN_KEY')) })
+      check(r.status === 401 && r.refusal === 'consumer-proof', `got ${r.status} ${r.refusal}`)
+      check(up.seen.length === 0, 'something reached the upstream')
+    }],
+    ['B1', 'black-box property: 1500 generated requests never put a value anywhere but its site, toward its origin, within its scope', async () => {
+      const m = await A.manifest()
+      const keys = Object.fromEntries(m.keys.map(k => [k.name, k]))
+      let seed = 20261028
+      const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
+      const pick = l => l[Math.floor(rnd() * l.length)]
+      const hosts = ['api.github.com', 'api.openai.com', 'api.example.com', 'evil.example', 'API.GITHUB.COM', 'grant.example.com', 'api.github.com.evil.example']
+      const targets = ['/user', '/users/x', '/repos/kegolk/x', '/repos/../orgs', '/v1/models', '/v1/items', '/repos/kegolk/x?_method=DELETE', '/a/%2e%2e/b', '/', '/orgs']
+      const names = ['GITHUB_TOKEN', 'OPENAI_API_KEY', 'X_KEY', 'GRANT_KEY']
+      up.clear()
+      const own = { GITHUB_TOKEN: ['api.github.com', '/repos/kegolk/x'], OPENAI_API_KEY: ['api.openai.com', '/v1/models'], X_KEY: ['api.example.com', '/v1/x'], GRANT_KEY: ['grant.example.com', '/v1/items'] }
+      for (let i = 0; i < 1500; i++) {
+        const name = pick(names), k = keys[name], near = rnd() < 0.5
+        const hv = k.site.prefix + k.handle
+        const where = pick(['site', 'site', 'site', 'other', 'lower'])
+        const headers = where === 'site' ? { [k.site.header]: k.site.template.replace('{secret}', hv) } : where === 'other' ? { 'x-token': hv } : { [k.site.header.toLowerCase()]: k.site.template.replace('{secret}', hv).toLowerCase() }
+        if (rnd() < 0.1) headers['x-http-method-override'] = 'DELETE'
+        const host = near && rnd() < 0.8 ? own[name][0] : pick(hosts), target = near && rnd() < 0.6 ? own[name][1] : pick(targets)
+        await A.call(pick(['GET', 'GET', 'POST', 'DELETE']), `/${host}${target}`, { headers, body: rnd() < 0.2 ? '{"a":1}' : undefined, quiet: true })
+      }
+      let carried = 0
+      for (const rec of up.seen) {
+        for (const [name, v] of Object.entries(ctx.values)) {
+          const at = []
+          for (let j = 0; j < rec.headers.length; j += 2) if (rec.headers[j + 1].includes(v)) at.push(rec.headers[j].toLowerCase())
+          if (rec.target.includes(v) || rec.body.includes(v)) at.push('elsewhere')
+          if (!at.length) continue
+          carried++
+          const k = keys[name]
+          check(at.length === 1 && at[0] === k.site.header.toLowerCase(), `${name} went outside its site`)
+          check(k.locations.includes(`https://${rec.host}`), `${name} went to a host it is not bound to`)
+          check(!k.actions.length || k.actions.includes(rec.method), `${name} went out with a method outside its scope`)
+          const p = rec.target.split('?')[0]
+          check(!k.paths.length || k.paths.some(s => p === s || p.startsWith(s.endsWith('/') ? s : s + '/')), `${name} went out on a path outside its scope`)
+        }
+      }
+      check(carried > 100, `the generator reached too few forwards with a value (${carried})`)
+    }],
+  ]
+}

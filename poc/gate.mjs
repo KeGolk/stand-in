@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { find, mint } from './handle.mjs'
 import { verifyChain, allows, under } from './grant.mjs'
 import { ProofChecker } from './dpop.mjs'
-import { verifyJWS } from './jose.mjs'
+import { verifyJWS, newKey, thumbprint } from './jose.mjs'
 import { Scrubber } from './scrub.mjs'
 
 export const REFUSALS = {
@@ -82,12 +82,16 @@ export class Gate {
   #revoked = new Set()   // grant jti values
   #approvals = new Map() // approval jti values seen, with when
   #chains = new Map()    // verified grant chains by SHA-256, so a busy agent's chain is checked once, not per request
+  #seq = {}              // highest statement seq accepted, by type
 
   // `approverKeys`: public P-256 keys of the user's devices (0.2). When set, an approval counts only as a signed
   // `asu-approval+jwt` from one of them. `handleTTL`: seconds a handle lives before `rotate` must mint a new one.
   // `publicURL`: where remote consumers reach this swap point; DPoP proofs must name it. Defaults to the audience.
   constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date() }) {
     Object.assign(this, { audience, publicURL, anchor, approver, approverKeys, handleTTL, receipts, clock, proofs: new ProofChecker() })
+    // Once device keys are in use, only signed approvals count, even if a later device list is empty: removing the
+    // last device must never fall back to unsigned answers.
+    this.signedOnly = approverKeys.length > 0
     for (const k of keys) {
       if (typeof k.value !== 'string' || k.value.length < 8) throw new Error(`${k.name}: value missing or shorter than 8 characters`)
       if (!k.locations?.length) throw new Error(`${k.name}: a key with no locations is refused`)
@@ -105,6 +109,33 @@ export class Gate {
       this.rotate(k.name)
     }
     this.scrubber = new Scrubber(this.secrets())
+    // Signs receipt exports (section 9.1). On a Mac this key would live in the keychain next to the values.
+    this.receiptSigner = newKey()
+  }
+
+  // Custodian statements (section 5.5): signed by the trust anchor, for this swap point, fresh, each type's `seq`
+  // higher than the last one taken. A revocation list adds to the revoked set; a device list replaces the approver
+  // keys. Returns the type taken; throws the reason otherwise.
+  statement(jws) {
+    if (!this.anchor) throw new Error('this swap point has no custodian')
+    const { header, claims } = verifyJWS(jws, this.anchor.jwk)
+    const now = this.clock().getTime() / 1000
+    if (!['asu-revocation+jwt', 'asu-devices+jwt'].includes(header.typ)) throw new Error('not a custodian statement')
+    if (claims.iss !== this.anchor.id || claims.aud !== this.audience) throw new Error('statement is for another swap point')
+    if (!(Math.abs(now - claims.iat) <= 300)) throw new Error('statement is stale')
+    if (!Number.isInteger(claims.seq) || claims.seq <= (this.#seq[header.typ] ?? -1)) throw new Error('statement is older than one already taken')
+    if (header.typ === 'asu-revocation+jwt') {
+      if (!Array.isArray(claims.revoked) || claims.revoked.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti')
+      for (const j of claims.revoked) this.#revoked.add(j)
+    } else {
+      if (!Array.isArray(claims.devices)) throw new Error('devices is a list')
+      const keys = claims.devices.map(d => { if (!d?.jwk) throw new Error('a device needs a jwk'); return d.jwk })
+      keys.forEach(thumbprint)   // each must be a P-256 public key
+      this.approverKeys = keys
+      this.signedOnly = true
+    }
+    this.#seq[header.typ] = claims.seq
+    return header.typ
   }
 
   // A new handle for `name`; the old one stops working at once. Returns the new handle.
@@ -122,9 +153,12 @@ export class Gate {
   revoke(jti) { this.#revoked.add(jti) }
 
   // What any agent may read (ASU section 6): names, handles, where they go and the limits. Never a value.
+  // Reading it mints a new handle for any key whose handle has expired.
   manifest() {
+    const now = this.clock().getTime() / 1000
+    for (const k of this.#keys.values()) if (k.handleExp && now >= k.handleExp) this.rotate(k.name)
     return {
-      asu: '0.1', audience: this.audience,
+      asu: '0.3', audience: this.audience, receipt_jwk: this.receiptSigner.jwk,
       keys: [...this.#keys.values()].map(k => ({
         name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
         limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
@@ -273,7 +307,7 @@ export class Gate {
       if (SAFE.has(method) && rem && rem.until > now && rem.uses > 0) rem.uses--
       else {
         let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
-        if (this.approverKeys.length && answer?.decision !== 'timeout') {
+        if ((this.signedOnly || this.approverKeys.length) && answer?.decision !== 'timeout') {
           const signed = this.#signedApproval(answer?.jws, now)
           if (typeof signed === 'string') return this.#refuse('approval-denied', signed, ctx)
           answer = signed

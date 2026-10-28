@@ -8,6 +8,7 @@
 // head catches a rewrite and a cut.
 import { appendFileSync, readFileSync, existsSync } from 'node:fs'
 import { createHash, createHmac } from 'node:crypto'
+import { signJWS, verifyJWS, sha256u } from './jose.mjs'
 
 const link = (key, s) => key ? createHmac('sha256', key).update(s).digest('hex') : createHash('sha256').update(s).digest('hex')
 
@@ -45,4 +46,22 @@ export function verify(text, { key = null, head = null } = {}) {
   }
   if (head && (lines.length !== head.count || prev !== head.last)) return Math.min(lines.length, head.count)
   return -1
+}
+
+// Exportable receipts (section 9.1): lines `from` to `to` (by `n`), exactly as written, with an `asu-export+jwt`
+// from the swap point's receipt key over their SHA-256. Anyone with the manifest's `receipt_jwk` can check that the
+// swap point wrote these lines; the HMAC key never leaves it.
+export function exportReceipts({ path, from, to, signer, issuer, now = Date.now() / 1000 }) {
+  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean).filter(l => { const n = JSON.parse(l).n; return n >= from && n <= to })
+  const jws = signJWS({ typ: 'asu-export+jwt' }, { iss: issuer, from, to, count: lines.length, lines_sha256: sha256u(lines.join('\n')), iat: Math.floor(now) }, signer.privateKey)
+  return { lines, jws }
+}
+
+export function verifyExport({ lines, jws }, jwk) {
+  const { header, claims } = verifyJWS(jws, jwk)
+  if (header.typ !== 'asu-export+jwt') throw new Error('not a receipt export')
+  if (claims.count !== lines.length || claims.lines_sha256 !== sha256u(lines.join('\n'))) throw new Error('the lines are not the ones signed')
+  const ns = lines.map(l => JSON.parse(l).n)
+  if (ns.some((n, i) => n !== claims.from + i) || ns.at(-1) !== claims.to) throw new Error('the lines are not a whole run')
+  return claims
 }

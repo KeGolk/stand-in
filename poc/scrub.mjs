@@ -80,3 +80,40 @@ export class Scrubber {
 }
 
 export const scrub = (text, secrets) => new Scrubber(secrets).scrub(text)
+
+// Streamed responses (section 7.5). Text is released as it arrives, except a tail one character shorter than the
+// longest form: it may be the start of a form the next chunk completes. Any form that starts before the tail ends
+// inside what is held, so the one-pass replace sees it whole. After each release the decoded view of the released
+// text, with a window of the text released before, is checked; a value readable there throws, and the caller cuts
+// the stream. What already went out held no form.
+export class StreamScrub {
+  constructor(scrubber) {
+    this.s = scrubber
+    this.pending = ''
+    this.window = ''
+    this.keep = Math.max(0, ...[...scrubber.mark.keys()].map(f => f.length)) - 1
+  }
+
+  #release(final) {
+    const re = this.s.re
+    if (!re) { const out = this.pending; this.pending = ''; return out }
+    const p = this.pending, boundary = final ? p.length : p.length - this.keep
+    let out = '', at = 0
+    re.lastIndex = 0
+    for (let m; (m = re.exec(p)) && m.index < boundary;) { out += p.slice(at, m.index) + this.s.mark.get(m[0]); at = m.index + m[0].length }
+    re.lastIndex = 0
+    const cut = Math.max(at, boundary, 0)
+    out += p.slice(at, cut)
+    this.pending = p.slice(cut)
+    const seen = this.window + out
+    re.lastIndex = 0
+    const left = re.test(seen)
+    re.lastIndex = 0
+    if (left || this.s.raw.test(decodedView(seen))) throw new Error('a secret was still readable in a streamed response')
+    this.window = seen.slice(-(this.keep + 1))
+    return out
+  }
+
+  push(chunk) { this.pending += chunk; return this.pending.length > this.keep ? this.#release(false) : '' }
+  end() { return this.#release(true) }
+}
