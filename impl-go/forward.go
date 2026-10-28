@@ -12,21 +12,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var hopHeaders = map[string]bool{"connection": true, "keep-alive": true, "proxy-connection": true, "te": true,
 	"trailer": true, "transfer-encoding": true, "upgrade": true, "host": true, "content-length": true,
 	"accept-encoding": true, "accept-charset": true, "expect": true, "dpop": true}
 
-func badGateway(bw *bufio.Writer, req *Request) {
-	b := newObj().str("type", "tag:ivanm.dev,2026:stand-in:refusal:upstream").str("title", "upstream").
-		num("status", 502).str("detail", "the upstream could not be reached").bytes()
-	writeFull(bw, req, 502, []Header{{"Content-Type", "application/problem+json"}}, b)
+// upstreamDown answers 502 `upstream`. The receipt already says the request
+// was sent.
+func upstreamDown(bw *bufio.Writer, req *Request) {
+	writeRefusal(bw, req, refuse("upstream", "the upstream could not be reached or did not answer"))
 }
 
 // forward runs step 11 and the response duties (section 7.5).
-func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer, conn net.Conn) bool {
+func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	req := d.req
 	rest := d.rest
 	connListed := map[string]bool{}
@@ -55,13 +54,14 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer, conn net.Conn) bool {
 		rest = rest[:d.qStart] + d.key.Site.Query + "=" + encodeURIComponent(d.key.value) + rest[d.qEnd:]
 	}
 
-	uc, err := net.DialTimeout("tcp", sp.cfg.Upstream, 10*time.Second)
+	raw, err := net.DialTimeout("tcp", sp.cfg.Upstream, upstreamDial)
 	if err != nil {
-		badGateway(bw, req)
+		upstreamDown(bw, req)
 		return true
 	}
-	defer uc.Close()
-	ubw := bufio.NewWriter(uc)
+	defer raw.Close()
+	uc := &dlConn{Conn: raw, rd: upstreamHead, wd: upstreamWrite}
+	ubw := bufio.NewWriterSize(uc, 16384)
 	fmt.Fprintf(ubw, "%s /%s%s HTTP/1.1\r\nHost: %s\r\n", req.Method, d.host, rest, d.host)
 	for _, h := range out {
 		ubw.WriteString(h.Name + ": " + h.Value + "\r\n")
@@ -75,15 +75,22 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer, conn net.Conn) bool {
 	ubw.Write(req.Body)
 	rest = ""
 	if err := ubw.Flush(); err != nil {
-		badGateway(bw, req)
+		upstreamDown(bw, req)
 		return true
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(uc), &http.Request{Method: req.Method})
+	ubr := bufio.NewReaderSize(uc, 32768)
+	resp, err := http.ReadResponse(ubr, &http.Request{Method: req.Method})
+	// Interim answers (100, 103) are not passed on; the final one follows.
+	for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 && resp.StatusCode != 101 {
+		resp.Body.Close()
+		resp, err = http.ReadResponse(ubr, &http.Request{Method: req.Method})
+	}
 	if err != nil {
-		badGateway(bw, req)
+		upstreamDown(bw, req)
 		return true
 	}
 	defer resp.Body.Close()
+	uc.rd = upstreamIdle
 
 	var body io.Reader = resp.Body
 	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
@@ -115,7 +122,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer, conn net.Conn) bool {
 	var hdrs []Header
 	for _, n := range names {
 		ln := strings.ToLower(n)
-		if hopHeaders[ln] && ln != "dpop" || ln == "content-encoding" {
+		if hopHeaders[ln] && ln != "dpop" || ln == "content-encoding" || !sp.scrub.nameClean(n) {
 			continue
 		}
 		for _, v := range resp.Header[n] {
@@ -166,6 +173,10 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer, conn net.Conn) bool {
 	for {
 		n, rerr := body.Read(buf)
 		final := rerr != nil
+		// A body that ends early (a reset, a short Content-Length or chunk
+		// stream, a cut gzip) must not look complete: what is safe goes out,
+		// then the stream stops without its last chunk.
+		truncated := rerr != nil && rerr != io.EOF
 		chunk, cut := st.feed(buf[:n], final)
 		if cut {
 			if !sent {
@@ -182,6 +193,13 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer, conn net.Conn) bool {
 				sendHead()
 			}
 			writeChunk(chunk)
+		}
+		if truncated {
+			if !sent {
+				sendHead()
+			}
+			bw.Flush()
+			return false
 		}
 		if final {
 			break

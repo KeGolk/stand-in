@@ -23,6 +23,8 @@ type Scrubber struct {
 	maxLen  int
 	values  [][]byte
 	names   []string
+	lower   *Scrubber // every form and value lowercased, for header names
+	fold    bool      // this is the lowercase set: compare in any case
 }
 
 func jsEscBody(s string) string { q := jsString(s); return q[1 : len(q)-1] }
@@ -141,29 +143,45 @@ func formsOf(v []byte) []string {
 }
 
 func newScrubber(keys []*Key) *Scrubber {
-	sc := &Scrubber{}
-	seen := map[string]bool{}
+	var forms []form
+	var values [][]byte
+	var names []string
 	for _, k := range keys {
-		sc.values = append(sc.values, []byte(k.value))
-		sc.names = append(sc.names, k.Name)
+		values = append(values, []byte(k.value))
+		names = append(names, k.Name)
 		rep := []byte("[secret " + k.Name + "]")
 		for _, f := range formsOf(k.value) {
-			if utf8.RuneCountInString(f) < 8 && len(f) < 8 {
-				continue
-			}
-			if seen[f] {
-				continue
-			}
-			seen[f] = true
-			sc.forms = append(sc.forms, form{b: []byte(f), rep: rep})
+			forms = append(forms, form{b: []byte(f), rep: rep})
 		}
+	}
+	sc := buildScrubber(forms, values, names)
+	lf := make([]form, len(forms))
+	for i, f := range forms {
+		lf[i] = form{b: lowerASCII(f.b), rep: f.rep}
+	}
+	lv := make([][]byte, len(values))
+	for i, v := range values {
+		lv[i] = lowerASCII(v)
+	}
+	sc.lower = buildScrubber(lf, lv, names)
+	sc.lower.fold = true
+	return sc
+}
+
+func buildScrubber(all []form, values [][]byte, names []string) *Scrubber {
+	sc := &Scrubber{values: values, names: names}
+	seen := map[string]bool{}
+	for _, f := range all {
+		if utf8.RuneCount(f.b) < 8 && len(f.b) < 8 || seen[string(f.b)] {
+			continue
+		}
+		seen[string(f.b)] = true
+		sc.forms = append(sc.forms, f)
 	}
 	sort.SliceStable(sc.forms, func(i, j int) bool { return len(sc.forms[i].b) > len(sc.forms[j].b) })
 	for i, f := range sc.forms {
 		sc.byFirst[f.b[0]] = append(sc.byFirst[f.b[0]], i)
-		if len(f.b) > sc.maxLen {
-			sc.maxLen = len(f.b)
-		}
+		sc.maxLen = max(sc.maxLen, len(f.b))
 	}
 	return sc
 }
@@ -174,30 +192,27 @@ func newScrubber(keys []*Key) *Scrubber {
 func (sc *Scrubber) replace(data []byte, final bool) ([]byte, int) {
 	limit := len(data)
 	if !final {
-		limit = len(data) - (sc.maxLen - 1)
-		if limit < 0 {
-			limit = 0
-		}
+		limit = max(len(data)-(sc.maxLen-1), 0)
 	}
-	var out bytes.Buffer
-	i := 0
+	out := make([]byte, 0, limit)
+	i, from := 0, 0
 	for i < limit {
-		matched := false
+		var f *form
 		for _, fi := range sc.byFirst[data[i]] {
-			f := sc.forms[fi].b
-			if bytes.HasPrefix(data[i:], f) {
-				out.Write(sc.forms[fi].rep)
-				i += len(f)
-				matched = true
+			if bytes.HasPrefix(data[i:], sc.forms[fi].b) {
+				f = &sc.forms[fi]
 				break
 			}
 		}
-		if !matched {
-			out.WriteByte(data[i])
+		if f == nil {
 			i++
+			continue
 		}
+		out = append(append(out, data[from:i]...), f.rep...)
+		i += len(f.b)
+		from = i
 	}
-	return out.Bytes(), i
+	return append(out, data[from:i]...), i
 }
 
 func (sc *Scrubber) scrubAll(data []byte) []byte {
@@ -205,177 +220,169 @@ func (sc *Scrubber) scrubAll(data []byte) []byte {
 	return out
 }
 
-var namedEntities = map[string]string{"amp": "&", "lt": "<", "gt": ">", "quot": `"`, "apos": "'", "nbsp": " ", "sol": "/", "plus": "+", "equals": "=", "colon": ":", "num": "#", "percnt": "%", "bsol": `\`}
+var namedEntities = map[string]string{"amp": "&", "lt": "<", "gt": ">", "quot": `"`, "apos": "'", "nbsp": " ", "sol": "/", "plus": "+", "equals": "=", "colon": ":", "num": "#", "percnt": "%", "bsol": `\`}
 
 func decodeHTML(b []byte) []byte {
 	if bytes.IndexByte(b, '&') < 0 {
 		return b
 	}
-	var out bytes.Buffer
-	for i := 0; i < len(b); i++ {
-		if b[i] != '&' {
-			out.WriteByte(b[i])
+	out := make([]byte, 0, len(b))
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, '&')
+		if i < 0 {
+			return append(out, b...)
+		}
+		out = append(out, b[:i]...)
+		b = b[i:]
+		n, used := decodeEntity(b)
+		if used == 0 {
+			out = append(out, '&')
+			b = b[1:]
 			continue
 		}
-		j := i + 1
-		if j < len(b) && b[j] == '#' {
+		out = append(out, n...)
+		b = b[used:]
+	}
+	return out
+}
+
+// decodeEntity reads one entity at the start of b ('&' first). used is 0
+// when there is none.
+func decodeEntity(b []byte) (string, int) {
+	j := 1
+	if j < len(b) && b[j] == '#' {
+		j++
+		hexMode := false
+		if j < len(b) && (b[j] == 'x' || b[j] == 'X') {
+			hexMode = true
 			j++
-			hexMode := false
-			if j < len(b) && (b[j] == 'x' || b[j] == 'X') {
-				hexMode = true
-				j++
-			}
-			st := j
-			for j < len(b) {
-				c := b[j]
-				if c >= '0' && c <= '9' || hexMode && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-					j++
-					continue
-				}
-				break
-			}
-			if j > st {
-				base := 10
-				if hexMode {
-					base = 16
-				}
-				digits := strings.TrimLeft(string(b[st:j]), "0") // any number of leading zeros
-				if digits == "" {
-					digits = "0"
-				}
-				if len(digits) > 8 {
-					digits = "99999999" // out of range; left as it is
-				}
-				n, err := strconv.ParseInt(digits, base, 64)
-				if err == nil && n >= 0 && n <= 0x10ffff {
-					out.WriteRune(rune(n))
-					if j < len(b) && b[j] == ';' {
-						j++
-					}
-					i = j - 1
-					continue
-				}
-			}
-			out.WriteByte('&')
-			continue
 		}
 		st := j
-		for j < len(b) && j-st < 8 && (b[j] >= 'a' && b[j] <= 'z' || b[j] >= 'A' && b[j] <= 'Z') {
-			j++
-		}
-		if j < len(b) && b[j] == ';' {
-			if r, ok := namedEntities[strings.ToLower(string(b[st:j]))]; ok {
-				out.WriteString(r)
-				i = j
+		for j < len(b) {
+			c := b[j]
+			if c >= '0' && c <= '9' || hexMode && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+				j++
 				continue
 			}
+			break
 		}
-		out.WriteByte('&')
+		if j == st {
+			return "", 0
+		}
+		base := 10
+		if hexMode {
+			base = 16
+		}
+		digits := strings.TrimLeft(string(b[st:j]), "0") // any number of leading zeros
+		if digits == "" {
+			digits = "0"
+		}
+		if len(digits) > 8 {
+			return "", 0 // out of range; left as it is
+		}
+		n, err := strconv.ParseInt(digits, base, 64)
+		if err != nil || n < 0 || n > 0x10ffff {
+			return "", 0
+		}
+		if j < len(b) && b[j] == ';' {
+			j++
+		}
+		return string(rune(n)), j
 	}
-	return out.Bytes()
+	st := j
+	for j < len(b) && j-st < 8 && (b[j] >= 'a' && b[j] <= 'z' || b[j] >= 'A' && b[j] <= 'Z') {
+		j++
+	}
+	if j < len(b) && b[j] == ';' {
+		if r, ok := namedEntities[strings.ToLower(string(b[st:j]))]; ok {
+			return r, j + 1
+		}
+	}
+	return "", 0
 }
 
 func decodeBackslash(b []byte) []byte {
 	if bytes.IndexByte(b, '\\') < 0 {
 		return b
 	}
-	var out bytes.Buffer
-	for i := 0; i < len(b); i++ {
-		if b[i] != '\\' || i+1 >= len(b) {
-			out.WriteByte(b[i])
-			continue
+	out := make([]byte, 0, len(b))
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, '\\')
+		if i < 0 || i+1 >= len(b) {
+			return append(out, b...)
 		}
-		c := b[i+1]
+		out = append(out, b[:i]...)
+		b = b[i:]
+		c := b[1]
 		switch c {
 		case 'u':
-			if i+6 <= len(b) {
-				if n, err := strconv.ParseUint(string(b[i+2:i+6]), 16, 16); err == nil {
+			if len(b) >= 6 {
+				if n, err := strconv.ParseUint(string(b[2:6]), 16, 16); err == nil {
 					r := rune(n)
-					adv := 5
-					if utf16.IsSurrogate(r) && i+12 <= len(b) && b[i+6] == '\\' && b[i+7] == 'u' {
-						if n2, err := strconv.ParseUint(string(b[i+8:i+12]), 16, 16); err == nil {
+					adv := 6
+					if utf16.IsSurrogate(r) && len(b) >= 12 && b[6] == '\\' && b[7] == 'u' {
+						if n2, err := strconv.ParseUint(string(b[8:12]), 16, 16); err == nil {
 							if d := utf16.DecodeRune(r, rune(n2)); d != utf8.RuneError {
-								r = d
-								adv = 11
+								r, adv = d, 12
 							}
 						}
 					}
-					out.WriteRune(r)
-					i += adv
+					out = utf8.AppendRune(out, r)
+					b = b[adv:]
 					continue
 				}
 			}
 		case 'x':
-			if i+4 <= len(b) {
-				if n, err := strconv.ParseUint(string(b[i+2:i+4]), 16, 8); err == nil {
-					out.WriteRune(rune(n))
-					i += 3
+			if len(b) >= 4 {
+				if n, err := strconv.ParseUint(string(b[2:4]), 16, 8); err == nil {
+					out = utf8.AppendRune(out, rune(n))
+					b = b[4:]
 					continue
 				}
 			}
-		case 'n':
-			out.WriteByte('\n')
-			i++
-			continue
-		case 'r':
-			out.WriteByte('\r')
-			i++
-			continue
-		case 't':
-			out.WriteByte('\t')
-			i++
-			continue
-		case 'b':
-			out.WriteByte('\b')
-			i++
-			continue
-		case 'f':
-			out.WriteByte('\f')
-			i++
-			continue
-		case '0':
-			out.WriteByte(0)
-			i++
-			continue
 		}
-		out.WriteByte(c)
-		i++
-	}
-	return out.Bytes()
-}
-
-func decodePercent(b []byte) []byte {
-	if bytes.IndexByte(b, '%') < 0 {
-		return b
-	}
-	var out bytes.Buffer
-	for i := 0; i < len(b); i++ {
-		if b[i] == '%' && i+2 < len(b) {
-			h, ok1 := unhex(b[i+1])
-			l, ok2 := unhex(b[i+2])
-			if ok1 && ok2 {
-				out.WriteByte(h<<4 | l)
-				i += 2
-				continue
-			}
+		if e, ok := backslashChar[c]; ok {
+			c = e
 		}
-		out.WriteByte(b[i])
+		out = append(out, c)
+		b = b[2:]
 	}
-	return out.Bytes()
+	return out
 }
 
-func decodedView(b []byte) []byte {
-	for round := 0; round < 2; round++ {
-		b = bytes.ReplaceAll(b, []byte{0}, nil)
-		b = decodeHTML(b)
-		b = decodeBackslash(b)
-		b = decodePercent(b)
+var backslashChar = map[byte]byte{'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f': '\f', '0': 0}
+
+// decodeRound is one round of the decoded view: NULs dropped, then entities,
+// backslash escapes and percent escapes undone.
+func decodeRound(b []byte) []byte { return pctDecode(decodeBackslash(decodeHTML(stripNUL(b))), false) }
+
+func decodedView(b []byte) []byte { return stripNUL(decodeRound(decodeRound(b))) }
+
+// paddedEntity finds a numeric entity padded with 32 or more zeros
+// (/&#x?0{32}/i). Spread one character per 60 KB of zeros, a value would fill
+// more text than any window holds, so such an entity counts as a leak (7.5).
+func paddedEntity(b []byte) bool {
+	for {
+		i := bytes.Index(b, []byte("&#"))
+		if i < 0 {
+			return false
+		}
+		b = b[i+2:]
+		if len(b) > 0 && b[0]|0x20 == 'x' {
+			b = b[1:]
+		}
+		z := 0
+		for z < len(b) && z < 32 && b[z] == '0' {
+			z++
+		}
+		if z == 32 {
+			return true
+		}
 	}
-	return bytes.ReplaceAll(b, []byte{0}, nil)
 }
 
-// leaks says whether any value is readable in the decoded view of text, or
-// any form is still present in it.
+// leaks says whether any value is readable in text or in its decoded view, or
+// the text or its first decoding round holds a zero-padded entity.
 func (sc *Scrubber) leaks(text []byte) bool {
 	for _, v := range sc.values {
 		if bytes.Contains(text, v) {
@@ -383,7 +390,14 @@ func (sc *Scrubber) leaks(text []byte) bool {
 		}
 	}
 	if bytes.IndexByte(text, 0) >= 0 || bytes.ContainsAny(text, "&\\%") {
-		dv := decodedView(text)
+		r1 := decodeRound(text)
+		if paddedEntity(stripNUL(text)) || paddedEntity(r1) {
+			return true
+		}
+		dv := stripNUL(decodeRound(r1))
+		if sc.fold {
+			dv = lowerASCII(dv)
+		}
 		for _, v := range sc.values {
 			if bytes.Contains(dv, v) {
 				return true
@@ -402,20 +416,29 @@ func (sc *Scrubber) scrubHeader(v string) (string, bool) {
 	return string(out), true
 }
 
+// nameClean says whether a header name may go out: no form and no value in
+// it, in any letter case, plainly or in its decoded view (section 7.5). A name
+// cannot carry a mark, so a header whose name fails is dropped whole.
+func (sc *Scrubber) nameClean(n string) bool {
+	ln := lowerASCII([]byte(n))
+	if out := sc.lower.scrubAll(ln); !bytes.Equal(out, ln) {
+		return false
+	}
+	return !sc.lower.leaks(ln)
+}
+
 // stream scrubs a body as it arrives (section 7.5).
 type stream struct {
 	sc      *Scrubber
 	pending []byte
-	window  []byte
-	need    int // decoded characters the window must hold
+	window  []byte // the end of what went out, NUL bytes dropped
+	need    int    // decoded characters the window must hold
 }
 
 func (sc *Scrubber) newStream() *stream {
 	longest := 0
 	for _, v := range sc.values {
-		if n := utf8.RuneCount(v); n > longest {
-			longest = n
-		}
+		longest = max(longest, utf8.RuneCount(v))
 	}
 	return &stream{sc: sc, need: 2*longest + 8}
 }
@@ -427,11 +450,11 @@ const maxWindow = 1 << 20
 func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 	st.pending = append(st.pending, chunk...)
 	out, used := st.sc.replace(st.pending, final)
-	st.pending = append([]byte(nil), st.pending[used:]...)
+	st.pending = st.pending[:copy(st.pending, st.pending[used:])]
 	if len(out) == 0 {
 		return nil, false
 	}
-	view := append(append([]byte(nil), st.window...), out...)
+	view := append(st.window, out...)
 	if st.sc.leaks(view) {
 		return nil, true
 	}
@@ -440,20 +463,34 @@ func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 }
 
 // tail keeps the end of what went out: enough that its decoded view holds at
-// least twice the longest value plus 8 characters, up to 1 MiB.
+// least twice the longest value plus 8 characters, up to 1 MiB. NUL bytes are
+// dropped first; the decoded view drops them before anything else, so the
+// window means the same without them, and a run of NULs keeps it small.
 func (st *stream) tail(view []byte) []byte {
-	w := 4 * st.need
-	for {
-		if w >= len(view) {
-			if len(view) > maxWindow {
-				return append([]byte(nil), view[len(view)-maxWindow:]...)
-			}
-			return view
+	v := view[:0]
+	for len(view) > 0 { // drop NULs in place
+		i := bytes.IndexByte(view, 0)
+		if i < 0 {
+			v = append(v, view...)
+			break
 		}
-		t := view[len(view)-w:]
-		if utf8.RuneCount(decodedView(t)) >= st.need+8 || w >= maxWindow {
-			return append([]byte(nil), t...)
-		}
-		w *= 2
+		v = append(v, view[:i]...)
+		view = view[i+1:]
 	}
+	enough := func(t []byte) bool { return utf8.RuneCount(decodedView(t)) >= st.need+8 }
+	w := len(v)
+	if w > 4*st.need {
+		if !enough(v[max(0, len(v)-maxWindow):]) {
+			w = maxWindow // even the most it may keep is not enough: keep the most
+		} else {
+			for w = 4 * st.need; w < len(v) && !enough(v[len(v)-w:]); w *= 2 {
+			}
+		}
+	}
+	w = min(w, len(v), maxWindow)
+	keep := v[len(v)-w:]
+	if cap(st.window) >= w {
+		return append(st.window[:0], keep...) // copy is a memmove: overlap is fine
+	}
+	return append(make([]byte, 0, 2*w+40<<10), keep...) // room for the next 32 KiB read
 }

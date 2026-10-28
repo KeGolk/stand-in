@@ -21,12 +21,11 @@ type Detail struct {
 	Hours      string   // "": not set
 	hs, he     int
 	Approval   int // 0 none, 1 writes, 2 each
-	limitsRaw  []byte
-	hasActions bool
-	hasPaths   bool
 }
 
 var approvalNames = []string{"none", "writes", "each"}
+
+const defaultMaxBody = 16 << 20
 
 type Site struct {
 	Query    string // set for a query site
@@ -58,6 +57,7 @@ type Key struct {
 type Config struct {
 	Audience     string
 	PublicURL    string
+	publicPath   string // the path of PublicURL, often empty
 	Relay        bool
 	Upstream     string // host:port
 	CustodianID  string
@@ -67,8 +67,10 @@ type Config struct {
 	ReceiptsPath string
 	ReceiptKey   []byte
 	HandleTTL    int64
+	MaxBody      int64
 	Keys         []*Key
 	TestControl  bool
+	mcpHarness   bool // the MCP suite's config: standin_harness and no test_control member
 }
 
 var (
@@ -126,7 +128,7 @@ func normHost(raw string) (string, bool) {
 	}
 	for i := 0; i < len(h); i++ {
 		c := h[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '-' {
 			return "", false
 		}
 	}
@@ -202,7 +204,6 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 				}
 			}
 			d.Actions = l
-			d.hasActions = true
 		case "paths":
 			l, ok := asStrList(v)
 			if !ok {
@@ -219,7 +220,6 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 				}
 			}
 			d.Paths = l
-			d.hasPaths = true
 		case "limits":
 			lm, ok := v.(map[string]any)
 			if !ok {
@@ -280,11 +280,8 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 	if len(d.Locations) == 0 {
 		return nil, errors.New("locations missing")
 	}
-	d.limitsRaw = d.limitsJSON()
 	return d, nil
 }
-
-func (d *Detail) hasLimits() bool { return d.PerMinute >= 0 || d.Quota >= 0 || d.Hours != "" }
 
 func (d *Detail) limitsJSON() []byte {
 	o := newObj()
@@ -346,11 +343,7 @@ func parseSite(v any) (Site, error) {
 	}
 	if isH {
 		if _, has := m["template"]; !has {
-			if strings.EqualFold(s.Header, "authorization") {
-				s.Template = "Bearer {secret}"
-			} else {
-				s.Template = "{secret}"
-			}
+			s.Template = "Bearer {secret}" // each member defaults on its own (section 5.2)
 		}
 		if strings.Count(s.Template, "{secret}") != 1 {
 			return Site{}, errors.New("site.template must hold {secret} once")
@@ -387,8 +380,15 @@ func loadConfig(path string) (*Config, error) {
 	if c.PublicURL == "" {
 		c.PublicURL = c.Audience
 	}
+	if _, after, ok := strings.Cut(c.PublicURL, "://"); ok {
+		if i := strings.IndexByte(after, '/'); i >= 0 {
+			c.publicPath = after[i:]
+		}
+	}
 	c.Relay, _ = m["relay"].(bool)
 	c.TestControl, _ = m["test_control"].(bool)
+	_, hasTC := m["test_control"]
+	c.mcpHarness = m["standin_harness"] != nil && !hasTC
 	up, _ := asStr(m["upstream"])
 	if !strings.HasPrefix(up, "http://") {
 		return nil, errors.New("upstream must be http://host:port")
@@ -406,7 +406,7 @@ func loadConfig(path string) (*Config, error) {
 		c.ApproverURL, _ = asStr(ap["url"])
 		if dk, ok := ap["device_keys"].([]any); ok {
 			for _, x := range dk {
-				var jv any = x
+				jv := x
 				if mm, ok := x.(map[string]any); ok {
 					if j, has := mm["jwk"]; has {
 						jv = j
@@ -436,6 +436,14 @@ func loadConfig(path string) (*Config, error) {
 			return nil, errors.New("handle_ttl")
 		}
 		c.HandleTTL = n
+	}
+	c.MaxBody = defaultMaxBody
+	if t, has := m["max_body"]; has {
+		n, ok := asInt(t)
+		if !ok || n < 1<<20 || n > 64<<20 {
+			return nil, errors.New("max_body must be 1048576 to 67108864 bytes")
+		}
+		c.MaxBody = n
 	}
 	kl, ok := m["keys"].([]any)
 	if !ok {

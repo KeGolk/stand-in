@@ -8,8 +8,8 @@ only ran the suites and read their output.
 
 | Suite | Result |
 | --- | --- |
-| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 33/33, CONFORMS, leak check 0 hits, positive control found |
-| MCP, `node mcp.mjs -- impl-go/standin-go --mcp --config {config}` | 5/5, CONFORMS |
+| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 40/40, CONFORMS, leak check 0 hits, positive control found (suite of 40 cases with C27, after the gap review fixes below) |
+| MCP, `node mcp.mjs -- impl-go/standin-go --config {config}` | 5/5, CONFORMS (`--mcp` still works; without it the MCP suite's config selects MCP) |
 
 First run 18/28 on the original suite, then 28/28; 29/33 on the updated suite until the second review's rules were
 built, then 33/33. Built from the first text: everything but `encoded-body`, PHP field names, the NUL-dropped body
@@ -50,3 +50,78 @@ of `hours` treated as included, duplicate query-site parameters, no `Retry-After
 `Host`, forwarding `DPoP` upstream. About 240 B1 requests carry no real handle (whole header values lowercased).
 
 Resolution of each item: SPEC.md section 16.3.
+
+## Gap review fixes (2026-10-28)
+
+Made after a review of this implementation against the gap-review spec (6, 7.1, 7.4, 7.5, 8) and suite cases C22
+to C27. This pass read SPEC.md and the suite's output, and grepped `cases.mjs` once for `max_body`, `too-large` and
+`audit-failed`; it did not read the reference. New Go tests in `gapfix_test.go` pin each fix (`go test -race ./...`
+passes, `go vet` and golangci-lint clean); `bench_test.go` holds the benchmarks below.
+
+New in the suite:
+- C23: `max_body` in the config (default 16 MiB, 1 MiB to 64 MiB, else no start) and the manifest. A body over it,
+  by `Content-Length` or chunked, gets 413 `too-large` before any decision and no receipt; the connection closes.
+  The body buffer grows as bytes arrive, never from `Content-Length`.
+- C24: a relay's manifest needs `STI-Grant` and a DPoP proof for `GET {audience}/.well-known/stand-in` (htu, rqh,
+  replay, revocation, empty body) and lists only the keys the leaf's details name; else 401 `consumer-proof`.
+- C25: one waiting card per consumer and key, a second is `approval-timeout` at once; a request not approved, or
+  refused `audit-failed`, gives back its rate and quota charge.
+- C26: a response header whose name holds a form or a value in any letter case, plainly or in the decoded view, is
+  dropped whole (a lowercased copy of the form set checks names).
+- C27: a numeric entity padded with 32 or more zeros (`&#x?0{32}`, any case, NULs dropped), in the text or after one
+  round of decoding, counts as a leak, so the stream is cut (a header withheld).
+- C6e: an RFC 2231 multipart name (`name*=utf-8''%5Fmethod`) is percent-decoded after its charset and language and
+  checked; a continuation (`name*0=`) is an override outright. The prefilter also lets `name` then `*` through.
+
+Review musts: deep JSON (over 64 levels, or a JSON-looking body that does not parse while sent as JSON or with no
+Content-Type) counts as a method override; parsing, the body checks and every signature check run outside `sp.mu`
+(the lock covers only the replay cache, revocations, handles, budgets); deadlines everywhere: 15 s for a request head,
+30 s between body reads (10 min a body), 60 s per write to the client, upstream 10 s dial, 60 s per write, 300 s for
+the response head, 120 s between body reads; the test clock offset is atomic; the stream window keeps no NUL bytes
+and decodes each view once, so a NUL body streams at about 70 MB/s instead of 2.5.
+
+Perf: a prefilter skips the override parse when a body cannot spell `_method` (no `method` in any case, no `%`,
+`\`, NUL); `strings.Index`/`bytes.Index` find handles, with no copy of the body; the DPoP replay cache drops from the
+front of a queue; Replacers are package level; one append-mode receipt handle (each write checks the path still
+names that file, else `audit-failed`); receipts stay on disk, with only line offsets in memory, and exports read the
+file; decoders copy spans instead of bytes.
+
+Spec divergences fixed: `rqh` uses the public URL's path, `/{host}`, then the target; claims and header members a
+grant does not name are ignored (5.4; `authorization_details` stays closed); limits are checked per entity in order,
+hours then rate then quota; a signed approval needs its `typ`; an unreachable upstream is a 502 refusal with
+`STI-Refusal: upstream`; a site's `template` defaults to `Bearer {secret}` on its own (5.2); a target with an empty
+host or `?` before the second `/` is 404 (7.1); the receipt `consumer` is `remote` when a grant or proof fails (9).
+Also: interim 1xx answers are skipped, an upstream body that ends early ends the stream without its last chunk, a
+quota keeps a counter rather than timestamps, and counters of expired links, empty rate windows and lapsed remembered
+reads are swept every 1024 decisions.
+
+Dead code removed: `respWriter`, `Detail.hasLimits`, `limitsRaw`, `hasActions`, `hasPaths`, `dec.agentSays`,
+`handle`, `tpos`, `hdrIdx`, `Link.par`, `itoa`, `badGateway`, the no-op version branch in MCP `initialize`, `var _`
+placeholders; duplicates merged: `parseObj` on `parseAny`, one percent decoder, one `%XX` writer, one handle-renewal
+path (`issue`), `allows` and the key path check on `coversPath`.
+
+Not done: TLS to the upstream (the harness upstream is plain HTTP, so `forward` dials TCP; a production swap point
+needs a TLS client with verification, and the deadlines above apply to it unchanged); fsync of receipts (unstated in
+9); a verified-chain cache (5.4 MAY); an `Upgrade` or 101 answer is not refused on purpose.
+
+Benchmarks, `go test -run XXX -bench . -benchtime 2s -count 3`, medians, same 4-core VM, before is the code as
+reviewed. The VM was shared with other runs, so scrub numbers move about 30% between runs.
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| Local decision, allowed, 10 keys, 2 KB JSON body | 54.5 us | 4.0 us (4.9 us with the RFC 2231 scan) |
+| Local decision, allowed, no body | 2.3 us | 1.8 us |
+| Local decision, refused | 0.72 us | 0.72 us |
+| Remote, 1 link | 154 us | 153 us |
+| Remote, 1 link, 60,000 proofs remembered | 745 us | 150 us |
+| Receipt write | 13.3 us | 6.1 us |
+| Stream scrub 1 MB, 1 key | 4.1 ms | 3.5 to 5.3 ms |
+| Stream scrub 1 MB, 10 keys | 10.0 ms | 8.2 ms |
+| Stream scrub 1 MB, 50 keys | 29.8 ms | 25.3 ms |
+| Stream scrub 1 MB escape-dense JSON, 50 keys | 68.1 ms | 60.9 ms |
+| Stream scrub 1 MB of NUL | 421 ms | 13.2 ms |
+| End to end, 2 KB JSON, loopback | 380 us | 346 us |
+| 8 MiB NUL body end to end | 5.5 s | 0.14 s (16 MiB: 0.24 s) |
+| 16 requests declaring 16 MB, head only | heap +246 MiB | +2 MiB |
+| 200,000 receipts written | heap +70 MiB | +1 MiB |
+| Manifest read while a 15 MiB JSON body is checked | waited 1.7 s | 0.7 ms |

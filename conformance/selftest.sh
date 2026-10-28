@@ -20,7 +20,7 @@ mutate shared-budget  gate.mjs  's/const budgets = \[\[k\.limits, name, Infinity
 mutate rqh            dpop.mjs  's/if \(claims\.rqh !== /if (false \&\& claims.rqh !== /'
 mutate literal-insert gate.mjs  's/template\.replace\(\x27\{secret\}\x27, \(\) => k\.value\)/template.replace(\x27{secret}\x27, k.value)/'
 mutate stream-scrub   scrub.mjs 's/^  push\(chunk\) \{.*$/  push(chunk) { return chunk }/m; s/^  end\(\) \{.*$/  end() { return "" }/m'
-mutate decoded-view   scrub.mjs 's/if \(left \|\| this\.raw\.test\(decodedView\(out, this\.bytes\)\)\)/if (left)/; s/if \(left \|\| this\.s\.raw\.test\(decodedView\(seen, this\.s\.bytes\)\)\)/if (left)/'
+mutate decoded-view   scrub.mjs 's/if \(left \|\| this\.raw\.test\(decodedView\(out, this\.bytes\)\)\)/if (left)/; s/if \(left \|\| this\.s\.raw\.test\(decodedView\(seen, this\.s\.bytes, view\)\) \|\| view\.padded\)/if (left || (decodedView(seen, this.s.bytes, view), view.padded))/'
 mutate revocation     gate.mjs  's/if \(leaf\.links\.some\(l => this\.#revoked\.has\(l\.jti\)\)\) throw/if (false) throw/'
 mutate signed-only    gate.mjs  's/this\.signedOnly = true/this.signedOnly = false/'
 mutate relay          server.mjs 's/if \(relay && !remote\)/if (false)/'
@@ -36,6 +36,8 @@ mutate body-limit     server.mjs 's/if \(size > gate\.maxBody\) \{/if (false) {/
 mutate relay-manifest server.mjs 's/if \(!relay\) return send\(200/if (true) return send(200/'
 mutate header-name    server.mjs 's/ \&\& !gate\.scrubber\.holdsAnyCase\(h\)\)/)/'
 mutate nul-window     scrub.mjs 's/this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.#tail(seen)/'
+mutate padded-stream  scrub.mjs 's/ \|\| view\.padded\) throw/) throw/'
+mutate rfc2231        gate.mjs  's/\|name\\s\*\\\*\/i\.test\(bare\)/\/i.test(bare)/; s/if \(m\[1\] !== \x27\x27\) return true/if (false) return true/; s/if \(isOverride\(v\)\) return true/if (false) return true/'
 mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.window = seen.slice(-(this.keep + 1))/'
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.

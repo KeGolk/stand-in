@@ -67,13 +67,13 @@ export function issue({ custodian, audience, holder, agent, details, ttl = 900, 
 }
 
 // A holder narrows its grant for a sub-agent: signed with the holder's own key, linked to the parent by hash.
-export function derive({ chain, holderKey, child, agent, details, ttl = 900, now = Date.now() / 1000 }) {
+export function derive({ chain, holderKey, child, agent, details, ttl = 900, now = Date.now() / 1000, jti = randomUUID() }) {
   const links = chain.split('~')
   const parent = peekJWS(links.at(-1)).claims
   const iat = Math.floor(now)
   if (!agent) throw new Error('a grant names the agent it is for')
   const jws = signJWS({ typ: TYP }, {
-    iss: tpURI(parent.cnf.jwk), sub: agent, aud: parent.aud, iat, exp: Math.min(iat + ttl, parent.exp), jti: randomUUID(),
+    iss: tpURI(parent.cnf.jwk), sub: agent, aud: parent.aud, iat, exp: Math.min(iat + ttl, parent.exp), jti,
     cnf: { jwk: child }, depth: parent.depth + 1, max_depth: parent.max_depth,
     par: sha256u(links.at(-1).split('.').slice(0, 2).join('.')), authorization_details: details.map(detail),
   }, holderKey)
@@ -113,7 +113,9 @@ export function verifyChain(chain, { anchor, audience, revoked = new Set(), now 
       if (!covered(parent.authorization_details.map(detail), details)) throw new Error('child grant is wider than its parent')
     }
     parent = claims; parentInput = input
-    all.push(claims)
+    // Budgets are keyed by the link itself, not its `jti`: a holder chooses its child's `jti`, and could otherwise
+    // pick a sibling's to spend that sibling's counters.
+    all.push({ ...claims, link_sha256: sha256u(input) })
   }
   return { ...parent, links: all }
 }

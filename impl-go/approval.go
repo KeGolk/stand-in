@@ -48,22 +48,31 @@ func agentSays(req *Request) *string {
 	return &c
 }
 
-// approve runs step 9: the card, the approver's answer, remembered reads.
+// approve runs step 9: the card, the approver's answer, remembered reads. At
+// most one card per consumer and key waits at a time (section 8).
 func (sp *SwapPoint) approve(d *dec) *refusal {
 	origin := "https://" + d.host
 	digest := sha256hex([]byte(jsArray(d.key.Name, d.consumer, d.method, origin, d.rest, d.bodySHA)))
 	read := isRead(d.method)
-	if read {
-		sp.mu.Lock()
-		r := sp.remember[digest]
-		if r != nil && r.until > sp.nowMs() && r.uses > 0 {
-			r.uses--
-			sp.mu.Unlock()
-			d.approved = digest
-			return nil
-		}
+	slot := d.consumer + "\x00" + d.key.Name
+	sp.mu.Lock()
+	if r := sp.remember[digest]; read && r != nil && r.until > sp.nowMs() && r.uses > 0 {
+		r.uses--
 		sp.mu.Unlock()
+		d.approved = digest
+		return nil
 	}
+	if sp.pending[slot] {
+		sp.mu.Unlock()
+		return refuse("approval-timeout", "a card for this agent and key is already waiting for the user")
+	}
+	sp.pending[slot] = true
+	sp.mu.Unlock()
+	defer func() {
+		sp.mu.Lock()
+		delete(sp.pending, slot)
+		sp.mu.Unlock()
+	}()
 	o := newObj().str("name", d.key.Name).str("method", d.method).str("origin", origin).str("consumer", d.consumer).
 		str("path", d.rest).str("body_sha256", d.bodySHA).num("body_bytes", int64(len(d.req.Body)))
 	if as := agentSays(d.req); as != nil {
@@ -109,8 +118,8 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 		if !signed {
 			return refuse("approval-denied", "the approval is not signed by a registered device")
 		}
-		if t := j.typ(); t != "" && t != "sti-approval+jwt" {
-			return refuse("approval-denied", "the approval has the wrong type")
+		if j.typ() != "sti-approval+jwt" {
+			return refuse("approval-denied", "the approval is not an sti-approval+jwt")
 		}
 		c := j.claims
 		aud, _ := asStr(c["aud"])
@@ -118,10 +127,10 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 		exp, ok2 := asInt(c["exp"])
 		jti, ok3 := asStr(c["jti"])
 		if aud != sp.cfg.Audience || !ok1 || !ok2 || !ok3 || jti == "" || iat > now+120 || iat < now-120 ||
-			exp <= now || exp-iat > 300 || sp.approvalJTIs[jti] {
+			exp <= now || exp-iat > 300 || sp.approvalJTIs[jti] != 0 {
 			return refuse("approval-denied", "the signed approval is not valid here and now")
 		}
-		sp.approvalJTIs[jti] = true
+		sp.useApprovalJTI(jti, exp, now)
 		dec, _ := asStr(c["decision"])
 		dg, _ := asStr(c["digest"])
 		allow = dec == "allow" && dg == digest
@@ -161,4 +170,17 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 		}
 	}
 	return nil
+}
+
+// useApprovalJTI remembers a used approval until it would have expired
+// anyway; past its exp it is refused for that reason. Caller holds mu.
+func (sp *SwapPoint) useApprovalJTI(jti string, exp, now int64) {
+	if len(sp.approvalJTIs) >= 4096 {
+		for k, e := range sp.approvalJTIs {
+			if e <= now {
+				delete(sp.approvalJTIs, k)
+			}
+		}
+	}
+	sp.approvalJTIs[jti] = exp
 }

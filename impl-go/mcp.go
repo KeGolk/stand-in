@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -81,15 +82,9 @@ func runMCP(sp *SwapPoint) {
 func (sp *SwapPoint) mcpCall(m rpcMsg) {
 	switch m.Method {
 	case "initialize":
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		json.Unmarshal(m.Params, &p)
-		v := mcpVersion
-		if p.ProtocolVersion != "" && p.ProtocolVersion != mcpVersion {
-			v = mcpVersion
-		}
-		rpcResult(m.ID, newObj().str("protocolVersion", v).
+		// One version is spoken whatever the client asks for; the
+		// client decides whether it can use it.
+		rpcResult(m.ID, newObj().str("protocolVersion", mcpVersion).
 			raw("capabilities", []byte(`{"tools":{"listChanged":false}}`)).
 			raw("serverInfo", newObj().str("name", "standin-go").str("version", "1.0.0").bytes()).bytes())
 	case "ping":
@@ -107,9 +102,7 @@ func (sp *SwapPoint) mcpCall(m rpcMsg) {
 		}
 		switch p.Name {
 		case "list_keys":
-			objs := sp.keyObjects()
-			keys := append(append([]byte("["), bytes.Join(objs, []byte(","))...), ']')
-			sc := newObj().raw("keys", keys).bytes()
+			sc := newObj().raw("keys", keyList(sp.keyObjects(nil))).bytes()
 			rpcResult(m.ID, toolResult(sc, false))
 		case "http_request":
 			sc, isErr := sp.mcpHTTP(p.Arguments)
@@ -133,9 +126,9 @@ func mcpProblem(code string, status int, detail string) ([]byte, bool) {
 
 // currentHandle gives the key's live handle, renewing an expired one.
 func (sp *SwapPoint) currentHandle(name string) string {
-	sp.keyObjects()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	sp.renewExpired()
 	return sp.current[name]
 }
 
@@ -211,8 +204,11 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 	}
 	var body []byte
 	if b, ok := a["body"].(string); ok {
+		if int64(len(b)) > sp.cfg.MaxBody {
+			return mcpProblem("too-large", 413, "the body is longer than max_body")
+		}
 		body = []byte(b)
-		hdrs = append(hdrs, Header{"Content-Length", itoa(int64(len(body)))})
+		hdrs = append(hdrs, Header{"Content-Length", strconv.Itoa(len(body))})
 	}
 	if r, ok := a["reason"].(string); ok && r != "" {
 		hdrs = append(hdrs, Header{"STI-Reason", encodeURIComponent([]byte(r))})
@@ -221,7 +217,7 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 		Peer: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}
 	var buf bytes.Buffer
 	bw := bufio.NewWriter(&buf)
-	sp.route(req, bw, nil)
+	sp.route(req, bw)
 	bw.Flush()
 	resp, err := http.ReadResponse(bufio.NewReader(&buf), &http.Request{Method: method})
 	if err != nil {

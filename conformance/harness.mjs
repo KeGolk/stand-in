@@ -49,6 +49,12 @@ export class Upstream {
       return s.end()
     }
     if (path.endsWith('/header-name')) { s.writeHead(200, { [`x-${cred.split(' ').at(-1)}`]: '1', 'x-kept': 'yes' }); return s.end('ok') }
+    if (path.endsWith('/stream-amplified')) {
+      // Each character of the credential as a decimal entity padded with 60000 zeros, in pieces that arrive apart.
+      s.writeHead(200, { 'content-type': 'text/html' })
+      for (const c of cred.split(' ').at(-1)) { if (!s.write(`&#${'0'.repeat(60000)}${c.codePointAt(0)};`)) await new Promise(r => s.once('drain', r)); await new Promise(r => setTimeout(r, 2)) }
+      return s.end()
+    }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
     if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
     if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }

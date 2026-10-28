@@ -9,9 +9,9 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 39/39, MCP 5/5 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Pending again: `impl-go` met 34/34 and 5/5 (16.3); being brought up to the 39 cases of 16.4 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 25 of 25 |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 40/40, MCP 5/5 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 40/40, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 27 of 27 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -424,7 +424,8 @@ writes a receipt (section 9).
    upstream would read another way could hide what they look for.
    Method override, on every request that carries a handle, whatever the key's rules (`method-override`): any
    header whose name contains `method` in any case, except `Access-Control-Request-Method`; a field named `_method`
-   in the query, a form body or a multipart `name=`; a `_method` key at any depth of a JSON body (after JSON
+   in the query, a form body or a multipart `name=`, or an RFC 2231 `name*=` that percent-decodes to it (Go's mime
+   package reads those; a continuation such as `name*0=` counts as an override outright); a `_method` key at any depth of a JSON body (after JSON
    unescaping; a body nested deeper than 64 levels counts as an override). Field names are compared the way PHP reads them: percent-decoded, leading spaces dropped, a `[...]`
    suffix dropped, then space, `.` and `[` read as `_`, any case, so `.method` and `+.method` are `_method`. The body
    is searched as UTF-8 and again with NUL bytes removed, which is how UTF-16 text with ASCII names reads.
@@ -435,8 +436,9 @@ writes a receipt (section 9).
 8. Limits of the key and of every applying detail of every link, charged together (section 5.3). Take the key
    first, then each link root first and each detail in the order of the link; for each, check hours
    (`outside-hours`), then rate (`rate-limited`), then quota (`quota`), and refuse at the first that fails. Each
-   detail of each link has counters of its own, named by the link's `jti` and the detail's position in it, so every
-   chain that holds that link spends from them.
+   detail of each link has counters of its own, named by the SHA-256 of the link's JWS signing input and the
+   detail's position in it, so every chain that holds that link spends from them. Not by `jti`: a holder chooses its
+   child's `jti`, and could pick a sibling's to spend that sibling's counters.
 9. Approval (section 8), when the key or any link asks for it: the strictest of them applies.
 10. Write the receipt. If that fails, refuse (`audit-failed`) and send nothing.
 11. Put the value in the site, literally (no template expansion of `$` or anything else in the value), drop every
@@ -471,7 +473,9 @@ writes a receipt (section 9).
   The decoded-view check runs on what is released together with the end of what went before: enough of it that its
   decoded view holds at least twice the longest value plus 8 characters (up to 1 MiB), so an encoding of any length
   is seen whole, as a buffered check would see it. If the check finds a value, the stream is cut where it stands;
-  what already went out held no form.
+  what already went out held no form. A numeric entity padded with 32 or more zeros, in the text or after one round
+  of decoding, is treated the same way: it is how a value is spread over more text than any window holds (one
+  character per 60 KB of zeros), and no real page pads an entity like that.
 - The consumer does not choose how much of the response it gets: `Range` and `If-Range` are not forwarded with a
   value (section 7.4 step 11), so a reflecting upstream cannot hand the value back a few bytes per response.
 - The consumer does not choose the response encoding: the swap point drops its `Accept-Charset` and
@@ -659,7 +663,7 @@ handle expiry; C20 the agent named on the card and in receipts; C21 a key policy
 member, a typo or a zero limit stops the implementation from starting; C22 a binary body byte for byte, a value inside
 one scrubbed, a mostly-NUL body without a stall; C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
-a response header name; R4 targets that are not exact, sent byte for byte;
+a response header name; C27 a value in padded entities never streams out; R4 targets that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.
 
@@ -832,8 +836,8 @@ a second site header (C4d) or parameter (C4q), the end hour of `hours` (C8), `Re
 ### 16.4 Gap review (1.0 candidate 2)
 
 A whole-protocol review for what is missing, each candidate reproduced by running code first. Fixed with failing-first
-tests (`poc/test/gaps.mjs`, G1 to G10) and new cases C22 to C26; `selftest.sh` gained `text-body`, `body-limit`,
-`relay-manifest`, `header-name` and `nul-window`, 25 of 25 caught. The Go implementation's review found the header-name
+tests (`poc/test/gaps.mjs`, G1 to G13) and new cases C22 to C27; `selftest.sh` gained `text-body`, `body-limit`,
+`relay-manifest`, `header-name`, `nul-window`, `padded-stream` and `rfc2231`, 27 of 27 caught. The Go implementation's review found the header-name
 leak and the NUL stall, and both were in the reference too.
 
 | Finding | Severity | Fix | Test |
@@ -848,6 +852,9 @@ leak and the NUL stall, and both were in the reference too.
 | The manifest on a relay answered anyone: names, handles, hosts, limits | Medium | Grant and proof needed, granted keys only (6) | G7, C24 |
 | Pending approval cards were not capped, and a denied request spent its budget | Medium | One card per consumer and key; refunds (8) | G8, C25 |
 | Counters for expired grants, empty windows and lapsed remembered reads were never dropped | Low | Swept every 1024 decisions | G6 |
+| Third review: a value spread over zero-padded entities (60 KB of zeros per character) outran the 1 MiB stream window, so the HTTP binding released it whole; the buffered MCP scrub caught it | High | An entity padded with 32 or more zeros cuts the stream (7.5) | G11, C27 |
+| Go review: link budgets were named by `jti`, which a holder chooses for its child, so a sub-agent could copy a sibling's `jti` and spend its budget | Medium | Named by the SHA-256 of the link's signing input (7.4 step 8) | G13 |
+| Third review: an RFC 2231 multipart name (`name*=utf-8''%5Fmethod`), which Go reads as `_method`, passed the override check | Medium | Decoded and checked; continuations refused (7.4) | G12, C6e |
 
 Open, for 1.x: receipt durability (fsync) and whether a quota survives a restart are unstated; `Upgrade` and
 `CONNECT` are refused only by accident; `hours` has no time zone. Worst case for the streamed scrub is a body of

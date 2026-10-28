@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -15,17 +16,15 @@ type Link struct {
 	iat, exp int64
 	depth    int64
 	maxDepth int64
-	par      string
 	cnf      *pubKey
 	details  []*Detail
 }
 
-var grantClaims = map[string]bool{"iss": true, "sub": true, "aud": true, "iat": true, "exp": true, "jti": true,
-	"cnf": true, "depth": true, "max_depth": true, "par": true, "authorization_details": true}
-
 const thumbURN = "urn:ietf:params:oauth:jwk-thumbprint:sha-256:"
 
-// verifyChain verifies a grant chain against the anchor (section 5.4).
+// verifyChain verifies a grant chain against the anchor (section 5.4). It
+// reads only the configuration, so it runs without the lock. Claims and header
+// members the section does not name are ignored, as in any JWT.
 func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
 	if len(grant) > 16384 {
 		return nil, errors.New("grant over 16384 bytes")
@@ -44,11 +43,6 @@ func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
 		if j.typ() != "sti-grant+jwt" {
 			return nil, fmt.Errorf("link %d: typ", i)
 		}
-		for k := range j.header {
-			if k != "typ" && k != "alg" && k != "kid" {
-				return nil, fmt.Errorf("link %d: header member %q", i, k)
-			}
-		}
 		var signer *pubKey
 		if i == 0 {
 			if sp.cfg.Custodian == nil {
@@ -62,11 +56,6 @@ func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
 			return nil, fmt.Errorf("link %d: signature", i)
 		}
 		c := j.claims
-		for k := range c {
-			if !grantClaims[k] {
-				return nil, fmt.Errorf("link %d: unknown claim %q", i, k)
-			}
-		}
 		l := &Link{id: sha256hex([]byte(j.signingInput)), signIn: j.signingInput}
 		var ok bool
 		if l.iss, ok = asStr(c["iss"]); !ok {
@@ -235,38 +224,18 @@ func narrower(c, p *Detail) bool {
 
 // allows says whether a detail allows this origin, method and path.
 func (d *Detail) allows(origin, method, path string) bool {
-	found := false
-	for _, o := range d.Locations {
-		if o == origin {
-			found = true
+	return slices.Contains(d.Locations, origin) && (len(d.Actions) == 0 || slices.Contains(d.Actions, method)) &&
+		(len(d.Paths) == 0 || d.coversPath(path))
+}
+
+// coversPath says whether one of the detail's path scopes covers path.
+func (d *Detail) coversPath(path string) bool {
+	for _, p := range d.Paths {
+		if pathCovers(p, path) {
+			return true
 		}
 	}
-	if !found {
-		return false
-	}
-	if len(d.Actions) > 0 {
-		ok := false
-		for _, a := range d.Actions {
-			if a == method {
-				ok = true
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
-	if len(d.Paths) > 0 {
-		ok := false
-		for _, p := range d.Paths {
-			if pathCovers(p, path) {
-				ok = true
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 type proofInput struct {
@@ -277,59 +246,87 @@ type proofInput struct {
 	rqh    string // expected
 }
 
-// verifyProof checks a DPoP proof against the leaf link (section 7.2).
-func (sp *SwapPoint) verifyProof(in proofInput, leaf *Link, now int64) error {
+// checkProof checks a DPoP proof against the leaf link (section 7.2) and
+// returns its jti. It reads nothing that changes, so it runs without the lock;
+// the caller checks the jti against the replay cache under the lock.
+func checkProof(in proofInput, leaf *Link, now int64) (string, error) {
 	j, err := parseJWS(in.proof)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if j.typ() != "dpop+jwt" {
-		return errors.New("proof typ")
+		return "", errors.New("proof typ")
 	}
 	k, err := parseJWK(j.header["jwk"])
 	if err != nil {
-		return errors.New("proof jwk")
+		return "", errors.New("proof jwk")
 	}
 	if k.thumb != leaf.cnf.thumb {
-		return errors.New("proof is not by the leaf's key")
+		return "", errors.New("proof is not by the leaf's key")
 	}
 	if !j.verify(leaf.cnf) {
-		return errors.New("proof signature")
+		return "", errors.New("proof signature")
 	}
 	c := j.claims
 	if s, _ := asStr(c["htm"]); s != in.method {
-		return errors.New("htm")
+		return "", errors.New("htm")
 	}
 	htu, _ := asStr(c["htu"])
 	if !sameHTU(htu, in.htu) {
-		return errors.New("htu")
+		return "", errors.New("htu")
 	}
 	iat, ok := asInt(c["iat"])
 	if !ok || iat > now+60 || iat < now-60 {
-		return errors.New("proof iat")
+		return "", errors.New("proof iat")
 	}
 	jti, ok := asStr(c["jti"])
 	if !ok || jti == "" || len(jti) > 128 {
-		return errors.New("proof jti")
+		return "", errors.New("proof jti")
 	}
 	if s, _ := asStr(c["ath"]); s != sha256b64u([]byte(in.grant)) {
-		return errors.New("ath")
+		return "", errors.New("ath")
 	}
 	if s, _ := asStr(c["rqh"]); s != in.rqh {
-		return errors.New("rqh")
+		return "", errors.New("rqh")
 	}
-	if t, seen := sp.proofJTIs[jti]; seen && t > now-300 {
-		return errors.New("proof replayed")
-	}
-	sp.proofJTIs[jti] = now
-	if len(sp.proofJTIs) > 50000 {
-		for k, t := range sp.proofJTIs {
-			if t <= now-300 {
-				delete(sp.proofJTIs, k)
-			}
+	return jti, nil
+}
+
+// replayCache remembers proof jti values for 300 seconds. Entries leave from
+// the front of a queue in the order they came, so a check never walks them all.
+type replayCache struct {
+	seen map[string]int64
+	q    []jtiAt
+	head int
+}
+
+type jtiAt struct {
+	jti string
+	t   int64
+}
+
+func newReplayCache() *replayCache { return &replayCache{seen: map[string]int64{}} }
+
+// use records jti at now. It is false when the jti was seen in the last 300 s.
+func (rc *replayCache) use(jti string, now int64) bool {
+	for rc.head < len(rc.q) && rc.q[rc.head].t <= now-300 {
+		e := rc.q[rc.head]
+		if t, ok := rc.seen[e.jti]; ok && t == e.t {
+			delete(rc.seen, e.jti)
 		}
+		rc.q[rc.head] = jtiAt{}
+		rc.head++
 	}
-	return nil
+	if rc.head > 4096 && rc.head*2 > len(rc.q) {
+		rc.q = append([]jtiAt(nil), rc.q[rc.head:]...)
+		rc.head = 0
+	}
+	if t, ok := rc.seen[jti]; ok && t > now-300 {
+		return false
+	}
+	rc.seen[jti] = now
+	rc.q = append(rc.q, jtiAt{jti, now})
+	return true
 }
 
 // sameHTU compares scheme and host case-insensitively, the rest exactly.

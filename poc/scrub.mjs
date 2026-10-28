@@ -52,12 +52,19 @@ const ESCAPE = /&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-
 const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
   hx ? c(parseInt(hx, 16)) : dec ? c(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
     : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? any : String.fromCharCode(parseInt(pct, 16)))
+// A numeric entity padded with 32 or more zeros, plainly or after one round of decoding, is how a value is spread over
+// more text than a stream window holds (one character per 60 KB of zeros, say). No real page pads an entity like
+// that, so a streamed body that does is cut like one holding a value (section 7.5).
+const PADDED = /&#x?0{32}/i
 // Text with none of the escape characters has nothing to undo; most responses skip the work. `bytes`: `s` is the
 // byte view, so a decoded code point is written as its UTF-8 bytes and a percent escape as the one byte it names.
-export const decodedView = (s, bytes = false) => {
+// With `seen`, also records in `seen.padded` whether the text or its first decoding holds a padded entity.
+export const decodedView = (s, bytes = false, seen = null) => {
   if (!/[\0&\\%]/.test(s)) return s
   const c = bytes ? cpBytes : cp
-  return unescapeOnce(unescapeOnce(s, c), c)
+  const once = unescapeOnce(s, c)
+  if (seen) seen.padded = PADDED.test(s.replaceAll('\0', '')) || PADDED.test(once)
+  return unescapeOnce(once, c)
 }
 
 // One pass over the text for every form of every key, instead of one pass per form: the cost no longer grows with
@@ -141,7 +148,8 @@ export class StreamScrub {
     re.lastIndex = 0
     const left = re.test(seen)
     re.lastIndex = 0
-    if (left || this.s.raw.test(decodedView(seen, this.s.bytes))) throw new Error('a secret was still readable in a streamed response')
+    const view = { padded: false }
+    if (left || this.s.raw.test(decodedView(seen, this.s.bytes, view)) || view.padded) throw new Error('a secret was still readable in a streamed response')
     // The decoded view drops NUL first, so the window can too: a mostly-NUL body then keeps a small window instead
     // of a megabyte that is decoded again on every chunk.
     this.window = this.#tail(seen.replaceAll('\0', ''))

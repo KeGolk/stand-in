@@ -3,33 +3,36 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"net"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type dec struct {
-	req       *Request
-	method    string
-	host      string // normalised once step 1 passes
-	rest      string // {target}
-	pathPart  string
-	query     string // without '?'
-	hasQuery  bool
-	bodySHA   string
-	consumer  string
-	remote    bool
-	links     []*Link
-	key       *Key
-	handle    string
-	hdrIdx    int // header holding the handle, -1 for the target
-	tpos      int // handle position in rest
-	qStart    int // query-site parameter bounds in rest
-	qEnd      int
-	approved  string
-	approval  string
-	agentSays *string
+	req      *Request
+	method   string
+	host     string // normalised once step 1 passes
+	rest     string // {target}
+	pathPart string
+	query    string // without '?'
+	bodySHA  string
+	consumer string
+	remote   bool
+	links    []*Link
+	key      *Key
+	qStart   int // query-site parameter bounds in rest
+	qEnd     int
+	approved string
+	approval string
+	charged  []charge // what step 8 took, given back when the request is not sent
+	chargeMs int64
+}
+
+type charge struct {
+	id          string
+	rate, quota bool
 }
 
 func (d *dec) receipt() *rcpt {
@@ -43,14 +46,23 @@ func (d *dec) receipt() *rcpt {
 
 func refuse(code, detail string) *refusal { return &refusal{code: code, detail: detail} }
 
-// splitTarget splits "/{host}{target}". The host ends at the first '/' or '?'.
-func splitTarget(t string) (string, string) {
-	s := t[1:]
-	i := strings.IndexAny(s, "/?")
-	if i < 0 {
-		return s, ""
+// routable says whether a target is /{host} or /{host}/...: a host that is not
+// empty and holds no '?' or '#' (section 7.1). Anything else is 404.
+func routable(t string) bool {
+	if len(t) < 2 || t[0] != '/' {
+		return false
 	}
-	return s[:i], s[i:]
+	h, _, _ := strings.Cut(t[1:], "/")
+	return h != "" && !strings.ContainsAny(h, "?#")
+}
+
+// splitTarget splits "/{host}{target}". The host ends at the first '/'.
+func splitTarget(t string) (string, string) {
+	h, rest, ok := strings.Cut(t[1:], "/")
+	if !ok {
+		return h, ""
+	}
+	return h, "/" + rest
 }
 
 // whatwgPath serialises a path the way the WHATWG URL parser does for a
@@ -80,7 +92,7 @@ func whatwgPath(p string) string {
 		for k := 0; k < len(s); k++ {
 			c := s[k]
 			if c < 0x21 || c > 0x7e || strings.IndexByte("\"#<>?`{}", c) >= 0 {
-				b.WriteString("%" + strings.ToUpper(string("0123456789abcdef"[c>>4])+string("0123456789abcdef"[c&15])))
+				b.Write(pctByte(nil, c))
 			} else {
 				b.WriteByte(c)
 			}
@@ -95,7 +107,7 @@ func whatwgQuery(q string) string {
 	for k := 0; k < len(q); k++ {
 		c := q[k]
 		if c < 0x21 || c > 0x7e || strings.IndexByte("\"#<>'", c) >= 0 {
-			b.WriteString("%" + strings.ToUpper(string("0123456789abcdef"[c>>4])+string("0123456789abcdef"[c&15])))
+			b.Write(pctByte(nil, c))
 		} else {
 			b.WriteByte(c)
 		}
@@ -158,9 +170,10 @@ func phpName(n string, decode bool) string {
 	if i := strings.IndexByte(n, '['); i >= 0 && strings.IndexByte(n[i:], ']') >= 0 {
 		n = n[:i]
 	}
-	n = strings.NewReplacer(" ", "_", ".", "_", "[", "_").Replace(n)
-	return strings.ToLower(n)
+	return strings.ToLower(phpMangle.Replace(n))
 }
+
+var phpMangle = strings.NewReplacer(" ", "_", ".", "_", "[", "_")
 
 func formHasMethod(s string) bool {
 	for _, p := range strings.Split(s, "&") {
@@ -174,6 +187,14 @@ func formHasMethod(s string) bool {
 
 var multipartNameRe = regexp.MustCompile(`(?i)name\s*=\s*(?:"([^"]*)"|([^;\s]+))`)
 
+// An RFC 2231 name: name*=charset'lang'%XX..., which Go's mime package
+// decodes; and a continuation (name*0=), which no check here reassembles, so
+// it counts as an override outright.
+var (
+	multipartExtRe  = regexp.MustCompile(`(?i)name\s*\*\s*=\s*(?:"([^"]*)"|([^;\s]+))`)
+	multipartContRe = regexp.MustCompile(`(?i)name\s*\*\s*[0-9]`)
+)
+
 func multipartHasMethod(b []byte) bool {
 	for _, m := range multipartNameRe.FindAllSubmatch(b, -1) {
 		n := string(m[1])
@@ -184,6 +205,42 @@ func multipartHasMethod(b []byte) bool {
 			return true
 		}
 	}
+	if !hasNameStar(b) {
+		return false
+	}
+	if multipartContRe.Match(b) {
+		return true
+	}
+	for _, m := range multipartExtRe.FindAllSubmatch(b, -1) {
+		n := string(m[1])
+		if n == "" {
+			n = string(m[2])
+		}
+		if parts := strings.SplitN(n, "'", 3); len(parts) == 3 {
+			n = parts[2]
+		}
+		if phpName(n, true) == "_method" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasNameStar says whether b holds "name", in any case, then white space and
+// '*': the start of an RFC 2231 parameter, which may split "method" in pieces.
+func hasNameStar(b []byte) bool {
+	for i := 0; i+4 < len(b); i++ {
+		if b[i]|0x20 != 'n' || b[i+1]|0x20 != 'a' || b[i+2]|0x20 != 'm' || b[i+3]|0x20 != 'e' {
+			continue
+		}
+		j := i + 4
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
+			j++
+		}
+		if j < len(b) && b[j] == '*' {
+			return true
+		}
+	}
 	return false
 }
 
@@ -191,7 +248,7 @@ func jsonHasMethod(v any) bool {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, x := range t {
-			if strings.ToLower(k) == "_method" || phpName(k, false) == "_method" || jsonHasMethod(x) {
+			if phpName(k, false) == "_method" || jsonHasMethod(x) {
 				return true
 			}
 		}
@@ -205,33 +262,111 @@ func jsonHasMethod(v any) bool {
 	return false
 }
 
-func bodyHasMethod(b []byte) bool {
+const maxJSONDepth = 64
+
+// looksJSON says whether a body starts, after white space and a BOM, like a
+// JSON object or array.
+func looksJSON(b []byte) bool {
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	for _, c := range b {
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '{', '[':
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// jsonTooDeep says whether a JSON text nests deeper than maxJSONDepth.
+func jsonTooDeep(b []byte) bool {
+	if bytes.Count(b, []byte("{"))+bytes.Count(b, []byte("[")) <= maxJSONDepth {
+		return false
+	}
+	depth, inStr, esc := 0, false, false
+	for _, c := range b {
+		if inStr {
+			switch {
+			case esc:
+				esc = false
+			case c == '\\':
+				esc = true
+			case c == '"':
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{', '[':
+			if depth++; depth > maxJSONDepth {
+				return true
+			}
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return false
+}
+
+// mayHoldMethod is a prefilter: a body can only name _method in a way the
+// checks read if it holds "method" in some case, an escape (%, \) or NUL
+// that could spell it, or an RFC 2231 name*, whose pieces could.
+func mayHoldMethod(b []byte) bool {
+	return bytes.IndexByte(b, '%') >= 0 || bytes.IndexByte(b, '\\') >= 0 || bytes.IndexByte(b, 0) >= 0 ||
+		containsFold(b, "method") || hasNameStar(b)
+}
+
+// bodyHasMethod runs the step 7 body checks on one reading of the body. A
+// body that looks like JSON and nests deeper than 64 levels counts as an
+// override; so does one that does not parse while it is, or may be, sent as
+// JSON, since a lenient parser upstream could read a _method key in it.
+func bodyHasMethod(b []byte, jsonType bool) bool {
+	isJSON := looksJSON(b)
+	if isJSON && jsonTooDeep(b) {
+		return true
+	}
+	if !mayHoldMethod(b) {
+		return false
+	}
 	if formHasMethod(string(b)) || multipartHasMethod(b) {
 		return true
 	}
-	if v, err := parseAny(b); err == nil && jsonHasMethod(v) {
-		return true
+	if isJSON {
+		v, err := parseAny(b)
+		if err != nil {
+			return jsonType
+		}
+		return jsonHasMethod(v)
 	}
 	return false
 }
 
 func methodOverride(req *Request, query string) bool {
 	for _, h := range req.Headers {
-		n := strings.ToLower(h.Name)
-		if strings.Contains(n, "method") && n != "access-control-request-method" {
+		if containsFold(h.Name, "method") && !strings.EqualFold(h.Name, "access-control-request-method") {
 			return true
 		}
 	}
 	if query != "" && formHasMethod(query) {
 		return true
 	}
-	if len(req.Body) > 0 {
-		if bodyHasMethod(req.Body) {
-			return true
-		}
-		if bytes.IndexByte(req.Body, 0) >= 0 && bodyHasMethod(bytes.ReplaceAll(req.Body, []byte{0}, nil)) {
-			return true
-		}
+	if len(req.Body) == 0 {
+		return false
+	}
+	ct, _ := req.get("Content-Type")
+	ct = strings.ToLower(ct)
+	jsonType := ct == "" || strings.Contains(ct, "json")
+	if bodyHasMethod(req.Body, jsonType) {
+		return true
+	}
+	if bytes.IndexByte(req.Body, 0) >= 0 && bodyHasMethod(stripNUL(req.Body), jsonType) {
+		return true
 	}
 	return false
 }
@@ -282,12 +417,13 @@ func (sp *SwapPoint) hostBound(h string) bool {
 	return false
 }
 
-// decide runs steps 1 to 8 under the lock. It returns the approval mode the
-// request needs (0 none) or a refusal.
+// decide runs steps 1 to 8. Parsing, the body checks and the signatures run
+// without the lock; only what reads or changes shared state holds it. It
+// returns the approval mode the request needs (0 none) or a refusal.
 func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	req := d.req
-	now := sp.now()
 	nowMs := sp.nowMs()
+	now := floorDiv(nowMs, 1000)
 
 	// 1. Host.
 	rawHost, rest := splitTarget(req.Target)
@@ -305,12 +441,12 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	if !exactTarget(rest) {
 		return 0, refuse("path-not-plain", "the target is not exact")
 	}
-	d.pathPart, d.query, d.hasQuery = strings.Cut(rest, "?")
+	d.pathPart, d.query, _ = strings.Cut(rest, "?")
 	if !sp.hostBound(h) {
 		return 0, refuse("host-not-bound", h+" is not bound to any key")
 	}
 	// 3. Where the handles are.
-	if len(findHandles(string(req.Body))) > 0 {
+	if len(findHandles(req.Body)) > 0 {
 		return 0, refuse("handle-outside-site", "a handle is in the body")
 	}
 	type found struct {
@@ -334,15 +470,27 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		if fs[0].pos < len(d.pathPart) {
 			return 0, refuse("handle-outside-site", "a handle is in the path")
 		}
+		// Issued handles are never forgotten and a key's site never
+		// changes, so this short look needs no more than a moment's lock.
+		sp.mu.Lock()
 		rec := sp.handles[fs[0].h]
+		sp.mu.Unlock()
 		if rec == nil || !rec.key.Site.isQuery() || !handleCheckOK(fs[0].h) {
 			return 0, refuse("handle-outside-site", "a handle in the query that is not a query-site handle")
 		}
 	}
-	// 4. Remote.
+	// The step 7 body checks, done here so they run without the lock.
+	var encoded, override bool
+	if len(fs) == 1 {
+		encoded = encodedBody(req)
+		override = !encoded && methodOverride(req, d.query)
+	}
+	// 4. Remote: the signatures first, without the lock.
 	grant, ng := req.get("STI-Grant")
+	var proofJTI string
 	if ng > 0 || sp.cfg.Relay {
 		d.remote = true
+		d.consumer = "remote"
 		if ng != 1 {
 			return 0, refuse("consumer-proof", "a grant and a DPoP proof are required")
 		}
@@ -355,28 +503,40 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 			debugf("grant: %v", err)
 			return 0, refuse("consumer-proof", "the grant does not verify")
 		}
-		for _, l := range links {
-			if sp.revoked[l.jti] {
-				return 0, refuse("consumer-proof", "the grant holds a revoked link")
-			}
-		}
 		ct, _ := req.get("Content-Type")
 		in := proofInput{
 			proof:  proof,
 			method: req.Method,
 			htu:    sp.cfg.PublicURL + "/" + h + d.pathPart,
 			grant:  grant,
-			rqh:    sha256b64u([]byte(jsArray(req.Method, "/"+h+rest, d.bodySHA, strings.ToLower(strings.TrimSpace(ct))))),
+			rqh:    sha256b64u([]byte(jsArray(req.Method, sp.cfg.publicPath+"/"+h+rest, d.bodySHA, strings.ToLower(strings.TrimSpace(ct))))),
 		}
 		leaf := links[len(links)-1]
-		if err := sp.verifyProof(in, leaf, now); err != nil {
+		if proofJTI, err = checkProof(in, leaf, now); err != nil {
 			debugf("proof: %v", err)
 			return 0, refuse("consumer-proof", "the DPoP proof does not verify")
 		}
 		d.links = links
-		d.consumer = "grant:" + leaf.sub + ":" + leaf.jti
 	} else {
 		d.consumer = "local"
+	}
+
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.decisions++; sp.decisions%1024 == 0 {
+		sp.sweep(now, nowMs)
+	}
+	if d.remote {
+		for _, l := range d.links {
+			if sp.revoked[l.jti] {
+				return 0, refuse("consumer-proof", "the grant holds a revoked link")
+			}
+		}
+		if !sp.proofs.use(proofJTI, now) {
+			return 0, refuse("consumer-proof", "the DPoP proof was used before")
+		}
+		leaf := d.links[len(d.links)-1]
+		d.consumer = "grant:" + leaf.sub + ":" + leaf.jti
 	}
 	if len(fs) == 0 {
 		if d.remote {
@@ -391,7 +551,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return 0, refuse("unknown-handle", "this swap point did not issue that handle, or it was rotated")
 	}
 	k := rec.key
-	d.key, d.handle, d.hdrIdx, d.tpos = k, f.h, f.hdr, f.pos
+	d.key = k
 	if rec.exp > 0 && nowMs >= rec.exp {
 		return 0, refuse("expired", "the handle expired; read the manifest again")
 	}
@@ -409,11 +569,9 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 			if name == k.Site.Query || fullyDecode(name, true) == k.Site.Query {
 				same++
 			}
-			if f.pos >= start && f.pos < end {
-				if p == want {
-					matched = true
-					d.qStart, d.qEnd = start, end
-				}
+			if f.pos >= start && f.pos < end && p == want {
+				matched = true
+				d.qStart, d.qEnd = start, end
 			}
 			start = end + 1
 		}
@@ -433,13 +591,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		}
 	}
 	origin := "https://" + h
-	inLoc := false
-	for _, l := range k.Policy.Locations {
-		if l == origin {
-			inLoc = true
-		}
-	}
-	if !inLoc {
+	if !slices.Contains(k.Policy.Locations, origin) {
 		return 0, refuse("not-bound-here", "the key is not bound to "+h)
 	}
 	if k.HasExp && now >= k.Exp {
@@ -452,66 +604,48 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 			return 0, refuse("path-not-plain", "the path is not plain")
 		}
 	}
-	if len(pol.Actions) > 0 {
-		ok := false
-		for _, a := range pol.Actions {
-			if a == req.Method {
-				ok = true
-			}
-		}
-		if !ok {
-			return 0, refuse("out-of-scope", "the key does not allow "+req.Method)
-		}
+	if len(pol.Actions) > 0 && !slices.Contains(pol.Actions, req.Method) {
+		return 0, refuse("out-of-scope", "the key does not allow "+req.Method)
 	}
 	// 7. Body encoding, method override, paths, grant links.
-	if encodedBody(req) {
+	if encoded {
 		return 0, refuse("encoded-body", "send the body uncompressed, in UTF-8")
 	}
-	if methodOverride(req, d.query) {
+	if override {
 		return 0, refuse("method-override", "a method override is not allowed with a handle")
 	}
-	if len(pol.Paths) > 0 {
-		ok := false
-		for _, p := range pol.Paths {
-			if pathCovers(p, d.pathPart) {
-				ok = true
-			}
-		}
-		if !ok {
-			return 0, refuse("out-of-scope", "the key does not allow this path")
-		}
+	if len(pol.Paths) > 0 && !pol.coversPath(d.pathPart) {
+		return 0, refuse("out-of-scope", "the key does not allow this path")
 	}
 	type ent struct {
-		id string
-		d  *Detail
+		id  string
+		d   *Detail
+		exp int64
 	}
-	ents := []ent{{"key:" + k.Name, pol}}
+	ents := []ent{{"key:" + k.Name, pol, 0}}
 	mode := pol.Approval
 	for _, l := range d.links {
-		any := false
+		allowed := false
 		for i, det := range l.details {
 			if det.Identifier == k.Name && det.allows(origin, req.Method, d.pathPart) {
-				any = true
-				ents = append(ents, ent{"link:" + l.id + ":" + itoa(int64(i)), det})
-				if det.Approval > mode {
-					mode = det.Approval
-				}
+				allowed = true
+				ents = append(ents, ent{"link:" + l.id + ":" + strconv.Itoa(i), det, l.exp})
+				mode = max(mode, det.Approval)
 			}
 		}
-		if !any {
+		if !allowed {
 			return 0, refuse("out-of-grant", "a link of the grant does not allow this request")
 		}
 	}
-	// 8. Limits, checked together and charged together.
+	// 8. Limits: the key first, then each link root first and each detail in
+	// its order; for each, hours, then rate, then quota. Charged together.
 	hour := time.UnixMilli(nowMs).Local().Hour()
 	for _, e := range ents {
 		if e.d.Hours != "" && !inHours(hour, e.d.hs, e.d.he) {
-			return 0, refuse("outside-hours", "outside the key's hours")
+			return 0, refuse("outside-hours", "outside the hours the key or grant allows")
 		}
-	}
-	for _, e := range ents {
 		if e.d.PerMinute >= 0 {
-			b := sp.budget(e.id)
+			b := sp.budget(e.id, e.exp)
 			cut := 0
 			for cut < len(b.times) && b.times[cut] <= nowMs-60000 {
 				cut++
@@ -523,20 +657,26 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 				return 0, r
 			}
 		}
-	}
-	for _, e := range ents {
-		if e.d.Quota >= 0 && sp.budget(e.id).used >= e.d.Quota {
+		if e.d.Quota >= 0 && sp.budget(e.id, e.exp).used >= e.d.Quota {
 			r := refuse("quota", "the quota is spent")
 			r.retryAfter = 3600
 			return 0, r
 		}
 	}
+	d.chargeMs = nowMs
 	for _, e := range ents {
-		if e.d.PerMinute >= 0 || e.d.Quota >= 0 {
-			b := sp.budget(e.id)
+		c := charge{id: e.id, rate: e.d.PerMinute >= 0, quota: e.d.Quota >= 0}
+		if !c.rate && !c.quota {
+			continue
+		}
+		b := sp.budget(e.id, e.exp)
+		if c.rate {
 			b.times = append(b.times, nowMs)
+		}
+		if c.quota {
 			b.used++
 		}
+		d.charged = append(d.charged, c)
 	}
 	// 9 needs the approver; the caller does it without the lock.
 	if mode == 2 || mode == 1 && !isRead(req.Method) {
@@ -545,22 +685,67 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	return 0, nil
 }
 
-func (sp *SwapPoint) budget(id string) *budget {
+// refund gives back what step 8 took from a request that is not sent: not
+// approved, or refused because its receipt could not be written (section 8).
+func (sp *SwapPoint) refund(d *dec) {
+	if len(d.charged) == 0 {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, c := range d.charged {
+		b := sp.budgets[c.id]
+		if b == nil {
+			continue
+		}
+		if c.rate {
+			for i := len(b.times) - 1; i >= 0; i-- {
+				if b.times[i] == d.chargeMs {
+					b.times = append(b.times[:i], b.times[i+1:]...)
+					break
+				}
+			}
+		}
+		if c.quota && b.used > 0 {
+			b.used--
+		}
+	}
+	d.charged = nil
+}
+
+func (sp *SwapPoint) budget(id string, exp int64) *budget {
 	b := sp.budgets[id]
 	if b == nil {
-		b = &budget{}
+		b = &budget{exp: exp}
 		sp.budgets[id] = b
 	}
 	return b
 }
 
-func (sp *SwapPoint) route(req *Request, bw *bufio.Writer, conn net.Conn) bool {
-	d := &dec{req: req, method: req.Method, bodySHA: sha256hex(req.Body), hdrIdx: -1}
-	sp.mu.Lock()
+// sweep drops state no request can use again: counters of links past their
+// exp, rate windows that emptied with no quota spent, lapsed remembered
+// reads. It runs every 1024 decisions. Caller holds mu.
+func (sp *SwapPoint) sweep(now, nowMs int64) {
+	for id, b := range sp.budgets {
+		live := len(b.times) > 0 && b.times[len(b.times)-1] > nowMs-60000
+		if b.exp > 0 && b.exp <= now || b.used == 0 && !live {
+			delete(sp.budgets, id)
+		}
+	}
+	for dg, r := range sp.remember {
+		if r.until <= nowMs || r.uses <= 0 {
+			delete(sp.remember, dg)
+		}
+	}
+}
+
+func (sp *SwapPoint) route(req *Request, bw *bufio.Writer) bool {
+	d := &dec{req: req, method: req.Method, bodySHA: sha256hex(req.Body)}
 	mode, ref := sp.decide(d)
-	sp.mu.Unlock()
 	if ref == nil && mode > 0 {
-		ref = sp.approve(d)
+		if ref = sp.approve(d); ref != nil {
+			sp.refund(d)
+		}
 	}
 	if ref != nil {
 		debugf("refused %s: %s", ref.code, ref.detail)
@@ -569,8 +754,9 @@ func (sp *SwapPoint) route(req *Request, bw *bufio.Writer, conn net.Conn) bool {
 		return true
 	}
 	if err := sp.writeReceipt(d.receipt(), ""); err != nil {
+		sp.refund(d)
 		writeRefusal(bw, req, refuse("audit-failed", "the receipt could not be written; nothing was sent"))
 		return true
 	}
-	return sp.forward(d, bw, conn)
+	return sp.forward(d, bw)
 }

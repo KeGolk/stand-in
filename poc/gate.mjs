@@ -75,12 +75,21 @@ export function overridesMethod(headers, path, body) {
   if (fieldNames(path.split('?')[1] ?? '').some(isOverride)) return true
   const utf8 = body.toString('utf8'), bare = utf8.replace(/\0/g, '')
   // Every spelling of `_method` that a form, multipart or JSON reader would take holds "method" in some case, or an
-  // escape (`%5F`, `\u005f`, RFC 2231 `name*=`) that could make it: a body with neither cannot override, and most
-  // bodies skip the parsing (and the exception JSON.parse throws on what is not JSON).
-  if (!/method|%|\\/i.test(bare)) return false
+  // escape (`%5F`, `\u005f`) that could make it, or is an RFC 2231 name (`name*0=`, which splits the word): a body
+  // with none of these cannot override, and most bodies skip the parsing (and the exception JSON.parse throws).
+  if (!/method|%|\\|name\s*\*/i.test(bare)) return false
   for (const text of new Set([utf8, bare])) {
     if (fieldNames(text).some(isOverride)) return true
     for (const m of text.matchAll(/name\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) if (isOverride(m[1] ?? m[2])) return true
+    // RFC 2231 parameter names, which Go's mime package decodes: `name*=utf-8''%5Fmethod` is a field named _method.
+    // Continuations (`name*0=`, `name*1*=`) are refused outright: no form needs them, and reassembling them is a
+    // second parser to get right.
+    for (const m of text.matchAll(/name\s*\*\s*(\d*)\s*\*?\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) {
+      if (m[1] !== '') return true
+      let v = (m[2] ?? m[3]).replace(/^[^']*'[^']*'/, '')
+      try { v = decodeURIComponent(v) } catch { return true }
+      if (isOverride(v)) return true
+    }
     if (/"_method"\s*:/i.test(text)) return true
     try { if (jsonKeys(JSON.parse(text))) return true } catch { /* not JSON */ }
   }
@@ -407,7 +416,7 @@ export class Gate {
         // approval wins, so the order of the details never decides anything.
         const lds = allowing(link, { name, origin, method, path: pathOnly })
         if (!lds.length) return this.#refuse('out-of-grant', `the grant does not allow ${method} ${host}${pathOnly} with ${name}`, ctx)
-        for (const [ld, i] of lds) linked.push([ld, `${link.jti}:${i}`, link.exp * 1000])
+        for (const [ld, i] of lds) linked.push([ld, `${link.link_sha256}:${i}`, link.exp * 1000])
       }
     }
     // All counters are checked first and charged together, so a request refused by one link spends no other budget.

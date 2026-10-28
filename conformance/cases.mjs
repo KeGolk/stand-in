@@ -191,6 +191,8 @@ export function cases(ctx) {
         ['method-override', { 'content-type': form }, '+.method=DELETE'],
         ['method-override', { 'content-type': 'application/json' }, '{"a":{"b":[{"\\u005fmethod":"DELETE"}]}}'],
         ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name=".method"\r\n\r\nDELETE\r\n--b--'],
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, "--b\r\nContent-Disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nDELETE\r\n--b--"],
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name*0="_met"; name*1="hod"\r\n\r\nDELETE\r\n--b--'],
       ]) {
         up.clear()
         const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), ...headers }, body })
@@ -543,6 +545,11 @@ export function cases(ctx) {
       check(r.status === 200, `expected 200, got ${r.status} ${r.refusal ?? ''}`)
       check(![...r.headers.keys()].some(k => k.includes(ctx.values.GITHUB_TOKEN.toLowerCase())), 'the value came back as a header name')
       check(r.headers.get('x-kept') === 'yes', 'a header without the value was dropped')
+    }],
+    ['C27', 'a value spread over zero-padded entities longer than any stream window is cut before any of it goes out', async () => {
+      const r = await A.call('GET', '/api.github.com/user/stream-amplified', { headers: bearer(await A.handle('GITHUB_TOKEN')), quiet: true })
+      const v = ctx.values.GITHUB_TOKEN, seen = r.text.replace(/&#0*(\d+);?/g, (_, d) => String.fromCodePoint(Number(d)))
+      check(!seen.includes(v.slice(0, 8)), 'the start of the value went out in padded entities')
     }],
     ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {
       const bare = await C.call('GET', '/.well-known/stand-in')

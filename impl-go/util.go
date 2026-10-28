@@ -133,24 +133,7 @@ func strArrayJSON(ss []string) []byte {
 	return []byte(jsArray(ss...))
 }
 
-// parseObj decodes a JSON object with numbers kept exact.
-func parseObj(b []byte) (map[string]any, error) {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	var v any
-	if err := d.Decode(&v); err != nil {
-		return nil, err
-	}
-	if d.More() {
-		return nil, errors.New("trailing data")
-	}
-	m, ok := v.(map[string]any)
-	if !ok {
-		return nil, errors.New("not an object")
-	}
-	return m, nil
-}
-
+// parseAny decodes one JSON value with numbers kept exact.
 func parseAny(b []byte) (any, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
@@ -162,6 +145,19 @@ func parseAny(b []byte) (any, error) {
 		return nil, errors.New("trailing data")
 	}
 	return v, nil
+}
+
+// parseObj decodes a JSON object with numbers kept exact.
+func parseObj(b []byte) (map[string]any, error) {
+	v, err := parseAny(b)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("not an object")
+	}
+	return m, nil
 }
 
 func asInt(v any) (int64, bool) {
@@ -217,18 +213,22 @@ func isToken(s string) bool {
 	return true
 }
 
-func encodeURIComponent(b []byte) string {
+const upperHex = "0123456789ABCDEF"
+
+// pctByte appends c as %XX with uppercase hex.
+func pctByte(b []byte, c byte) []byte { return append(b, '%', upperHex[c>>4], upperHex[c&15]) }
+
+func encodeURIComponent(v []byte) string {
 	const keep = "-_.!~*'()"
-	var sb strings.Builder
-	for _, c := range b {
+	out := make([]byte, 0, len(v))
+	for _, c := range v {
 		if isAlnum(c) || strings.IndexByte(keep, c) >= 0 {
-			sb.WriteByte(c)
+			out = append(out, c)
 		} else {
-			sb.WriteString("%")
-			sb.WriteString(strings.ToUpper(hex.EncodeToString([]byte{c})))
+			out = pctByte(out, c)
 		}
 	}
-	return sb.String()
+	return string(out)
 }
 
 func unhex(c byte) (byte, bool) {
@@ -243,27 +243,74 @@ func unhex(c byte) (byte, bool) {
 	return 0, false
 }
 
-// percentDecode decodes %XX; plus turns '+' into a space. Bad escapes stay as they are.
-func percentDecode(s string, plus bool) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '%' && i+2 < len(s) {
-			h, ok1 := unhex(s[i+1])
-			l, ok2 := unhex(s[i+2])
+// pctDecode decodes %XX; plus turns '+' into a space. Bad escapes stay as they are.
+func pctDecode(b []byte, plus bool) []byte {
+	if bytes.IndexByte(b, '%') < 0 && (!plus || bytes.IndexByte(b, '+') < 0) {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c == '%' && i+2 < len(b) {
+			h, ok1 := unhex(b[i+1])
+			l, ok2 := unhex(b[i+2])
 			if ok1 && ok2 {
-				b.WriteByte(h<<4 | l)
+				out = append(out, h<<4|l)
 				i += 2
 				continue
 			}
 		}
 		if plus && c == '+' {
-			b.WriteByte(' ')
+			c = ' '
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func percentDecode(s string, plus bool) string { return string(pctDecode([]byte(s), plus)) }
+
+// stripNUL drops NUL bytes. It returns b itself when there are none.
+func stripNUL(b []byte) []byte {
+	i := bytes.IndexByte(b, 0)
+	if i < 0 {
+		return b
+	}
+	out := append(make([]byte, 0, len(b)), b[:i]...)
+	for _, c := range b[i+1:] {
+		if c != 0 {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func lowerASCII(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// containsFold says whether b holds the lowercase ASCII word w in any case.
+func containsFold[T ~string | ~[]byte](b T, w string) bool {
+	for i := 0; i+len(w) <= len(b); i++ {
+		if b[i]|0x20 != w[0] {
 			continue
 		}
-		b.WriteByte(c)
+		k := 1
+		for k < len(w) && b[i+k]|0x20 == w[k] {
+			k++
+		}
+		if k == len(w) {
+			return true
+		}
 	}
-	return b.String()
+	return false
 }
 
 // decodeURIComponentStrict decodes like ECMAScript decodeURIComponent and fails

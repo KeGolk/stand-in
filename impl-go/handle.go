@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"strings"
 )
 
 const base62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -56,11 +58,11 @@ func isNameChar(c byte) bool { return c >= 'A' && c <= 'Z' || c >= '0' && c <= '
 
 // findHandles finds handles the way the section 5.1 pattern does, with its
 // lookbehind, lookahead and backtracking over the name.
-func findHandles(s string) []hmatch {
+func findHandles[T string | []byte](s T) []hmatch {
 	var out []hmatch
 	i := 0
 	for i+5 <= len(s) {
-		j := indexFrom(s, "sti1_", i)
+		j := indexSTI(s, i)
 		if j < 0 {
 			break
 		}
@@ -78,16 +80,22 @@ func findHandles(s string) []hmatch {
 	return out
 }
 
-func indexFrom(s, sub string, from int) int {
-	for k := from; k+len(sub) <= len(s); k++ {
-		if s[k:k+len(sub)] == sub {
-			return k
-		}
+// indexSTI finds "sti1_" at or after from.
+func indexSTI[T string | []byte](s T, from int) int {
+	k := -1
+	switch v := any(s).(type) {
+	case string:
+		k = strings.Index(v[from:], "sti1_")
+	case []byte:
+		k = bytes.Index(v[from:], []byte("sti1_"))
 	}
-	return -1
+	if k < 0 {
+		return -1
+	}
+	return from + k
 }
 
-func matchHandleAt(s string, p int) (int, bool) {
+func matchHandleAt[T string | []byte](s T, p int) (int, bool) {
 	n := p + 5
 	if n >= len(s) || s[n] < 'A' || s[n] > 'Z' {
 		return 0, false

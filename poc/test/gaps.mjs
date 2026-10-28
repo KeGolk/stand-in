@@ -6,9 +6,10 @@ import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
+import { StreamScrub } from '../scrub.mjs'
 import { Gate } from '../gate.mjs'
 import { ProofChecker, prove } from '../dpop.mjs'
-import { issue } from '../grant.mjs'
+import { issue, derive } from '../grant.mjs'
 import { newKey } from '../jose.mjs'
 
 // A loopback upstream: /bin returns `bytes`, /echo reflects the credential inside `bytes`, /len says how much it got.
@@ -180,4 +181,37 @@ test('G10 a body that is mostly NUL bytes streams through quickly and unchanged'
     truthy(r.body.equals(bytes), 'the body changed')
     truthy(ms < 5000, `8 MiB of NUL took ${Math.round(ms)} ms`)
   } finally { up.close() }
+})
+
+test('G11 a value spread over zero-padded entities longer than the stream window is cut, not released', async () => {
+  const { gate, values } = setup()
+  const v = values.OPENAI_API_KEY
+  const pad = c => `&#${'0'.repeat(60000)}${c.codePointAt(0)};`
+  const stream = new StreamScrub(gate.scrubber.forBytes())
+  let out = '', cut = false
+  try { for (const c of v) out += stream.push(pad(c)); out += stream.end() } catch { cut = true }
+  const seen = out.replace(/&#0*(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+  truthy(cut && !seen.includes(v), 'the amplified value went out whole')
+})
+
+test('G12 an RFC 2231 multipart field name (name*=) that spells _method counts as an override', async () => {
+  const { gate, handle } = setup({ keys: [{ name: 'K', value: plant(), locations: ['https://api.example.com'], actions: ['POST'] }] })
+  for (const disp of [`name*=utf-8''%5Fmethod`, `name*=UTF-8''_method`, `name*0="_met"; name*1="hod"`, `name*0*=utf-8''%5Fmet; name*1=hod`]) {
+    const body = Buffer.from(`--b\r\nContent-Disposition: form-data; ${disp}\r\n\r\nDELETE\r\n--b--\r\n`)
+    const d = await gate.decide({ method: 'POST', host: 'api.example.com', path: '/x', headers: [['Authorization', `Bearer ${handle('K')}`], ['Content-Type', 'multipart/form-data; boundary=b']], body })
+    assert.equal(d.refuse?.code, 'method-override', disp)
+  }
+})
+
+test('G13 a child that copies a sibling\'s jti does not spend the sibling\'s budget', async () => {
+  const { gate, custodian, handle } = setup()
+  const a = newKey(), b = newKey(), c = newKey(), h = handle('GITHUB_TOKEN')
+  const d = { identifier: 'GITHUB_TOKEN', locations: ['https://api.github.com'], actions: ['GET'], paths: ['/user'] }
+  const root = issue({ custodian, audience: gate.audience, holder: a.jwk, agent: 'a', details: [d] })
+  const sib = derive({ chain: root, holderKey: a.privateKey, child: b.jwk, agent: 'b', details: [{ ...d, limits: { quota: 1 } }], jti: 'same' })
+  const thief = derive({ chain: root, holderKey: a.privateKey, child: c.jwk, agent: 'c', details: [{ ...d, limits: { quota: 5 } }], jti: 'same' })
+  const call = (chain, key) => gate.decide({ method: 'GET', host: 'api.github.com', path: '/user', headers: [['Authorization', `Bearer ${h}`]], body: Buffer.alloc(0),
+    remote: { grant: chain, proof: prove({ key, method: 'GET', url: 'https://gate.example/api.github.com/user', chain }) } })
+  truthy((await call(thief, c)).forward, 'the thief was refused')
+  truthy((await call(sib, b)).forward, 'the sibling\'s one request was spent by another chain')
 })

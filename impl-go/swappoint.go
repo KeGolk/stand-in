@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"net"
+	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,8 +21,9 @@ type handleRec struct {
 }
 
 type budget struct {
-	times []int64 // ms
+	times []int64 // ms, only for a rate
 	used  int64
+	exp   int64 // seconds: the link's exp, 0 for a key
 }
 
 type remembered struct {
@@ -31,7 +34,7 @@ type remembered struct {
 type SwapPoint struct {
 	cfg        *Config
 	mu         sync.Mutex
-	offsetMs   int64
+	offsetMs   atomic.Int64 // the test clock's offset
 	keys       map[string]*Key
 	handles    map[string]*handleRec
 	current    map[string]string
@@ -42,15 +45,22 @@ type SwapPoint struct {
 	devices      []*pubKey
 	hadDevices   bool
 	stmtSeq      map[string]int64
-	proofJTIs    map[string]int64
-	approvalJTIs map[string]bool
+	proofs       *replayCache
+	approvalJTIs map[string]int64 // jti to exp
 	remember     map[string]*remembered
 	budgets      map[string]*budget
+	pending      map[string]bool // consumer and key with a card waiting
+	decisions    int64
 
+	// Receipts: one append-mode handle, the offset of every line for
+	// exports, and the head. The lines themselves stay on disk.
 	rmu       sync.Mutex
+	rf        *os.File
+	rfi       os.FileInfo
+	roffs     []int64
+	rsize     int64
 	rn        int64
 	rprev     string
-	rlines    []string
 	exportKey *privKey
 }
 
@@ -58,8 +68,8 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 	sp := &SwapPoint{
 		cfg: cfg, keys: map[string]*Key{}, handles: map[string]*handleRec{}, current: map[string]string{},
 		currentExp: map[string]int64{}, revoked: map[string]bool{}, stmtSeq: map[string]int64{},
-		proofJTIs: map[string]int64{}, approvalJTIs: map[string]bool{}, remember: map[string]*remembered{},
-		budgets: map[string]*budget{}, rprev: "start",
+		proofs: newReplayCache(), approvalJTIs: map[string]int64{}, remember: map[string]*remembered{},
+		budgets: map[string]*budget{}, pending: map[string]bool{}, rprev: "start",
 	}
 	for _, k := range cfg.Keys {
 		if !k.Site.isQuery() {
@@ -81,20 +91,46 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 	if sp.exportKey, err = newPrivKey(); err != nil {
 		return nil, err
 	}
-	if b, err := os.ReadFile(cfg.ReceiptsPath); err == nil {
-		for _, l := range strings.Split(string(b), "\n") {
-			if l == "" {
-				continue
-			}
-			sp.rlines = append(sp.rlines, l)
-			sp.rprev = hmacHex(cfg.ReceiptKey, []byte(l))
-			sp.rn++
-		}
+	if err := sp.openReceipts(); err != nil {
+		return nil, err
 	}
 	return sp, nil
 }
 
-func (sp *SwapPoint) nowMs() int64 { return time.Now().UnixMilli() + sp.offsetMs }
+// openReceipts opens the receipt log for appending and reads the lines it
+// already holds, for the count, the last link and the line offsets.
+func (sp *SwapPoint) openReceipts() error {
+	f, err := os.OpenFile(sp.cfg.ReceiptsPath, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0600)
+	if err != nil {
+		return errors.New("cannot open the receipts file")
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return errors.New("cannot stat the receipts file")
+	}
+	br := bufio.NewReaderSize(io.NewSectionReader(f, 0, fi.Size()), 1<<16)
+	var off int64
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			l := bytes.TrimSuffix(line, []byte("\n"))
+			if len(l) > 0 {
+				sp.roffs = append(sp.roffs, off)
+				sp.rprev = hmacHex(sp.cfg.ReceiptKey, l)
+				sp.rn++
+			}
+			off += int64(len(line))
+		}
+		if err != nil {
+			break
+		}
+	}
+	sp.rf, sp.rfi, sp.rsize = f, fi, off
+	return nil
+}
+
+func (sp *SwapPoint) nowMs() int64 { return time.Now().UnixMilli() + sp.offsetMs.Load() }
 func (sp *SwapPoint) now() int64   { return floorDiv(sp.nowMs(), 1000) }
 
 func floorDiv(a, b int64) int64 {
@@ -105,16 +141,12 @@ func floorDiv(a, b int64) int64 {
 	return q
 }
 
-// mintFor gives a key a new handle; the old one stops at once. Caller holds mu
-// (or is the constructor).
-func (sp *SwapPoint) mintFor(k *Key) string {
-	if old, ok := sp.current[k.Name]; ok {
-		sp.handles[old].rotated = true
-	}
+// issue gives a key a new current handle. Caller holds mu (or is the constructor).
+func (sp *SwapPoint) issue(k *Key, nowMs int64) string {
 	h := mintHandle(k.Name)
 	var exp int64
 	if sp.cfg.HandleTTL > 0 {
-		exp = sp.nowMs() + sp.cfg.HandleTTL*1000
+		exp = nowMs + sp.cfg.HandleTTL*1000
 	}
 	sp.handles[h] = &handleRec{key: k, exp: exp}
 	sp.current[k.Name] = h
@@ -122,23 +154,44 @@ func (sp *SwapPoint) mintFor(k *Key) string {
 	return h
 }
 
+// mintFor rotates a key's handle; the old one stops at once.
+func (sp *SwapPoint) mintFor(k *Key) string {
+	if old, ok := sp.current[k.Name]; ok {
+		sp.handles[old].rotated = true
+	}
+	return sp.issue(k, sp.nowMs())
+}
+
+// renewExpired gives every key whose handle expired a new one. The expired
+// handle stays known, so it answers `expired`. Caller holds mu.
+func (sp *SwapPoint) renewExpired() {
+	now := sp.nowMs()
+	for _, k := range sp.cfg.Keys {
+		if e := sp.currentExp[k.Name]; e > 0 && now >= e {
+			sp.issue(k, now)
+		}
+	}
+}
+
 // handle routes one request. It returns false when the connection must close.
-func (sp *SwapPoint) handle(req *Request, bw *bufio.Writer, conn net.Conn) bool {
-	if !isLoopback(req.Peer) && !sp.cfg.Relay {
-		writeFull(bw, req, 403, []Header{{"Content-Type", "text/plain"}}, []byte("loopback peers only\n"))
-		return true
-	}
-	path := req.Target
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path = path[:i]
-	}
+func (sp *SwapPoint) handle(req *Request, bw *bufio.Writer) bool {
+	path, _, _ := strings.Cut(req.Target, "?")
 	switch {
 	case path == "/.well-known/stand-in":
+		if sp.cfg.Relay {
+			names, ref := sp.relayManifestProof(req)
+			if ref != nil {
+				writeRefusal(bw, req, ref)
+				return true
+			}
+			jsonResp(bw, req, 200, sp.manifest(names))
+			return true
+		}
 		if req.Method != "GET" && req.Method != "HEAD" {
 			writeFull(bw, req, 405, []Header{{"Allow", "GET"}}, nil)
 			return true
 		}
-		jsonResp(bw, req, 200, sp.manifest())
+		jsonResp(bw, req, 200, sp.manifest(nil))
 		return true
 	case path == "/.well-known/stand-in/statements":
 		if req.Method != "POST" {
@@ -157,11 +210,60 @@ func (sp *SwapPoint) handle(req *Request, bw *bufio.Writer, conn net.Conn) bool 
 	case strings.HasPrefix(path, "/.well-known/"):
 		writeFull(bw, req, 404, nil, nil)
 		return true
-	case strings.HasPrefix(req.Target, "/") && len(req.Target) > 1:
-		return sp.route(req, bw, conn)
+	case routable(req.Target):
+		return sp.route(req, bw)
 	}
 	writeFull(bw, req, 404, nil, nil)
 	return true
+}
+
+// relayManifestProof checks what a relay needs before it shows its manifest
+// (section 6): a grant and a DPoP proof for GET {audience}/.well-known/stand-in
+// with an empty body. It returns the key names the leaf grant's details name.
+func (sp *SwapPoint) relayManifestProof(req *Request) (map[string]bool, *refusal) {
+	no := refuse("consumer-proof", "a relay shows its manifest only with a grant and a DPoP proof for it")
+	grant, ng := req.get("STI-Grant")
+	proof, np := req.get("DPoP")
+	if req.Method != "GET" || len(req.Body) > 0 || ng != 1 || np != 1 {
+		return nil, no
+	}
+	now := sp.now()
+	links, err := sp.verifyChain(grant, now)
+	if err != nil {
+		debugf("manifest grant: %v", err)
+		return nil, no
+	}
+	audPath := ""
+	if _, after, ok := strings.Cut(sp.cfg.Audience, "://"); ok {
+		if i := strings.IndexByte(after, '/'); i >= 0 {
+			audPath = after[i:]
+		}
+	}
+	path, _, _ := strings.Cut(req.Target, "?")
+	ct, _ := req.get("Content-Type")
+	in := proofInput{proof: proof, method: "GET", htu: sp.cfg.Audience + path, grant: grant,
+		rqh: sha256b64u([]byte(jsArray("GET", audPath+req.Target, sha256hex(nil), strings.ToLower(strings.TrimSpace(ct)))))}
+	leaf := links[len(links)-1]
+	jti, err := checkProof(in, leaf, now)
+	if err != nil {
+		debugf("manifest proof: %v", err)
+		return nil, no
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, l := range links {
+		if sp.revoked[l.jti] {
+			return nil, no
+		}
+	}
+	if !sp.proofs.use(jti, now) {
+		return nil, no
+	}
+	names := map[string]bool{}
+	for _, d := range leaf.details {
+		names[d.Identifier] = true
+	}
+	return names, nil
 }
 
 func (sp *SwapPoint) keyObject(k *Key) []byte {
@@ -185,29 +287,29 @@ func (sp *SwapPoint) keyObject(k *Key) []byte {
 	return o.bytes()
 }
 
-// keyObjects renews expired handles and lists the key objects.
-func (sp *SwapPoint) keyObjects() [][]byte {
+// keyObjects renews expired handles and lists the key objects, only those
+// in names when names is not nil.
+func (sp *SwapPoint) keyObjects(names map[string]bool) [][]byte {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	now := sp.nowMs()
+	sp.renewExpired()
 	var out [][]byte
 	for _, k := range sp.cfg.Keys {
-		if e := sp.currentExp[k.Name]; e > 0 && now >= e {
-			// The expired handle stays known, so it answers `expired`.
-			h := mintHandle(k.Name)
-			sp.handles[h] = &handleRec{key: k, exp: now + sp.cfg.HandleTTL*1000}
-			sp.current[k.Name] = h
-			sp.currentExp[k.Name] = now + sp.cfg.HandleTTL*1000
+		if names == nil || names[k.Name] {
+			out = append(out, sp.keyObject(k))
 		}
-		out = append(out, sp.keyObject(k))
 	}
 	return out
 }
 
-func (sp *SwapPoint) manifest() []byte {
-	objs := sp.keyObjects()
+func keyList(objs [][]byte) []byte {
+	return append(append([]byte("["), bytes.Join(objs, []byte(","))...), ']')
+}
+
+func (sp *SwapPoint) manifest(names map[string]bool) []byte {
+	objs := sp.keyObjects(names)
 	return newObj().str("stand_in", "1.0").str("audience", sp.cfg.Audience).
-		raw("receipt_jwk", sp.exportKey.pub.jwkJSON()).raw("keys", append(append([]byte("["), bytes.Join(objs, []byte(","))...), ']')).bytes()
+		raw("receipt_jwk", sp.exportKey.pub.jwkJSON()).num("max_body", sp.cfg.MaxBody).raw("keys", keyList(objs)).bytes()
 }
 
 func problem(code string, status int, detail string) []byte {
@@ -225,7 +327,8 @@ var refusalStatus = map[string]int{
 	"bad-host": 400, "host-not-bound": 403, "not-bound-here": 403, "handle-outside-site": 403, "site-shape": 403,
 	"one-handle": 403, "unknown-handle": 403, "expired": 403, "out-of-scope": 403, "path-not-plain": 403,
 	"method-override": 403, "outside-hours": 403, "out-of-grant": 403, "rate-limited": 429, "quota": 429,
-	"consumer-proof": 401, "encoded-body": 415, "approval-denied": 403, "approval-timeout": 403, "audit-failed": 503, "bad-statement": 400,
+	"consumer-proof": 401, "encoded-body": 415, "too-large": 413, "approval-denied": 403, "approval-timeout": 403,
+	"audit-failed": 503, "upstream": 502, "bad-statement": 400,
 }
 
 func writeRefusal(bw *bufio.Writer, req *Request, r *refusal) {
@@ -239,28 +342,9 @@ func writeRefusal(bw *bufio.Writer, req *Request, r *refusal) {
 		if ra < 1 {
 			ra = 1
 		}
-		h = append(h, Header{"Retry-After", itoa(ra)})
+		h = append(h, Header{"Retry-After", strconv.FormatInt(ra, 10)})
 	}
 	writeFull(bw, req, st, h, problem(r.code, st, r.detail))
-}
-
-func itoa(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	if neg {
-		b = append([]byte{'-'}, b...)
-	}
-	return string(b)
 }
 
 // statement takes a custodian statement (section 5.5).
@@ -403,9 +487,7 @@ func (sp *SwapPoint) control(req *Request, bw *bufio.Writer, name string) {
 		if f > 100000000000 { // given in milliseconds
 			ms = int64(f)
 		}
-		sp.mu.Lock()
-		sp.offsetMs = ms - time.Now().UnixMilli()
-		sp.mu.Unlock()
+		sp.offsetMs.Store(ms - time.Now().UnixMilli())
 		jsonResp(bw, req, 200, newObj().num("now", floorDiv(ms, 1000)).bytes())
 	case "rotate":
 		nm, _ := asStr(m["name"])
@@ -429,14 +511,11 @@ func (sp *SwapPoint) control(req *Request, bw *bufio.Writer, name string) {
 	case "export":
 		from, ok1 := asInt(m["from"])
 		to, ok2 := asInt(m["to"])
-		sp.rmu.Lock()
-		if !ok1 || !ok2 || from < 0 || to < from || to >= sp.rn {
-			sp.rmu.Unlock()
-			jsonResp(bw, req, 400, newObj().str("error", "from and to must name written lines").bytes())
+		lines, err := sp.receiptLines(from, to, ok1 && ok2)
+		if err != nil {
+			jsonResp(bw, req, 400, newObj().str("error", err.Error()).bytes())
 			return
 		}
-		lines := append([]string(nil), sp.rlines[from:to+1]...)
-		sp.rmu.Unlock()
 		claims := newObj().str("iss", sp.cfg.Audience).num("from", from).num("to", to).num("count", int64(len(lines))).
 			str("lines_sha256", sha256b64u([]byte(strings.Join(lines, "\n")))).num("iat", sp.now()).bytes()
 		tok, err := sp.exportKey.sign([]byte(`{"typ":"sti-export+jwt","alg":"ES256"}`), claims)
@@ -456,10 +535,12 @@ type rcpt struct {
 	bodySHA, approved, approval        string
 }
 
+var dropCRLF = strings.NewReplacer("\r", "", "\n", "")
+
 func (sp *SwapPoint) cleanStr(s string) string {
-	s = strings.NewReplacer("\r", "", "\n", "").Replace(s)
+	s = dropCRLF.Replace(s)
 	for i, v := range sp.scrub.values {
-		if bytes.Contains([]byte(s), v) {
+		if strings.Contains(s, string(v)) {
 			s = strings.ReplaceAll(s, string(v), "[secret "+sp.scrub.names[i]+"]")
 		}
 	}
@@ -492,19 +573,39 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 	}
 	o.str("prev", sp.rprev)
 	line := o.bytes()
-	f, err := os.OpenFile(sp.cfg.ReceiptsPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
+	// The log must still be the file at the path: one that was moved or
+	// deleted would take receipts no one reads, so that is a failed write.
+	if fi, err := os.Stat(sp.cfg.ReceiptsPath); err != nil || !os.SameFile(fi, sp.rfi) {
+		return errors.New("the receipts file is gone or was replaced")
+	}
+	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
 		return err
 	}
-	_, err = f.Write(append(line, '\n'))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
+	sp.roffs = append(sp.roffs, sp.rsize)
+	sp.rsize += int64(len(line)) + 1
 	sp.rprev = hmacHex(sp.cfg.ReceiptKey, line)
 	sp.rn++
-	sp.rlines = append(sp.rlines, string(line))
 	return nil
+}
+
+// receiptLines reads lines from to to (both included) back from the log.
+func (sp *SwapPoint) receiptLines(from, to int64, ok bool) ([]string, error) {
+	sp.rmu.Lock()
+	defer sp.rmu.Unlock()
+	if !ok || from < 0 || to < from || to >= sp.rn {
+		return nil, errors.New("from and to must name written lines")
+	}
+	end := sp.rsize
+	if to+1 < int64(len(sp.roffs)) {
+		end = sp.roffs[to+1]
+	}
+	buf := make([]byte, end-sp.roffs[from])
+	if _, err := sp.rf.ReadAt(buf, sp.roffs[from]); err != nil {
+		return nil, errors.New("the receipts file could not be read")
+	}
+	lines := strings.Split(strings.TrimSuffix(string(buf), "\n"), "\n")
+	if int64(len(lines)) != to-from+1 {
+		return nil, errors.New("the receipts file does not hold those lines")
+	}
+	return lines, nil
 }

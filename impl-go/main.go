@@ -9,7 +9,7 @@ import (
 
 func main() {
 	var cfgPath string
-	mcp := false
+	mcp, http := false, false
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -20,6 +20,8 @@ func main() {
 			}
 		case "--mcp":
 			mcp = true
+		case "--http":
+			http = true
 		}
 	}
 	cfg, err := loadConfig(cfgPath)
@@ -32,7 +34,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "standin-go: refusing to start:", err.Error())
 		os.Exit(2)
 	}
-	if mcp {
+	// Without a flag, the MCP suite's config (section 11.1: no test routes)
+	// starts the MCP binding, so both suites run the same command line.
+	if mcp || !http && cfg.mcpHarness {
 		runMCP(sp)
 		return
 	}

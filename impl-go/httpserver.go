@@ -23,6 +23,8 @@ type Request struct {
 	Body    []byte
 	Peer    net.Addr
 	close   bool
+	length  int64 // Content-Length, -1 when there is none
+	chunked bool
 }
 
 func (r *Request) get(name string) (string, int) {
@@ -38,9 +40,47 @@ func (r *Request) get(name string) (string, int) {
 	return v, n
 }
 
-const maxBody = 32 << 20
+// Listener and upstream time limits. A client gets idleTimeout between
+// requests, headerTimeout for a request's head and bodyIdle between body reads
+// (bodyTotal for the whole body); every write to it may take writeTimeout.
+const (
+	idleTimeout   = 120 * time.Second
+	headerTimeout = 15 * time.Second
+	bodyIdle      = 30 * time.Second
+	bodyTotal     = 10 * time.Minute
+	writeTimeout  = 60 * time.Second
 
-var errBad = errors.New("bad request")
+	upstreamDial  = 10 * time.Second
+	upstreamWrite = 60 * time.Second
+	upstreamHead  = 300 * time.Second // a slow API may think for minutes before its head
+	upstreamIdle  = 120 * time.Second // between body reads
+)
+
+var (
+	errBad      = errors.New("bad request")
+	errTooLarge = errors.New("body over max_body")
+)
+
+// dlConn renews a deadline before every read (rd) and write (wd), so a peer
+// that stops reading or sending is dropped instead of pinning a goroutine.
+type dlConn struct {
+	net.Conn
+	rd, wd time.Duration
+}
+
+func (c *dlConn) Read(p []byte) (int, error) {
+	if c.rd > 0 {
+		c.SetReadDeadline(time.Now().Add(c.rd))
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *dlConn) Write(p []byte) (int, error) {
+	if c.wd > 0 {
+		c.SetWriteDeadline(time.Now().Add(c.wd))
+	}
+	return c.Conn.Write(p)
+}
 
 func readLine(br *bufio.Reader, limit int) (string, error) {
 	var buf []byte
@@ -59,6 +99,7 @@ func readLine(br *bufio.Reader, limit int) (string, error) {
 	}
 }
 
+// readRequest reads a request head. The body is left for readBody.
 func readRequest(br *bufio.Reader) (*Request, bool, error) {
 	line, err := readLine(br, 65536)
 	if err != nil {
@@ -73,7 +114,7 @@ func readRequest(br *bufio.Reader) (*Request, bool, error) {
 	if len(parts) != 3 || !isToken(parts[0]) || !strings.HasPrefix(parts[2], "HTTP/1.") {
 		return nil, false, errBad
 	}
-	r := &Request{Method: parts[0], Target: parts[1], Proto: parts[2]}
+	r := &Request{Method: parts[0], Target: parts[1], Proto: parts[2], length: -1}
 	total := 0
 	for {
 		l, err := readLine(br, 65536)
@@ -116,28 +157,59 @@ func readRequest(br *bufio.Reader) (*Request, bool, error) {
 		if nte != 1 || !strings.EqualFold(strings.TrimSpace(te), "chunked") {
 			return nil, false, errBad
 		}
-		return r, sendContinue, nil // body read by caller
+		r.chunked = true
+		return r, sendContinue, nil
 	case ncl > 0:
 		for _, h := range r.Headers {
 			if strings.EqualFold(h.Name, "Content-Length") && h.Value != cl {
 				return nil, false, errBad
 			}
 		}
-		if cl == "" || strings.Trim(cl, "0123456789") != "" || len(cl) > 10 {
+		if cl == "" || strings.Trim(cl, "0123456789") != "" || len(cl) > 18 {
 			return nil, false, errBad
 		}
-		n, _ := strconv.Atoi(cl)
-		if n > maxBody {
-			return nil, false, errBad
-		}
-		r.Body = make([]byte, n)
-		return r, sendContinue, nil
+		r.length, _ = strconv.ParseInt(cl, 10, 64)
+		return r, sendContinue && r.length > 0, nil
 	}
 	return r, false, nil
 }
 
-func readChunked(br *bufio.Reader) ([]byte, error) {
-	var body []byte
+// readBody reads a request body, growing the buffer as bytes arrive and never
+// past max. errTooLarge means the body is longer than max.
+func readBody(br *bufio.Reader, req *Request, max int64, start time.Time) ([]byte, error) {
+	if req.length > max {
+		return nil, errTooLarge
+	}
+	var buf bytes.Buffer
+	copyN := func(n int64) error {
+		for n > 0 {
+			if time.Since(start) > bodyTotal {
+				return errBad
+			}
+			step := n
+			if step > 1<<20 {
+				step = 1 << 20
+			}
+			k, err := io.CopyN(&buf, br, step)
+			n -= k
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if req.length >= 0 {
+		if req.length == 0 {
+			return nil, nil
+		}
+		if err := copyN(req.length); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
+	if !req.chunked {
+		return nil, nil
+	}
 	for {
 		l, err := readLine(br, 4096)
 		if err != nil {
@@ -146,9 +218,13 @@ func readChunked(br *bufio.Reader) ([]byte, error) {
 		if i := strings.IndexByte(l, ';'); i >= 0 {
 			l = l[:i]
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(l), 16, 64)
-		if err != nil || n < 0 || int64(len(body))+n > maxBody {
+		l = strings.TrimRight(l, " \t")
+		if l == "" || len(l) > 15 || strings.Trim(l, "0123456789abcdefABCDEF") != "" {
 			return nil, errBad
+		}
+		n, _ := strconv.ParseInt(l, 16, 64)
+		if int64(buf.Len())+n > max {
+			return nil, errTooLarge
 		}
 		if n == 0 {
 			for {
@@ -157,28 +233,17 @@ func readChunked(br *bufio.Reader) ([]byte, error) {
 					return nil, err
 				}
 				if t == "" {
-					return body, nil
+					return buf.Bytes(), nil
 				}
 			}
 		}
-		buf := make([]byte, n)
-		if _, err := io.ReadFull(br, buf); err != nil {
+		if err := copyN(n); err != nil {
 			return nil, err
 		}
-		body = append(body, buf...)
 		if l, err := readLine(br, 2); err != nil || l != "" {
 			return nil, errBad
 		}
 	}
-}
-
-// Response writing.
-type respWriter struct {
-	bw      *bufio.Writer
-	conn    net.Conn
-	req     *Request
-	chunked bool
-	noBody  bool
 }
 
 func writeHead(bw *bufio.Writer, status int, hdrs []Header) {
@@ -209,12 +274,21 @@ func writeFull(bw *bufio.Writer, req *Request, status int, hdrs []Header, body [
 	bw.Flush()
 }
 
-func (sp *SwapPoint) serveConn(c net.Conn) {
-	defer c.Close()
+func (sp *SwapPoint) serveConn(raw net.Conn) {
+	defer raw.Close()
+	c := &dlConn{Conn: raw, wd: writeTimeout}
 	br := bufio.NewReaderSize(c, 65536)
 	bw := bufio.NewWriterSize(c, 65536)
+	if !isLoopback(raw.RemoteAddr()) && !sp.cfg.Relay {
+		writeFull(bw, &Request{close: true}, 403, []Header{{"Content-Type", "text/plain"}}, []byte("loopback peers only\n"))
+		return
+	}
 	for {
-		c.SetReadDeadline(time.Now().Add(120 * time.Second))
+		raw.SetReadDeadline(time.Now().Add(idleTimeout))
+		if _, err := br.Peek(1); err != nil {
+			return
+		}
+		raw.SetReadDeadline(time.Now().Add(headerTimeout))
 		req, cont, err := readRequest(br)
 		if err != nil {
 			if err == errBad {
@@ -222,30 +296,51 @@ func (sp *SwapPoint) serveConn(c net.Conn) {
 			}
 			return
 		}
+		req.Peer = raw.RemoteAddr()
+		if req.length > sp.cfg.MaxBody {
+			sp.tooLarge(bw, raw, req)
+			return
+		}
 		if cont {
 			bw.WriteString("HTTP/1.1 100 Continue\r\n\r\n")
 			bw.Flush()
 		}
-		if te, n := req.get("Transfer-Encoding"); n > 0 && te != "" {
-			b, err := readChunked(br)
-			if err != nil {
-				writeFull(bw, &Request{close: true}, 400, nil, nil)
-				return
-			}
-			req.Body = b
-		} else if req.Body != nil {
-			if _, err := io.ReadFull(br, req.Body); err != nil {
-				return
-			}
+		raw.SetReadDeadline(time.Time{})
+		c.rd = bodyIdle
+		body, err := readBody(br, req, sp.cfg.MaxBody, time.Now())
+		c.rd = 0
+		if err == errTooLarge {
+			sp.tooLarge(bw, raw, req)
+			return
 		}
-		req.Peer = c.RemoteAddr()
-		c.SetReadDeadline(time.Time{})
-		keep := sp.handle(req, bw, c)
+		if err != nil {
+			if err == errBad {
+				writeFull(bw, &Request{close: true}, 400, nil, nil)
+			}
+			return
+		}
+		req.Body = body
+		raw.SetReadDeadline(time.Time{})
+		keep := sp.handle(req, bw)
 		bw.Flush()
 		if !keep || req.close {
 			return
 		}
 	}
+}
+
+// tooLarge answers 413 before any decision. The body is not kept; what the
+// client still sends is read and dropped for a moment, so it gets the answer
+// rather than a reset, and then the connection closes.
+func (sp *SwapPoint) tooLarge(bw *bufio.Writer, conn net.Conn, req *Request) {
+	req.close = true
+	writeRefusal(bw, req, refuse("too-large", "the body is longer than max_body ("+strconv.FormatInt(sp.cfg.MaxBody, 10)+" bytes)"))
+	bw.Flush()
+	if tc, ok := conn.(*net.TCPConn); ok {
+		tc.CloseWrite()
+	}
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	io.CopyN(io.Discard, conn, 128<<20)
 }
 
 func isLoopback(a net.Addr) bool {
@@ -256,5 +351,3 @@ func isLoopback(a net.Addr) bool {
 func jsonResp(bw *bufio.Writer, req *Request, status int, body []byte) {
 	writeFull(bw, req, status, []Header{{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}}, body)
 }
-
-var _ = bytes.NewReader
