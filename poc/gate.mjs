@@ -73,8 +73,12 @@ export function overridesMethod(headers, path, body) {
   if (headers.some(([k]) => /method/i.test(k) && k.toLowerCase() !== 'access-control-request-method')) return true
   const fieldNames = q => { try { return [...new URLSearchParams(q).keys()] } catch { return [] } }
   if (fieldNames(path.split('?')[1] ?? '').some(isOverride)) return true
-  const utf8 = body.toString('utf8')
-  for (const text of new Set([utf8, utf8.replace(/\0/g, '')])) {
+  const utf8 = body.toString('utf8'), bare = utf8.replace(/\0/g, '')
+  // Every spelling of `_method` that a form, multipart or JSON reader would take holds "method" in some case, or an
+  // escape (`%5F`, `\u005f`, RFC 2231 `name*=`) that could make it: a body with neither cannot override, and most
+  // bodies skip the parsing (and the exception JSON.parse throws on what is not JSON).
+  if (!/method|%|\\/i.test(bare)) return false
+  for (const text of new Set([utf8, bare])) {
     if (fieldNames(text).some(isOverride)) return true
     for (const m of text.matchAll(/name\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) if (isOverride(m[1] ?? m[2])) return true
     if (/"_method"\s*:/i.test(text)) return true

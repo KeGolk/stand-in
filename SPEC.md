@@ -712,23 +712,23 @@ relies on is 2.0, with a new handle prefix (`sti2_`) so scanners can tell them a
 the protocol's costs in a straightforward Node implementation; Hushporter's Swift gate has its own numbers from the
 Mac. Medians. The 1.0 rc column is after both reviews' fixes (method-override and body checks, the wider stream tail);
 rc2 is after the gap review (16.4): imported keys cached, the replay cache pruned from the front, bodies scrubbed as
-bytes.
+bytes, one receipt file descriptor, and the method-override parse skipped for bodies that cannot spell `_method`.
 
 | Operation | 0.1 | 0.2 | 1.0 rc | rc2 | Why it moved |
 | --- | --- | --- | --- | --- | --- |
-| Local decision, allowed, 10 keys | 13 us | 21 us | 22 us | 25 us | Exact-target parse and the method-override check on every request |
-| Local decision, refused | 7 us | 8 us | 8 us | 8 us | |
-| Remote, 1 link, chain seen before | 283 us | 206 us | 223 us | 128 us | Verified-chain cache; rc2 caches imported keys |
-| Remote, 1 link, new chain | 283 us | 387 us | 386 us | 211 us | `rqh` and the cache insert; rc2 key cache |
-| Remote, 4 links, chain seen before | 728 us | 317 us | 328 us | 126 us | Cache |
-| Remote, 4 links, new chain | 728 us | 891 us | 848 us | 449 us | Every link counts budgets and is checked; rc2 key cache |
+| Local decision, allowed, 10 keys | 13 us | 21 us | 22 us | 14 us | Exact-target parse and the method-override check on every request; rc2 opens the receipt file once and skips the override parse when it cannot match |
+| Local decision, refused | 7 us | 8 us | 8 us | 6 us | |
+| Remote, 1 link, chain seen before | 283 us | 206 us | 223 us | 109 us | Verified-chain cache; rc2 caches imported keys |
+| Remote, 1 link, new chain | 283 us | 387 us | 386 us | 194 us | `rqh` and the cache insert; rc2 key cache |
+| Remote, 4 links, chain seen before | 728 us | 317 us | 328 us | 108 us | Cache |
+| Remote, 4 links, new chain | 728 us | 891 us | 848 us | 424 us | Every link counts budgets and is checked; rc2 key cache |
 | DPoP check, 40,000 proofs remembered | | | 496 us | 89 us | rc2 drops expired proofs from the front instead of walking all |
 | Making one DPoP proof (consumer) | 27 us | 29 us | 29 us | 29 us | |
 | Scrub 1 MB, 1 key | 0.7 ms | 3.8 ms | 3.3 ms | One combined pattern is slower than a split for a single key |
 | Scrub 1 MB, 10 keys | 6.7 ms | 3.7 ms | 3.6 ms | |
 | Scrub 1 MB, 50 keys | 33.8 ms | 6.4 ms | 6.8 ms | One pass for all keys and forms; 54.8 ms the 0.1 way with today's forms |
 | Scrub 1 MB of escape-dense JSON, 50 keys | | 18.8 ms | 19.1 ms | The decoded view works only when the text has `&`, `\`, `%` or NUL |
-| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | 473 us | The body now streams through the scrub instead of being buffered; rc2 441 us, no UTF-8 decode and re-encode |
+| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | 473 us | The body now streams through the scrub instead of being buffered; rc2 343 us |
 
 The scrub does not grow with keys times forms: about 150 to 290 MB/s on plain text, 55 to 95 MB/s on JSON with an
 escape every 16 bytes. Hushporter's Swift `Scrubber.replaceAll` loops every needle over the text, the 0.1 shape, so
