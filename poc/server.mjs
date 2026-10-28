@@ -11,7 +11,7 @@ const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade',
 // handle alone, stolen from a transcript, does nothing. Without it, only loopback peers are served at all.
 // Sends a forward decision upstream. Redirects are never followed: the next hop could be any host, and the request
 // still carries the secret. The agent does not choose the response encoding: its Accept-Charset and Accept-Encoding
-// are dropped, fetch asks for what it can decode, and the scrub reads the decoded text.
+// are dropped, fetch asks for what it can decode, and the scrub reads the decoded bytes.
 export function sendUpstream(forward, { method, body, dial = o => o }) {
   const target = new URL(forward.url)
   const headers = forward.headers.filter(([h]) => !/^accept-(charset|encoding)$/i.test(h))
@@ -33,10 +33,17 @@ const reason = v => { if (v == null) return null; try { return decodeURIComponen
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 export function serve(gate, { dial = o => o, relay = false, control = null, port = 0 } = {}) {
   const server = createServer(async (req, res) => {
+    // The body is read whole (its hash is in the proof and the receipt), up to the gate's limit. Past it, the rest is
+    // read and dropped, so the agent gets the 413 instead of a reset connection.
     const chunks = []
-    for await (const c of req) chunks.push(c)
+    let size = 0
+    for await (const c of req) { size += c.length; if (size <= gate.maxBody) chunks.push(c) }
     const body = Buffer.concat(chunks)
     const send = (status, headers, text) => { res.writeHead(status, headers); res.end(text) }
+    if (size > gate.maxBody) {
+      const { refuse } = refusal('too-large', `request bodies are taken up to ${gate.maxBody} bytes`)
+      return send(413, { 'content-type': 'application/problem+json', 'sti-refusal': 'too-large', connection: 'close' }, JSON.stringify(refuse.problem))
+    }
     if (!relay && !LOOPBACK.has(req.socket.remoteAddress)) return send(403, { 'content-type': 'text/plain' }, 'local swap point: loopback only')
     if (req.url === '/.well-known/stand-in') return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifest()))
     if (req.url === '/.well-known/stand-in/statements' && req.method === 'POST') {
@@ -70,10 +77,11 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
     // Streamed through the scrub: nothing is buffered beyond the held-back tail. If a value turns up readable, the
     // stream is cut where it stands; nothing that went out held a form.
     res.writeHead(up.status, out)
-    const stream = new StreamScrub(gate.scrubber), utf8 = new TextDecoder('utf-8')
+    // Read as bytes (section 7.5): one character per byte, so the body leaves exactly as it came, apart from the forms.
+    const stream = new StreamScrub(gate.scrubber.forBytes())
     try {
-      if (up.body) for await (const chunk of up.body) { const t = stream.push(utf8.decode(chunk, { stream: true })); if (t) res.write(t) }
-      res.end(stream.push(utf8.decode()) + stream.end())
+      if (up.body) for await (const chunk of up.body) { const t = stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1')); if (t) res.write(Buffer.from(t, 'latin1')) }
+      res.end(Buffer.from(stream.end(), 'latin1'))
     } catch { res.destroy() }
   })
   return new Promise(r => server.listen(port, '127.0.0.1', () => r(server)))

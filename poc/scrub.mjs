@@ -42,14 +42,22 @@ const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // escapes. Used only to look for a raw value after the scrub, never sent.
 const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", sol: '/', equals: '=', plus: '+', num: '#', colon: ':' }
 const cp = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
+// In the byte view (one character per byte, as latin1 reads them) a code point stands as its UTF-8 bytes.
+export const asBytes = s => Buffer.from(s, 'utf8').toString('latin1')
+const cpBytes = n => asBytes(cp(n))
 // Numeric entities may carry any number of leading zeros (`&#00000097;` is "a" in every browser).
 const ESCAPE = /\0|&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
 // One regex, one pass: seven separate replaces cost seven scans of a large response.
-const unescapeOnce = s => s.replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
-  m === '\0' ? '' : hx ? cp(parseInt(hx, 16)) : dec ? cp(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
-    : u ? cp(parseInt(u, 16)) : x ? cp(parseInt(x, 16)) : any !== undefined ? any : String.fromCharCode(parseInt(pct, 16)))
-// Text with none of the escape characters has nothing to undo; most responses skip the work.
-export const decodedView = s => /[\0&\\%]/.test(s) ? unescapeOnce(unescapeOnce(s)) : s
+const unescapeOnce = (s, c) => s.replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
+  m === '\0' ? '' : hx ? c(parseInt(hx, 16)) : dec ? c(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
+    : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? any : String.fromCharCode(parseInt(pct, 16)))
+// Text with none of the escape characters has nothing to undo; most responses skip the work. `bytes`: `s` is the
+// byte view, so a decoded code point is written as its UTF-8 bytes and a percent escape as the one byte it names.
+export const decodedView = (s, bytes = false) => {
+  if (!/[\0&\\%]/.test(s)) return s
+  const c = bytes ? cpBytes : cp
+  return unescapeOnce(unescapeOnce(s, c), c)
+}
 
 // One pass over the text for every form of every key, instead of one pass per form: the cost no longer grows with
 // the number of keys. Longest forms come first in the alternation, so an encoding that holds the raw value is taken
@@ -57,17 +65,28 @@ export const decodedView = s => /[\0&\\%]/.test(s) ? unescapeOnce(unescapeOnce(s
 // whole text is withheld rather than sent with part of a secret in it.
 export const WITHHELD = '[response withheld: a secret was still readable in it after scrubbing]'
 
+// A response body is scrubbed as bytes, not as text (`bytes: true`): each byte is one character, as latin1 reads it,
+// and every form and value is matched as its UTF-8 bytes. So an image or a PDF passes byte for byte, and a body that
+// is not valid UTF-8 cannot hide a value behind a decoding error. Headers and MCP results are text.
 export class Scrubber {
-  constructor(secrets) {
+  #secrets
+  #bytes = null
+  constructor(secrets, { bytes = false } = {}) {
+    this.#secrets = secrets
+    this.bytes = bytes
+    const view = bytes ? asBytes : s => s
     this.mark = new Map()
     const list = []
-    for (const { name, value } of secrets) for (const f of forms(value)) if (!this.mark.has(f)) { this.mark.set(f, `[secret ${name}]`); list.push(f) }
+    for (const { name, value } of secrets) for (const f of forms(value).map(view)) if (!this.mark.has(f)) { this.mark.set(f, `[secret ${name}]`); list.push(f) }
     list.sort((a, b) => b.length - a.length)
     this.re = list.length ? new RegExp(list.map(escapeRe).join('|'), 'g') : null
-    const raw = [...new Set(secrets.map(s => s.value))]
+    const raw = [...new Set(secrets.map(s => view(s.value)))]
     this.longestValue = Math.max(0, ...raw.map(v => v.length))
     this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : null
   }
+
+  // The same keys, for bodies read as bytes. Built once.
+  forBytes() { return this.bytes ? this : (this.#bytes ??= new Scrubber(this.#secrets, { bytes: true })) }
 
   scrub(text) {
     const s = String(text)
@@ -76,7 +95,7 @@ export class Scrubber {
     this.re.lastIndex = 0
     const left = this.re.test(out)
     this.re.lastIndex = 0
-    if (left || this.raw.test(decodedView(out))) return WITHHELD
+    if (left || this.raw.test(decodedView(out, this.bytes))) return WITHHELD
     return out
   }
 }
@@ -112,7 +131,7 @@ export class StreamScrub {
     re.lastIndex = 0
     const left = re.test(seen)
     re.lastIndex = 0
-    if (left || this.s.raw.test(decodedView(seen))) throw new Error('a secret was still readable in a streamed response')
+    if (left || this.s.raw.test(decodedView(seen, this.s.bytes))) throw new Error('a secret was still readable in a streamed response')
     this.window = this.#tail(seen)
     return out
   }
@@ -123,7 +142,7 @@ export class StreamScrub {
   #tail(seen) {
     const need = 2 * this.s.longestValue + 8
     let n = Math.max(this.keep + 1, need)
-    while (n < seen.length && n < MAX_TAIL && decodedView(seen.slice(-n)).length < need) n *= 2
+    while (n < seen.length && n < MAX_TAIL && decodedView(seen.slice(-n), this.s.bytes).length < need) n *= 2
     return seen.slice(-n)
   }
 

@@ -416,6 +416,26 @@ export function cases(ctx) {
         check(!(await ctx.starts([{ ...base, ...bad }])), `started with ${JSON.stringify(Object.keys(bad.limits ?? bad))}`)
       }
     }],
+    ['C22', 'a binary response comes back byte for byte; a value inside one is scrubbed and the bytes around it kept', async () => {
+      const h = await A.handle('GITHUB_TOKEN'), blob = up.blob
+      const r = await A.call('GET', '/api.github.com/user/binary', { headers: bearer(h) })
+      check(r.status === 200, `expected 200, got ${r.status} ${r.refusal ?? ''}`)
+      check(r.bytes.equals(blob), `the binary body changed: ${blob.length} bytes sent, ${r.bytes.length} received`)
+      const e = await A.call('GET', '/api.github.com/user/binary-echo', { headers: bearer(h) })
+      check(!e.bytes.includes(Buffer.from(ctx.values.GITHUB_TOKEN)), 'the value came back inside a binary body')
+      check(e.bytes.length > 2 * blob.length && e.bytes.subarray(0, blob.length).equals(blob) && e.bytes.subarray(-blob.length).equals(blob), 'the bytes around the value changed')
+    }],
+    ['C23', 'a request body over max_body is refused with 413 too-large and never forwarded; one within it goes', async () => {
+      const m = await A.manifest()
+      check(Number.isInteger(m.max_body) && m.max_body >= 1 << 20 && m.max_body <= 64 << 20, 'the manifest has no max_body between 1 MiB and 64 MiB')
+      up.clear()
+      const h = await A.handle('OPENAI_API_KEY')
+      const big = await A.call('POST', '/api.openai.com/v1/files', { headers: { ...bearer(`sk-proj-${h}`), 'content-type': 'application/octet-stream' }, body: Buffer.alloc(m.max_body + 1, 'a'), quiet: true })
+      check(big.status === 413 && big.refusal === 'too-large', `expected 413 too-large, got ${big.status} ${big.refusal ?? ''}`)
+      check(up.seen.length === 0, 'a body over max_body reached the upstream')
+      const ok = await A.call('POST', '/api.openai.com/v1/files', { headers: { ...bearer(`sk-proj-${h}`), 'content-type': 'application/octet-stream' }, body: Buffer.alloc(1 << 20, 'a'), quiet: true })
+      check(ok.status === 200 && up.seen.length === 1 && up.seen[0].body.length === 1 << 20, `a 1 MiB body did not go through whole: ${ok.status} ${ok.refusal ?? ''}`)
+    }],
     ['C17', 'children share their parent\'s budget, and a self-derived child cannot reset it', async () => {
       const g = root({ detail: { limits: { quota: 3 } } })
       const s1 = newKey(), s2 = newKey()

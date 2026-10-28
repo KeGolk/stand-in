@@ -12,7 +12,7 @@ export const REFUSALS = {
   'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
   'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
   'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
-  'upstream': 502,
+  'upstream': 502, 'too-large': 413,
 }
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
 const sha = b => createHash('sha256').update(b).digest('hex')
@@ -119,8 +119,8 @@ function withinHours(hours, at) {
 export class Gate {
   #keys = new Map()      // by name, each with its value
   #handles = new Map()   // { name, exp } by handle
-  #recent = new Map()
-  #sent = new Map()
+  #recent = new Map()    // per-minute windows: request times by counter id, oldest first, never more than the limit
+  #sent = new Map()      // quotas: requests sent by counter id
   #remembered = new Map()
   #revoked = new Set()   // grant jti values
   #approvals = new Map() // approval jti values seen, with when
@@ -130,8 +130,10 @@ export class Gate {
   // `approverKeys`: public P-256 keys of the user's devices (0.2). When set, an approval counts only as a signed
   // `sti-approval+jwt` from one of them. `handleTTL`: seconds a handle lives before `rotate` must mint a new one.
   // `publicURL`: where remote consumers reach this swap point; DPoP proofs must name it. Defaults to the audience.
-  constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date() }) {
-    Object.assign(this, { audience, publicURL, anchor, approver, approverKeys, handleTTL, receipts, clock, proofs: new ProofChecker() })
+  // `maxBody`: the largest request body taken, in bytes (section 7.1); a larger one gets 413 `too-large`.
+  constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date(), maxBody = 16 << 20 }) {
+    if (!Number.isInteger(maxBody) || maxBody < 1 << 20 || maxBody > 64 << 20) throw new Error('maxBody is 1 MiB to 64 MiB')
+    Object.assign(this, { audience, publicURL, anchor, approver, approverKeys, handleTTL, receipts, clock, maxBody, proofs: new ProofChecker() })
     // Once device keys are in use, only signed approvals count, even if a later device list is empty: removing the
     // last device must never fall back to unsigned answers.
     this.signedOnly = approverKeys.length > 0
@@ -149,6 +151,9 @@ export class Gate {
       const site = k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site }
       if (site.query !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(site.query)) throw new Error(`${k.name}: a query site names one plain parameter`)
       if (site.query === undefined && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
+      // A header carries no control character: CR or LF would start another header, and HTTP stacks that refuse them
+      // would fail the request only after its receipt was written. A query site percent-encodes the value instead.
+      if (site.query === undefined && /[\x00-\x1f\x7f]/.test(k.value + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
       if (!/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
       const key = { approval: 'none', actions: [], paths: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()) }
       this.#keys.set(k.name, key)
@@ -204,7 +209,7 @@ export class Gate {
     const now = this.clock().getTime() / 1000
     for (const k of this.#keys.values()) if (k.handleExp && now >= k.handleExp) this.rotate(k.name)
     return {
-      stand_in: '1.0', audience: this.audience, receipt_jwk: this.receiptSigner.jwk,
+      stand_in: '1.0', audience: this.audience, receipt_jwk: this.receiptSigner.jwk, max_body: this.maxBody,
       keys: [...this.#keys.values()].map(k => ({
         name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
         limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
@@ -223,13 +228,19 @@ export class Gate {
     return refusal(code, detail)
   }
 
-  // Is there room under `limit` for one more? Prunes old entries; records nothing.
-  #room(map, id, limit, windowMs, now) {
+  // Is there room for one more request this minute? Drops times older than a minute from the front; records nothing.
+  #roomThisMinute(id, limit, now) {
     if (!(limit > 0)) return true
-    const list = (map.get(id) ?? []).filter(t => windowMs === Infinity || now - t < windowMs)
-    map.set(id, list)
+    const list = this.#recent.get(id) ?? []
+    let old = 0
+    while (old < list.length && now - list[old] >= 60_000) old++
+    if (old) list.splice(0, old)
+    this.#recent.set(id, list)
     return list.length < limit
   }
+
+  // How many timestamps and counters the limits hold, for tests: it must not grow with the number of requests.
+  counterEntries() { return this.#sent.size + [...this.#recent.values()].reduce((n, l) => n + l.length, 0) }
 
   // 0.2 signed approval: an ES256 JWS from one of the user's device keys over the card digest, for this swap point,
   // fresh and used once. Its claims decide; unsigned fields next to it count for nothing. Returns the answer or why not.
@@ -242,7 +253,8 @@ export class Gate {
       if (v.header.typ !== 'sti-approval+jwt') return 'not an approval'
       if (c.aud !== this.audience) return 'the approval is for another swap point'
       if (!(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
-      for (const [j, t] of this.#approvals) if (now - t > 600_000) this.#approvals.delete(j)
+      // Oldest first, by insertion: stop at the first one still fresh instead of walking them all.
+      for (const [j, t] of this.#approvals) { if (now - t <= 600_000) break; this.#approvals.delete(j) }
       if (typeof c.jti !== 'string' || this.#approvals.has(c.jti)) return 'the approval was already used'
       this.#approvals.set(c.jti, now)
       return { decision: c.decision, digest: c.digest, remember: c.remember ?? 0, uses: c.uses, jws }
@@ -351,12 +363,12 @@ export class Gate {
     const budgets = [[k.limits, name], ...linked.map(([ld, jti]) => [ld.limits, `${jti}:${name}`])]
     for (const [lim, id] of budgets) {
       if (lim.hours && !withinHours(lim.hours, at)) return this.#refuse('outside-hours', `${name} only between ${lim.hours} local time`, ctx)
-      if (!this.#room(this.#recent, id, lim.per_minute, 60_000, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx)
-      if (!this.#room(this.#sent, id, lim.quota, Infinity, now)) return this.#refuse('quota', `${name} used its quota`, ctx)
+      if (!this.#roomThisMinute(id, lim.per_minute, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx)
+      if (lim.quota > 0 && (this.#sent.get(id) ?? 0) >= lim.quota) return this.#refuse('quota', `${name} used its quota`, ctx)
     }
     for (const [lim, id] of budgets) {
       if (lim.per_minute > 0) this.#recent.get(id).push(now)
-      if (lim.quota > 0) this.#sent.get(id).push(now)
+      if (lim.quota > 0) this.#sent.set(id, (this.#sent.get(id) ?? 0) + 1)
     }
 
     // Approval is bound to this one request: the approver signs off the digest it was shown, nothing wider.

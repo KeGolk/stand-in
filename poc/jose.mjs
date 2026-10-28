@@ -17,6 +17,20 @@ export function thumbprint(jwk) {
   return sha256u(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }))
 }
 
+// Importing a JWK costs more than the signature check it serves, and the same few keys (the custodian, each holder)
+// sign everything, so imported keys are kept, by thumbprint, up to 1024 of them.
+const KEYS = new Map()
+function publicKey(jwk) {
+  const id = thumbprint(jwk)
+  let key = KEYS.get(id)
+  if (!key) {
+    key = createPublicKey({ key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, format: 'jwk' })
+    if (KEYS.size >= 1024) KEYS.delete(KEYS.keys().next().value)
+    KEYS.set(id, key)
+  }
+  return key
+}
+
 export function signJWS(header, claims, privateKey) {
   const input = `${b64u(JSON.stringify({ ...header, alg: 'ES256' }))}.${b64u(JSON.stringify(claims))}`
   return `${input}.${b64u(sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' }))}`
@@ -29,8 +43,7 @@ export function verifyJWS(jws, jwk) {
   let header, claims
   try { header = JSON.parse(unb64u(parts[0])); claims = JSON.parse(unb64u(parts[1])) } catch { throw new Error('unreadable JWS') }
   if (header.alg !== 'ES256') throw new Error('only ES256 is accepted')
-  thumbprint(jwk)
-  const key = createPublicKey({ key: jwk, format: 'jwk' })
+  const key = publicKey(jwk)
   if (!verify('sha256', Buffer.from(`${parts[0]}.${parts[1]}`), { key, dsaEncoding: 'ieee-p1363' }, unb64u(parts[2]))) throw new Error('bad signature')
   return { header, claims, input: `${parts[0]}.${parts[1]}` }
 }

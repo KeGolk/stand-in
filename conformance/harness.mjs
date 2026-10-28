@@ -17,7 +17,8 @@ export const sha = b => createHash('sha256').update(b).digest('hex')
 // A recording upstream. Every request is kept with the host it was meant for (the IUT is told to send origin
 // https://H to upstream/H). Routes let a case pick how the credential comes back.
 export class Upstream {
-  constructor() { this.seen = []; this.server = createServer((q, s) => this.#handle(q, s)) }
+  // `blob`: every byte value, much of it not valid UTF-8, for the binary cases (C22).
+  constructor() { this.seen = []; this.blob = Buffer.concat([Buffer.from([...Array(256).keys()]), randomBytes(65280)]); this.server = createServer((q, s) => this.#handle(q, s)) }
   async start() { await new Promise(r => this.server.listen(0, '127.0.0.1', r)); this.url = `http://127.0.0.1:${this.server.address().port}`; return this }
   stop() { this.server.closeAllConnections?.(); this.server.close() }
   clear() { this.seen = [] }
@@ -47,6 +48,8 @@ export class Upstream {
       for (let i = 0; i < text.length; i += 16) { s.write(text.slice(i, i + 16)); await new Promise(r => setTimeout(r, 3)) }
       return s.end()
     }
+    if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
+    if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }
     if (path.endsWith('/reflect')) {
       const bytes = reflect(cred, form)
       s.writeHead(200, { 'content-type': form === 'utf16le' ? 'text/plain; charset=utf-16le' : 'text/plain', 'x-echo': form === 'header' ? cred : 'none' })

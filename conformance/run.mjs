@@ -42,11 +42,11 @@ async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL 
     async call(method, path, { headers = {}, body, quiet = false } = {}) {
       let r
       try { r = await fetch(proc.url + path, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' }) } catch { return { status: 0, headers: new Headers(), text: '', view: '', cut: true } }
-      let text = '', cut = false
-      try { text = await r.text() } catch { cut = true }
+      let text = '', cut = false, bytes = Buffer.alloc(0)
+      try { bytes = Buffer.from(await r.arrayBuffer()); text = new TextDecoder().decode(bytes) } catch { cut = true }
       const view = `${r.status}\n${[...r.headers].map(([h, v]) => `${h}: ${v}`).join('\n')}\n\n${text}`
       if (!quiet || views.length < 5000) views.push(view)
-      return { status: r.status, headers: r.headers, text, view, cut, refusal: r.headers.get('sti-refusal') ?? undefined }
+      return { status: r.status, headers: r.headers, text, bytes, view, cut, refusal: r.headers.get('sti-refusal') ?? undefined }
     },
     async manifest() { const r = await fetch(proc.url + '/.well-known/stand-in'); const t = await r.text(); views.push(t); return JSON.parse(t) },
     async handle(n) { return (await inst.manifest()).keys.find(k => k.name === n)?.handle },

@@ -9,9 +9,9 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 34/34, MCP 5/5 |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 36/36, MCP 5/5 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 34/34, MCP 5/5 (16.3) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 20 of 20 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 22 of 22 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -157,7 +157,10 @@ Header site: `{ "header": "Authorization", "template": "Bearer {secret}", "prefi
 header with `template`, `{secret}` replaced by `prefix` and the handle. The swap point removes that header and sends
 it again with `{secret}` replaced by the value. Each member defaults on its own to the value shown, so
 `{ "header": "X-Api-Key" }` alone means the template `Bearer {secret}`; give `template` whenever `header` is not
-`Authorization`. The header name is matched in any case; the request MUST hold that header exactly once.
+`Authorization`. The header name is matched in any case; the request MUST hold that header exactly once. A header
+site whose value, template or prefix holds a control character (U+0000 to U+001F or U+007F) MUST stop the swap point
+from starting: CR or LF would begin another header, and an HTTP stack that refuses them would fail the request only
+after its receipt was written. A query site percent-encodes the value, so it takes any character.
 
 Query site: `{ "query": "key", "prefix": "" }`. The consumer puts the handle (after `prefix`) as the whole value of
 that one query parameter. The swap point replaces that parameter's value with the percent-encoded value
@@ -269,6 +272,7 @@ section 8), `decision` (`allow` or `deny`), `iat`, `exp` (`exp - iat` at most 30
   "stand_in": "1.0",
   "audience": "https://relay.example.net",
   "receipt_jwk": { "kty": "EC", "crv": "P-256", "x": "...", "y": "..." },
+  "max_body": 16777216,
   "keys": [{
     "name": "GITHUB_TOKEN",
     "handle": "sti1_GITHUB_TOKEN_Q8x3...7KdP2a",
@@ -287,7 +291,10 @@ Every key object always holds `name`, `handle`, `locations`, `site` (with every 
 `actions` and `paths` (arrays, empty for any), `limits` (an object, empty for none), `approval`, `exposure` and
 `base_url`; `exp`, `handle_exp` and `note` only when set. `base_url` is the audience, `/`, and the host of the first location. `exp` is when the key stops working
 (`expired`); `handle_exp` is when this handle stops working. Reading the manifest after `handle_exp` gives a new
-handle. A rotated handle stops at once. `receipt_jwk` checks receipt exports (section 9.1). The MCP tool `list_keys`
+handle. A rotated handle stops at once. `receipt_jwk` checks receipt exports (section 9.1). `max_body` is the
+largest request body the swap point takes, in bytes: at least 1048576 (1 MiB) and at most 67108864 (64 MiB). A body
+is read whole before the decision, because its hash is in the proof and the receipt, so this bounds what one request
+can make the swap point hold. The MCP tool `list_keys`
 returns the same key objects, and an env file writes `GITHUB_TOKEN=<handle>` and `GITHUB_BASE_URL=<base_url>`.
 
 ## 7. Using a key
@@ -325,7 +332,9 @@ request without `STI-Grant`, such as a handle alone stolen from a transcript, ge
 point MAY also accept grants, and then treats that request as remote.
 
 A request outside the route (not `/{host}...` and not a section 6 or 11.1 path) gets 404. An upstream that cannot be
-reached gets 502 after the receipt was written.
+reached gets 502 after the receipt was written. A request body longer than `max_body` gets 413 `too-large` before any
+decision and is never forwarded; the swap point keeps no more of it than `max_body` and MAY close the connection
+after answering.
 
 ### 7.2 Remote consumers
 
@@ -374,7 +383,7 @@ For `http_request` the server puts the handle in the key's site itself; the agen
 not `https`, has userinfo or a fragment, or already holds the key's query parameter is refused. The request then
 goes through the same decision (section 7.4) with `{target}` the URL's path and query. A refusal is a tool result
 with `isError: true` whose `structuredContent` is the section 7.6 problem object; the server MAY add codes of its
-own (`unknown-key`, `too-large`, `upstream`) with the same type prefix. A URL that does not parse, is not `https`,
+own (`unknown-key`) with the same type prefix. A URL that does not parse, is not `https`,
 or has userinfo or a fragment is `bad-host`; a URL that already holds the key's query parameter is `site-shape`.
 The consumer is `local`; `reason` is the agent's reason, cleaned as section 8 says. The reference speaks protocol
 version 2026-07-28 over stdio.
@@ -448,6 +457,10 @@ writes a receipt (section 9).
   and `colon`, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
   undone, all of that twice. If any value is readable there, or any form is still present, withhold the body or
   header rather than send it: replace it with a short notice that names no value. Implementations MAY undo more.
+- The body is scrubbed as bytes, not as text: each form and each value is matched as its UTF-8 bytes, and every
+  other byte leaves exactly as it came, so an image, a PDF or a protobuf body is unchanged unless it holds a form.
+  A swap point MUST NOT transcode a body or replace bytes that are not valid UTF-8. In the decoded view of a body,
+  an entity or `\u` escape stands for its code point's UTF-8 bytes and a percent escape for the one byte it names.
 - A streamed body is released as it arrives except a held-back tail one character shorter than the longest form.
   The decoded-view check runs on what is released together with the end of what went before: enough of it that its
   decoded view holds at least twice the longest value plus 8 characters (up to 1 MiB), so an encoding of any length
@@ -456,7 +469,7 @@ writes a receipt (section 9).
 - The consumer does not choose how much of the response it gets: `Range` and `If-Range` are not forwarded with a
   value (section 7.4 step 11), so a reflecting upstream cannot hand the value back a few bytes per response.
 - The consumer does not choose the response encoding: the swap point drops its `Accept-Charset` and
-  `Accept-Encoding`, asks upstream only for encodings it decodes, and scrubs the decoded text.
+  `Accept-Encoding`, asks upstream only for encodings it decodes, and scrubs the decoded bytes.
 - Never follow a redirect; return it, with `Location` scrubbed.
 - On 401 or 403 from a request that carried a value, add `STI-Notice: key-rejected NAME`.
 - A token a minter receives MUST be replaced by a new handle before any response reaches the consumer.
@@ -482,6 +495,7 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `out-of-scope`, `path-not-plain`, `method-override`, `outside-hours`, `out-of-grant` | 403 | Stop, or ask the user to widen the rule |
 | `rate-limited`, `quota` | 429 | Wait for `Retry-After`; a quota needs the user |
 | `encoded-body` | 415 | Send the body uncompressed, in UTF-8 |
+| `too-large` | 413 | Send a body no longer than the manifest's `max_body` |
 | `consumer-proof` | 401 | Make a new proof, or get a grant; never resend an old proof |
 | `approval-denied` | 403 | Do not retry; tell the user |
 | `approval-timeout` | 403 | Retry once later at most |
@@ -632,7 +646,8 @@ fields, `agent_says`, writes once, denial, timeout, remembered reads used up, an
 (chain under the key, head, value-free, export, an edited export refused); C13 manifest; C14 handle syntax, checksum,
 rotation; C16 signed approvals and device lists; C17 shared and unresettable budgets; C18 revocation lists; C19
 handle expiry; C20 the agent named on the card and in receipts; C21 a key policy with an unknown
-member, a typo or a zero limit stops the implementation from starting; R4 targets that are not exact, sent byte for byte;
+member, a typo or a zero limit stops the implementation from starting; C22 a binary body byte for byte, a value inside
+one scrubbed; C23 a body over `max_body` refused with 413 `too-large`, never forwarded; R4 targets that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.
 
@@ -683,22 +698,25 @@ relies on is 2.0, with a new handle prefix (`sti2_`) so scanners can tell them a
 
 `node bench.mjs` in `protocol/poc`. Node 22.22, 4-core Xeon VM, receipts written to disk on every decision. These are
 the protocol's costs in a straightforward Node implementation; Hushporter's Swift gate has its own numbers from the
-Mac. Medians. The 1.0 rc column is after both reviews' fixes (method-override and body checks, the wider stream tail).
+Mac. Medians. The 1.0 rc column is after both reviews' fixes (method-override and body checks, the wider stream tail);
+rc2 is after the gap review (16.4): imported keys cached, the replay cache pruned from the front, bodies scrubbed as
+bytes.
 
-| Operation | 0.1 | 0.2 | 1.0 rc | Why it moved |
-| --- | --- | --- | --- | --- |
-| Local decision, allowed, 10 keys | 13 us | 21 us | 22 us | Exact-target parse and the method-override check on every request |
-| Local decision, refused | 7 us | 8 us | 8 us | |
-| Remote, 1 link, chain seen before | 283 us | 206 us | 223 us | Verified-chain cache; one DPoP signature left to check |
-| Remote, 1 link, new chain | 283 us | 387 us | 386 us | `rqh` and the cache insert |
-| Remote, 4 links, chain seen before | 728 us | 317 us | 328 us | Cache |
-| Remote, 4 links, new chain | 728 us | 891 us | 848 us | Every link counts budgets and is checked against the request |
-| Making one DPoP proof (consumer) | 27 us | 29 us | 29 us | |
+| Operation | 0.1 | 0.2 | 1.0 rc | rc2 | Why it moved |
+| --- | --- | --- | --- | --- | --- |
+| Local decision, allowed, 10 keys | 13 us | 21 us | 22 us | 25 us | Exact-target parse and the method-override check on every request |
+| Local decision, refused | 7 us | 8 us | 8 us | 8 us | |
+| Remote, 1 link, chain seen before | 283 us | 206 us | 223 us | 128 us | Verified-chain cache; rc2 caches imported keys |
+| Remote, 1 link, new chain | 283 us | 387 us | 386 us | 211 us | `rqh` and the cache insert; rc2 key cache |
+| Remote, 4 links, chain seen before | 728 us | 317 us | 328 us | 126 us | Cache |
+| Remote, 4 links, new chain | 728 us | 891 us | 848 us | 449 us | Every link counts budgets and is checked; rc2 key cache |
+| DPoP check, 40,000 proofs remembered | | | 496 us | 89 us | rc2 drops expired proofs from the front instead of walking all |
+| Making one DPoP proof (consumer) | 27 us | 29 us | 29 us | 29 us | |
 | Scrub 1 MB, 1 key | 0.7 ms | 3.8 ms | 3.3 ms | One combined pattern is slower than a split for a single key |
 | Scrub 1 MB, 10 keys | 6.7 ms | 3.7 ms | 3.6 ms | |
 | Scrub 1 MB, 50 keys | 33.8 ms | 6.4 ms | 6.8 ms | One pass for all keys and forms; 54.8 ms the 0.1 way with today's forms |
 | Scrub 1 MB of escape-dense JSON, 50 keys | | 18.8 ms | 19.1 ms | The decoded view works only when the text has `&`, `\`, `%` or NUL |
-| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | 473 us | The body now streams through the scrub instead of being buffered |
+| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | 473 us | The body now streams through the scrub instead of being buffered; rc2 441 us, no UTF-8 decode and re-encode |
 
 The scrub does not grow with keys times forms: about 150 to 290 MB/s on plain text, 55 to 95 MB/s on JSON with an
 escape every 16 bytes. Hushporter's Swift `Scrubber.replaceAll` loops every needle over the text, the 0.1 shape, so
@@ -798,6 +816,23 @@ Suite fixes from the same report: B1 no longer crashes on absent members (C13 no
 variant keeps a real handle; the MCP runner reports a dying server's exit status (never its stderr); new checks for
 a second site header (C4d) or parameter (C4q), the end hour of `hours` (C8), `Retry-After` on a quota (C7), and no
 `DPoP` or `STI-Grant` upstream (C10). Not tested yet: that a body is streamed rather than buffered.
+
+### 16.4 Gap review (1.0 candidate 2)
+
+A whole-protocol review for what is missing, each candidate reproduced by running code first. Fixed with failing-first
+tests (`poc/test/gaps.mjs`) and new cases C22 and C23; `selftest.sh` gained `text-body` and `body-limit`, 22 of 22 caught.
+
+| Finding | Severity | Fix | Test |
+| --- | --- | --- | --- |
+| The reference decoded every response as UTF-8, so a binary body changed (4096 random bytes came back as 7402) | High | Bodies scrubbed as bytes; MUST NOT transcode (7.5) | G1, C22 |
+| No request body limit: a 64 MiB POST was held whole | High on a relay | `max_body` in the manifest, 413 `too-large` (6, 7.1) | G2, C23 |
+| A header-site value with CR or LF was taken and failed after its receipt | Medium | Refused at start (5.2) | G3 |
+| The DPoP replay cache walked every proof on each request: 130 us at 1,000 remembered, 496 us at 40,000 | Medium | Pruned from the front | G4 |
+| A quota kept one timestamp per request sent | Low | One counter | G5 |
+
+Open, for 1.x: the manifest on a relay answers without a grant; pending approvals are not capped and a denied
+request spends its budget; receipt durability (fsync) and whether a quota survives a restart are unstated;
+`Upgrade` and `CONNECT` are refused only by accident; `hours` has no time zone.
 
 ## Appendix A. Wire examples
 

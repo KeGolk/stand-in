@@ -27,6 +27,7 @@ export function prove({ key, method, url, chain, body, contentType = '', now = D
 export class ProofChecker {
   #seen = new Map()
   constructor({ window = 60, remember = 300 } = {}) { this.window = window; this.remember = remember }
+  get size() { return this.#seen.size }
 
   // Throws the reason unless the proof is fresh, unused, for this request, and signed by `holder`.
   check(proof, { holder, method, url, chain, body, contentType = '', now = Date.now() / 1000 }) {
@@ -40,7 +41,8 @@ export class ProofChecker {
     if (claims.rqh !== requestHash(method, url, body, contentType)) throw new Error('DPoP proof is for another query, body or content type')
     if (typeof claims.iat !== 'number' || Math.abs(now - claims.iat) > this.window) throw new Error('DPoP proof too old or from the future')
     if (typeof claims.jti !== 'string' || !claims.jti || claims.jti.length > 128) throw new Error('DPoP proof has no jti')
-    for (const [j, t] of this.#seen) if (now - t > this.remember) this.#seen.delete(j)
+    // Oldest first, by insertion: stop at the first one still remembered instead of walking them all on every proof.
+    for (const [j, t] of this.#seen) { if (now - t <= this.remember) break; this.#seen.delete(j) }
     if (this.#seen.has(claims.jti)) throw new Error('DPoP proof was already used')
     this.#seen.set(claims.jti, now)
   }
