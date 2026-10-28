@@ -12,6 +12,7 @@ export const REFUSALS = {
   'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
   'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
   'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
+  'upstream': 502,
 }
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
 const sha = b => createHash('sha256').update(b).digest('hex')
@@ -104,7 +105,7 @@ function keyPolicy(k) {
 }
 
 // What the approval card shows the user as the agent's words: no control, zero-width or bidi characters, 500 at most.
-const plainWords = s => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ').slice(0, 500)
+const plainWords = s => [...String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ')].slice(0, 500).join('')
 
 function withinHours(hours, at) {
   const p = String(hours).split('-').map(Number)
@@ -314,9 +315,13 @@ export class Gate {
     if (k.site.query !== undefined) {
       if (!p.query) return this.#refuse('handle-outside-site', `${name} goes only in the query parameter ${k.site.query}`, ctx)
       if (p.param !== `${k.site.query}=${k.site.prefix}${k.handle}`) return this.#refuse('site-shape', `the query must hold exactly ${k.site.query}=<handle>`, ctx)
+      // One parameter of that name: with a second one, which the upstream reads is up to the upstream.
+      const named = q => { try { return [...new URLSearchParams(q).keys()][0] } catch { return null } }
+      if (p.params.filter(x => named(x) === k.site.query).length !== 1) return this.#refuse('site-shape', `the query holds ${k.site.query} more than once`, ctx)
     } else {
       if (p.query || p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
       if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)
+      if (req.headers.filter(([x]) => x.toLowerCase() === k.site.header.toLowerCase()).length !== 1) return this.#refuse('site-shape', `${k.site.header} is sent more than once`, ctx)
     }
     if (!k.locations.includes(origin)) return this.#refuse('not-bound-here', `${name} is not bound to ${host}`, ctx)
     if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)

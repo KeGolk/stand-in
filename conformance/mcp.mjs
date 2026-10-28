@@ -26,6 +26,10 @@ writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
 const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'] })
 let stderr = ''
 child.stderr.on('data', d => { stderr += d })
+// If the server dies, say so with its exit status and how much it wrote to stderr; never the stderr itself, which a
+// broken server might fill with a value.
+let exited = null
+child.on('exit', (code, signal) => { exited = signal ?? code; console.log(`the server exited (${exited}) after ${stderr.length} bytes on stderr`) })
 const waiting = new Map(), seen = []
 let next = 1
 createInterface({ input: child.stdout }).on('line', l => { seen.push(l); try { const m = JSON.parse(l); waiting.get(m.id)?.(m); waiting.delete(m.id) } catch { /* judged below */ } })
@@ -96,7 +100,7 @@ for (const [id, title, fn] of cases) {
 child.kill(); up.stop()
 await new Promise(r => setTimeout(r, 100))
 const values = keys.map(k => k.value)
-const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks(work.read(config.receipts.path).toString(), values)
+const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks((() => { try { return work.read(config.receipts.path).toString() } catch { return '' } })(), values)
 const control = controlSeen
 console.log(`\nleak check: ${seen.length} lines from the server, stderr and receipts, hits ${leak ? 'FOUND' : 0}; positive control ${control ? 'found' : 'MISSING'}`)
 work.remove()

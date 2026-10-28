@@ -1,0 +1,501 @@
+package main
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Detail is a secret_use authorization detail, or the policy part of a key.
+type Detail struct {
+	Identifier string
+	Locations  []string
+	Actions    []string // empty: any
+	Paths      []string // empty: any
+	PerMinute  int64    // -1: not set
+	Quota      int64    // -1: not set
+	Hours      string   // "": not set
+	hs, he     int
+	Approval   int // 0 none, 1 writes, 2 each
+	limitsRaw  []byte
+	hasActions bool
+	hasPaths   bool
+}
+
+var approvalNames = []string{"none", "writes", "each"}
+
+type Site struct {
+	Query    string // set for a query site
+	Header   string // set for a header site
+	Template string
+	Prefix   string
+}
+
+func (s Site) isQuery() bool { return s.Query != "" }
+
+func (s Site) json() []byte {
+	if s.isQuery() {
+		return newObj().str("query", s.Query).str("prefix", s.Prefix).bytes()
+	}
+	return newObj().str("header", s.Header).str("template", s.Template).str("prefix", s.Prefix).bytes()
+}
+
+type Key struct {
+	Name    string
+	value   secret
+	Site    Site
+	Exp     int64
+	HasExp  bool
+	Note    string
+	HasNote bool
+	Policy  *Detail
+}
+
+type Config struct {
+	Audience     string
+	PublicURL    string
+	Relay        bool
+	Upstream     string // host:port
+	CustodianID  string
+	Custodian    *pubKey
+	ApproverURL  string
+	DeviceKeys   []*pubKey
+	ReceiptsPath string
+	ReceiptKey   []byte
+	HandleTTL    int64
+	Keys         []*Key
+	TestControl  bool
+}
+
+var (
+	nameRe   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	prefixRe = regexp.MustCompile(`^[A-Za-z0-9-]{0,16}[_-]?$`)
+	queryRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	hoursRe  = regexp.MustCompile(`^([0-9]{2})-([0-9]{2})$`)
+)
+
+// validOrigin checks an https origin: lowercase host, no path, no default port.
+func validOrigin(o string) bool {
+	if !strings.HasPrefix(o, "https://") {
+		return false
+	}
+	hp := o[len("https://"):]
+	h, ok := normHost(hp)
+	if !ok || h != hp {
+		return false
+	}
+	if i := strings.IndexByte(hp, ':'); i >= 0 && hp[i+1:] == "443" {
+		return false
+	}
+	return true
+}
+
+// normHost applies the section 7.4 step 1 host rule. It returns the
+// normalised host (with port when one was given).
+func normHost(raw string) (string, bool) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x21 || raw[i] > 0x7e {
+			return "", false
+		}
+	}
+	h := strings.ToLower(raw)
+	port := ""
+	if i := strings.IndexByte(h, ':'); i >= 0 {
+		port = h[i+1:]
+		h = h[:i]
+		if port == "" || len(port) > 5 {
+			return "", false
+		}
+		for j := 0; j < len(port); j++ {
+			if port[j] < '0' || port[j] > '9' {
+				return "", false
+			}
+		}
+		pn, _ := strconv.Atoi(port)
+		if pn < 1 || pn > 65535 {
+			return "", false
+		}
+	}
+	h = strings.TrimRight(h, ".")
+	if h == "" || h[0] == '.' {
+		return "", false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
+			return "", false
+		}
+	}
+	for _, l := range strings.Split(h, ".") {
+		if l == "" {
+			return "", false
+		}
+	}
+	if port != "" {
+		return h + ":" + port, true
+	}
+	return h, true
+}
+
+func parseHours(s string) (int, int, bool) {
+	m := hoursRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, 0, false
+	}
+	a, _ := strconv.Atoi(m[1])
+	b, _ := strconv.Atoi(m[2])
+	if a > 24 || b > 24 || a == b {
+		return 0, 0, false
+	}
+	return a, b, true
+}
+
+// parseDetail reads a secret_use detail (grant) or a key policy (isKey).
+// Unknown members are refused.
+func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
+	d := &Detail{PerMinute: -1, Quota: -1}
+	for k, v := range m {
+		switch k {
+		case "type":
+			if isKey {
+				return nil, fmt.Errorf("unknown member %q", k)
+			}
+			if s, _ := asStr(v); s != "secret_use" {
+				return nil, errors.New("type is not secret_use")
+			}
+		case "identifier":
+			if isKey {
+				return nil, fmt.Errorf("unknown member %q", k)
+			}
+			s, ok := asStr(v)
+			if !ok || s == "" {
+				return nil, errors.New("identifier")
+			}
+			d.Identifier = s
+		case "name", "value", "site", "exp", "note":
+			if !isKey {
+				return nil, fmt.Errorf("unknown member %q", k)
+			}
+		case "locations":
+			l, ok := asStrList(v)
+			if !ok || len(l) == 0 {
+				return nil, errors.New("locations")
+			}
+			for _, o := range l {
+				if !validOrigin(o) {
+					return nil, errors.New("a location is not an https origin")
+				}
+			}
+			d.Locations = l
+		case "actions":
+			l, ok := asStrList(v)
+			if !ok {
+				return nil, errors.New("actions")
+			}
+			for _, a := range l {
+				if !isToken(a) || strings.ToUpper(a) != a {
+					return nil, errors.New("an action is not an uppercase method")
+				}
+			}
+			d.Actions = l
+			d.hasActions = true
+		case "paths":
+			l, ok := asStrList(v)
+			if !ok {
+				return nil, errors.New("paths")
+			}
+			for _, p := range l {
+				if !strings.HasPrefix(p, "/") {
+					return nil, errors.New("a path does not start with /")
+				}
+				for i := 0; i < len(p); i++ {
+					if p[i] < 0x21 || p[i] > 0x7e {
+						return nil, errors.New("a path is not printable ASCII")
+					}
+				}
+			}
+			d.Paths = l
+			d.hasPaths = true
+		case "limits":
+			lm, ok := v.(map[string]any)
+			if !ok {
+				return nil, errors.New("limits")
+			}
+			for lk, lv := range lm {
+				switch lk {
+				case "per_minute":
+					n, ok := asInt(lv)
+					if !ok || n < 1 {
+						return nil, errors.New("limits.per_minute")
+					}
+					d.PerMinute = n
+				case "quota":
+					n, ok := asInt(lv)
+					if !ok || n < 1 {
+						return nil, errors.New("limits.quota")
+					}
+					d.Quota = n
+				case "hours":
+					s, ok := asStr(lv)
+					if !ok {
+						return nil, errors.New("limits.hours")
+					}
+					a, b, ok := parseHours(s)
+					if !ok {
+						return nil, errors.New("limits.hours")
+					}
+					d.Hours, d.hs, d.he = s, a, b
+				default:
+					return nil, fmt.Errorf("unknown limit %q", lk)
+				}
+			}
+		case "approval":
+			s, _ := asStr(v)
+			found := false
+			for i, n := range approvalNames {
+				if s == n {
+					d.Approval = i
+					found = true
+				}
+			}
+			if !found {
+				return nil, errors.New("approval")
+			}
+		default:
+			return nil, fmt.Errorf("unknown member %q", k)
+		}
+	}
+	if !isKey {
+		if _, ok := m["type"]; !ok {
+			return nil, errors.New("type missing")
+		}
+		if d.Identifier == "" {
+			return nil, errors.New("identifier missing")
+		}
+	}
+	if len(d.Locations) == 0 {
+		return nil, errors.New("locations missing")
+	}
+	d.limitsRaw = d.limitsJSON()
+	return d, nil
+}
+
+func (d *Detail) hasLimits() bool { return d.PerMinute >= 0 || d.Quota >= 0 || d.Hours != "" }
+
+func (d *Detail) limitsJSON() []byte {
+	o := newObj()
+	if d.PerMinute >= 0 {
+		o.num("per_minute", d.PerMinute)
+	}
+	if d.Quota >= 0 {
+		o.num("quota", d.Quota)
+	}
+	if d.Hours != "" {
+		o.str("hours", d.Hours)
+	}
+	return o.bytes()
+}
+
+func parseSite(v any) (Site, error) {
+	if v == nil {
+		return Site{Header: "Authorization", Template: "Bearer {secret}"}, nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return Site{}, errors.New("site is not an object")
+	}
+	var s Site
+	_, isQ := m["query"]
+	_, isH := m["header"]
+	if isQ == isH {
+		return Site{}, errors.New("site names neither or both of header and query")
+	}
+	for k, x := range m {
+		str, ok := asStr(x)
+		if !ok {
+			return Site{}, fmt.Errorf("site.%s", k)
+		}
+		switch k {
+		case "query":
+			if !queryRe.MatchString(str) {
+				return Site{}, errors.New("site.query")
+			}
+			s.Query = str
+		case "header":
+			if !isToken(str) || strings.HasPrefix(strings.ToLower(str), "sti-") {
+				return Site{}, errors.New("site.header")
+			}
+			s.Header = str
+		case "template":
+			if isQ {
+				return Site{}, errors.New("a query site has no template")
+			}
+			s.Template = str
+		case "prefix":
+			if !prefixRe.MatchString(str) {
+				return Site{}, errors.New("site.prefix")
+			}
+			s.Prefix = str
+		default:
+			return Site{}, fmt.Errorf("unknown site member %q", k)
+		}
+	}
+	if isH {
+		if _, has := m["template"]; !has {
+			if strings.EqualFold(s.Header, "authorization") {
+				s.Template = "Bearer {secret}"
+			} else {
+				s.Template = "{secret}"
+			}
+		}
+		if strings.Count(s.Template, "{secret}") != 1 {
+			return Site{}, errors.New("site.template must hold {secret} once")
+		}
+		for i := 0; i < len(s.Template); i++ {
+			if s.Template[i] < 0x20 || s.Template[i] == 0x7f {
+				return Site{}, errors.New("site.template")
+			}
+		}
+	}
+	return s, nil
+}
+
+func loadConfig(path string) (*Config, error) {
+	if path == "" {
+		return nil, errors.New("--config FILE is required")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.New("cannot read the config file")
+	}
+	m, err := parseObj(raw)
+	if err != nil {
+		return nil, errors.New("the config is not a JSON object")
+	}
+	c := &Config{}
+	c.Audience, _ = asStr(m["audience"])
+	c.Audience = strings.TrimRight(c.Audience, "/")
+	if c.Audience == "" {
+		return nil, errors.New("audience")
+	}
+	c.PublicURL, _ = asStr(m["public_url"])
+	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
+	if c.PublicURL == "" {
+		c.PublicURL = c.Audience
+	}
+	c.Relay, _ = m["relay"].(bool)
+	c.TestControl, _ = m["test_control"].(bool)
+	up, _ := asStr(m["upstream"])
+	if !strings.HasPrefix(up, "http://") {
+		return nil, errors.New("upstream must be http://host:port")
+	}
+	c.Upstream = strings.TrimRight(strings.TrimPrefix(up, "http://"), "/")
+	if cu, ok := m["custodian"].(map[string]any); ok {
+		c.CustodianID, _ = asStr(cu["id"])
+		k, err := parseJWK(cu["jwk"])
+		if err != nil {
+			return nil, errors.New("custodian.jwk: " + err.Error())
+		}
+		c.Custodian = k
+	}
+	if ap, ok := m["approver"].(map[string]any); ok {
+		c.ApproverURL, _ = asStr(ap["url"])
+		if dk, ok := ap["device_keys"].([]any); ok {
+			for _, x := range dk {
+				var jv any = x
+				if mm, ok := x.(map[string]any); ok {
+					if j, has := mm["jwk"]; has {
+						jv = j
+					}
+				}
+				k, err := parseJWK(jv)
+				if err != nil {
+					return nil, errors.New("approver.device_keys: " + err.Error())
+				}
+				c.DeviceKeys = append(c.DeviceKeys, k)
+			}
+		}
+	}
+	rc, ok := m["receipts"].(map[string]any)
+	if !ok {
+		return nil, errors.New("receipts")
+	}
+	c.ReceiptsPath, _ = asStr(rc["path"])
+	kh, _ := asStr(rc["key_hex"])
+	c.ReceiptKey, err = hex.DecodeString(kh)
+	if err != nil || len(c.ReceiptKey) < 32 || c.ReceiptsPath == "" {
+		return nil, errors.New("receipts.path or receipts.key_hex (at least 32 bytes)")
+	}
+	if t, has := m["handle_ttl"]; has {
+		n, ok := asInt(t)
+		if !ok || n < 0 {
+			return nil, errors.New("handle_ttl")
+		}
+		c.HandleTTL = n
+	}
+	kl, ok := m["keys"].([]any)
+	if !ok {
+		return nil, errors.New("keys")
+	}
+	seen := map[string]bool{}
+	for i, x := range kl {
+		km, ok := x.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("keys[%d] is not an object", i)
+		}
+		k, err := parseKey(km)
+		if err != nil {
+			return nil, fmt.Errorf("keys[%d]: %s", i, err.Error())
+		}
+		if seen[k.Name] {
+			return nil, fmt.Errorf("keys[%d]: duplicate name", i)
+		}
+		seen[k.Name] = true
+		c.Keys = append(c.Keys, k)
+	}
+	return c, nil
+}
+
+func parseKey(m map[string]any) (*Key, error) {
+	k := &Key{}
+	name, _ := asStr(m["name"])
+	if !nameRe.MatchString(name) {
+		return nil, errors.New("name")
+	}
+	k.Name = name
+	val, ok := asStr(m["value"])
+	if !ok || len([]rune(val)) < 8 {
+		return nil, errors.New("value missing or shorter than 8 characters")
+	}
+	k.value = secret(val)
+	site, err := parseSite(m["site"])
+	if err != nil {
+		return nil, err
+	}
+	k.Site = site
+	if e, has := m["exp"]; has && e != nil {
+		n, ok := asInt(e)
+		if !ok {
+			return nil, errors.New("exp")
+		}
+		k.Exp, k.HasExp = n, true
+	}
+	if n, has := m["note"]; has && n != nil {
+		s, ok := asStr(n)
+		if !ok {
+			return nil, errors.New("note")
+		}
+		k.Note, k.HasNote = s, true
+	}
+	d, err := parseDetail(m, true)
+	if err != nil {
+		return nil, err
+	}
+	d.Identifier = name
+	k.Policy = d
+	return k, nil
+}

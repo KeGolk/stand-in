@@ -293,3 +293,20 @@ test('S5 every detail of a link that allows a request applies, whatever their or
   assert.equal(out[0], out[1])
   assert.equal(out[0], 'approval-timeout:1')
 })
+
+// The clean-room implementation's spec defects (2026-10-28), where the reference had to change.
+
+test('D14 a second site header or a second query parameter of the site\'s name is refused', async () => {
+  const { gate, handle } = setup({ keys: [{ name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } }, { name: 'H', value: plant(), locations: ['https://h.example.com'] }] })
+  const m = handle('MAPS_KEY'), h = handle('H')
+  for (const path of [`/v?key=x&key=${m}`, `/v?key=${m}&key=x`, `/v?key=${m}&%6Bey=x`]) refused(await gate.decide(req({ host: 'maps.example.com', path })), 'site-shape')
+  for (const headers of [[['Authorization', `Bearer ${h}`], ['authorization', 'Bearer x']], [['Authorization', 'Bearer x'], ['Authorization', `Bearer ${h}`]]]) refused(await gate.decide(req({ host: 'h.example.com', path: '/v', headers })), 'site-shape')
+})
+
+test('D21 agent_says is cut at 500 code points, never inside a character', async () => {
+  let card
+  const { gate, handle } = setup({ approver: async c => { card = c; return { decision: 'deny' } }, keys: [{ name: 'K', value: plant(), locations: ['https://k.example.com'], approval: 'each' }] })
+  await gate.decide(req({ host: 'k.example.com', path: '/v', headers: [['Authorization', `Bearer ${handle('K')}`]], reason: '\u{1F600}'.repeat(600) }))
+  assert.equal([...card.agent_says].length, 500)
+  truthy(!/[\ud800-\udbff]$/.test(card.agent_says), 'cut inside a character')
+})

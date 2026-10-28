@@ -1,0 +1,352 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+type Link struct {
+	id       string // SHA-256 hex of the signing input
+	signIn   string
+	iss, sub string
+	aud      string
+	jti      string
+	iat, exp int64
+	depth    int64
+	maxDepth int64
+	par      string
+	cnf      *pubKey
+	details  []*Detail
+}
+
+var grantClaims = map[string]bool{"iss": true, "sub": true, "aud": true, "iat": true, "exp": true, "jti": true,
+	"cnf": true, "depth": true, "max_depth": true, "par": true, "authorization_details": true}
+
+const thumbURN = "urn:ietf:params:oauth:jwk-thumbprint:sha-256:"
+
+// verifyChain verifies a grant chain against the anchor (section 5.4).
+func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
+	if len(grant) > 16384 {
+		return nil, errors.New("grant over 16384 bytes")
+	}
+	parts := strings.Split(grant, "~")
+	if len(parts) > 5 || len(parts) == 0 {
+		return nil, errors.New("grant has more than 5 links")
+	}
+	var links []*Link
+	jtis := map[string]bool{}
+	for i, p := range parts {
+		j, err := parseJWS(p)
+		if err != nil {
+			return nil, fmt.Errorf("link %d: %v", i, err)
+		}
+		if j.typ() != "sti-grant+jwt" {
+			return nil, fmt.Errorf("link %d: typ", i)
+		}
+		for k := range j.header {
+			if k != "typ" && k != "alg" && k != "kid" {
+				return nil, fmt.Errorf("link %d: header member %q", i, k)
+			}
+		}
+		var signer *pubKey
+		if i == 0 {
+			if sp.cfg.Custodian == nil {
+				return nil, errors.New("no trust anchor is configured")
+			}
+			signer = sp.cfg.Custodian
+		} else {
+			signer = links[i-1].cnf
+		}
+		if !j.verify(signer) {
+			return nil, fmt.Errorf("link %d: signature", i)
+		}
+		c := j.claims
+		for k := range c {
+			if !grantClaims[k] {
+				return nil, fmt.Errorf("link %d: unknown claim %q", i, k)
+			}
+		}
+		l := &Link{id: sha256hex([]byte(j.signingInput)), signIn: j.signingInput}
+		var ok bool
+		if l.iss, ok = asStr(c["iss"]); !ok {
+			return nil, fmt.Errorf("link %d: iss", i)
+		}
+		if l.sub, ok = asStr(c["sub"]); !ok || l.sub == "" {
+			return nil, fmt.Errorf("link %d: sub", i)
+		}
+		if l.aud, ok = asStr(c["aud"]); !ok || l.aud != sp.cfg.Audience {
+			return nil, fmt.Errorf("link %d: aud", i)
+		}
+		if l.jti, ok = asStr(c["jti"]); !ok || l.jti == "" || jtis[l.jti] {
+			return nil, fmt.Errorf("link %d: jti", i)
+		}
+		jtis[l.jti] = true
+		if l.iat, ok = asInt(c["iat"]); !ok {
+			return nil, fmt.Errorf("link %d: iat", i)
+		}
+		if l.exp, ok = asInt(c["exp"]); !ok {
+			return nil, fmt.Errorf("link %d: exp", i)
+		}
+		if l.exp-l.iat > 3600 || l.exp <= now || l.iat > now+60 || l.exp < l.iat {
+			return nil, fmt.Errorf("link %d: lifetime", i)
+		}
+		if l.depth, ok = asInt(c["depth"]); !ok {
+			return nil, fmt.Errorf("link %d: depth", i)
+		}
+		if l.maxDepth, ok = asInt(c["max_depth"]); !ok || l.maxDepth < 0 {
+			return nil, fmt.Errorf("link %d: max_depth", i)
+		}
+		if l.depth > l.maxDepth {
+			return nil, fmt.Errorf("link %d: depth above max_depth", i)
+		}
+		cnf, ok := c["cnf"].(map[string]any)
+		if !ok || len(cnf) != 1 {
+			return nil, fmt.Errorf("link %d: cnf", i)
+		}
+		if l.cnf, err = parseJWK(cnf["jwk"]); err != nil {
+			return nil, fmt.Errorf("link %d: cnf.jwk", i)
+		}
+		ad, ok := c["authorization_details"].([]any)
+		if !ok || len(ad) == 0 {
+			return nil, fmt.Errorf("link %d: authorization_details", i)
+		}
+		for _, x := range ad {
+			m, ok := x.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("link %d: detail", i)
+			}
+			d, err := parseDetail(m, false)
+			if err != nil {
+				return nil, fmt.Errorf("link %d: detail: %v", i, err)
+			}
+			l.details = append(l.details, d)
+		}
+		parV, hasPar := c["par"]
+		if i == 0 {
+			if l.iss != sp.cfg.CustodianID {
+				return nil, errors.New("root iss")
+			}
+			if l.depth != 0 {
+				return nil, errors.New("root depth")
+			}
+			if hasPar {
+				return nil, errors.New("root has par")
+			}
+		} else {
+			pa := links[i-1]
+			if l.iss != thumbURN+pa.cnf.thumb {
+				return nil, fmt.Errorf("link %d: iss is not the parent's key", i)
+			}
+			if s, ok := asStr(parV); !ok || s != sha256b64u([]byte(pa.signIn)) {
+				return nil, fmt.Errorf("link %d: par", i)
+			}
+			if l.aud != pa.aud {
+				return nil, fmt.Errorf("link %d: aud", i)
+			}
+			if l.iat < pa.iat || l.exp > pa.exp {
+				return nil, fmt.Errorf("link %d: outlives or predates its parent", i)
+			}
+			if l.depth != pa.depth+1 || l.maxDepth != pa.maxDepth {
+				return nil, fmt.Errorf("link %d: depth", i)
+			}
+			for _, d := range l.details {
+				narrow := false
+				for _, pd := range pa.details {
+					if narrower(d, pd) {
+						narrow = true
+						break
+					}
+				}
+				if !narrow {
+					return nil, fmt.Errorf("link %d: a detail widens its parent", i)
+				}
+			}
+		}
+		links = append(links, l)
+	}
+	return links, nil
+}
+
+func subset(a, b []string) bool {
+	set := map[string]bool{}
+	for _, x := range b {
+		set[x] = true
+	}
+	for _, x := range a {
+		if !set[x] {
+			return false
+		}
+	}
+	return true
+}
+
+// pathCovers says whether scope p covers path x, by whole segments.
+func pathCovers(p, x string) bool {
+	if strings.HasSuffix(p, "/") {
+		return strings.HasPrefix(x, p)
+	}
+	return x == p || strings.HasPrefix(x, p+"/")
+}
+
+func narrower(c, p *Detail) bool {
+	if c.Identifier != p.Identifier {
+		return false
+	}
+	if !subset(c.Locations, p.Locations) {
+		return false
+	}
+	if len(p.Actions) > 0 {
+		if len(c.Actions) == 0 || !subset(c.Actions, p.Actions) {
+			return false
+		}
+	}
+	if len(p.Paths) > 0 {
+		if len(c.Paths) == 0 {
+			return false
+		}
+		for _, cp := range c.Paths {
+			ok := false
+			for _, pp := range p.Paths {
+				if pathCovers(pp, cp) {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				return false
+			}
+		}
+	}
+	if p.PerMinute >= 0 && (c.PerMinute < 0 || c.PerMinute > p.PerMinute) {
+		return false
+	}
+	if p.Quota >= 0 && (c.Quota < 0 || c.Quota > p.Quota) {
+		return false
+	}
+	if p.Hours != "" && c.Hours != p.Hours {
+		return false
+	}
+	if c.Approval < p.Approval {
+		return false
+	}
+	return true
+}
+
+// allows says whether a detail allows this origin, method and path.
+func (d *Detail) allows(origin, method, path string) bool {
+	found := false
+	for _, o := range d.Locations {
+		if o == origin {
+			found = true
+		}
+	}
+	if !found {
+		return false
+	}
+	if len(d.Actions) > 0 {
+		ok := false
+		for _, a := range d.Actions {
+			if a == method {
+				ok = true
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	if len(d.Paths) > 0 {
+		ok := false
+		for _, p := range d.Paths {
+			if pathCovers(p, path) {
+				ok = true
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+type proofInput struct {
+	proof  string
+	method string
+	htu    string // expected
+	grant  string
+	rqh    string // expected
+}
+
+// verifyProof checks a DPoP proof against the leaf link (section 7.2).
+func (sp *SwapPoint) verifyProof(in proofInput, leaf *Link, now int64) error {
+	j, err := parseJWS(in.proof)
+	if err != nil {
+		return err
+	}
+	if j.typ() != "dpop+jwt" {
+		return errors.New("proof typ")
+	}
+	k, err := parseJWK(j.header["jwk"])
+	if err != nil {
+		return errors.New("proof jwk")
+	}
+	if k.thumb != leaf.cnf.thumb {
+		return errors.New("proof is not by the leaf's key")
+	}
+	if !j.verify(leaf.cnf) {
+		return errors.New("proof signature")
+	}
+	c := j.claims
+	if s, _ := asStr(c["htm"]); s != in.method {
+		return errors.New("htm")
+	}
+	htu, _ := asStr(c["htu"])
+	if !sameHTU(htu, in.htu) {
+		return errors.New("htu")
+	}
+	iat, ok := asInt(c["iat"])
+	if !ok || iat > now+60 || iat < now-60 {
+		return errors.New("proof iat")
+	}
+	jti, ok := asStr(c["jti"])
+	if !ok || jti == "" || len(jti) > 128 {
+		return errors.New("proof jti")
+	}
+	if s, _ := asStr(c["ath"]); s != sha256b64u([]byte(in.grant)) {
+		return errors.New("ath")
+	}
+	if s, _ := asStr(c["rqh"]); s != in.rqh {
+		return errors.New("rqh")
+	}
+	if t, seen := sp.proofJTIs[jti]; seen && t > now-300 {
+		return errors.New("proof replayed")
+	}
+	sp.proofJTIs[jti] = now
+	if len(sp.proofJTIs) > 50000 {
+		for k, t := range sp.proofJTIs {
+			if t <= now-300 {
+				delete(sp.proofJTIs, k)
+			}
+		}
+	}
+	return nil
+}
+
+// sameHTU compares scheme and host case-insensitively, the rest exactly.
+func sameHTU(got, want string) bool {
+	split := func(u string) (string, string, string, bool) {
+		i := strings.Index(u, "://")
+		if i < 0 {
+			return "", "", "", false
+		}
+		rest := u[i+3:]
+		j := strings.IndexByte(rest, '/')
+		if j < 0 {
+			return u[:i], rest, "", true
+		}
+		return u[:i], rest[:j], rest[j:], true
+	}
+	gs, gh, gp, ok1 := split(got)
+	ws, wh, wp, ok2 := split(want)
+	return ok1 && ok2 && strings.EqualFold(gs, ws) && strings.EqualFold(gh, wh) && gp == wp
+}

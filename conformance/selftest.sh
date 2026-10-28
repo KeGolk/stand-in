@@ -30,6 +30,7 @@ mutate php-names      gate.mjs  's/return n\.replace\(\/\[ \.\[\]\/g, \x27_\x27\
 mutate key-policy     gate.mjs  's/^      keyPolicy\(k\)$/      void k/m'
 mutate first-detail   gate.mjs  's/for \(const \[ld, i\] of lds\) linked\.push/for (const [ld, i] of lds.slice(0, 1)) linked.push/'
 mutate no-range-drop  gate.mjs  's/ \&\& !\/\^\(range\|if-range\)\$\/i\.test\(h\)//'
+mutate one-site       gate.mjs  's/\.length !== 1\) return this\.#refuse\(\x27site-shape\x27, `\$\{k\.site\.header\} is sent more than once`/.length > 9) return this.#refuse(\x27site-shape\x27, `${k.site.header} is sent more than once`/'
 mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\)/this.window = seen.slice(-(this.keep + 1))/'
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.

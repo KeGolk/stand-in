@@ -109,6 +109,15 @@ export function cases(ctx) {
       const xk = await A.call('GET', '/api.example.com/v1/x', { headers: { 'x-api-key': await A.handle('X_KEY') } })
       check(xk.status === 200, `a header site other than Authorization: got ${xk.status} ${xk.refusal}`)
     }],
+    ['C4d', 'a second site header next to the one with the handle is refused', async () => {
+      up.clear()
+      const h = await A.handle('GITHUB_TOKEN')
+      for (const order of [[`Authorization: Bearer ${h}`, 'Authorization: Bearer other'], ['Authorization: Bearer other', `Authorization: Bearer ${h}`]]) {
+        const r = await raw(A.url, 'GET /api.github.com/user HTTP/1.1', order)
+        check(r.refusal === 'site-shape', `two Authorization headers: got ${r.status} ${r.refusal}`)
+      }
+      check(up.seen.length === 0, 'something reached the upstream')
+    }],
     ['C4q', 'a query-parameter site: the handle only as its one whole parameter, the value only there', async () => {
       const m = await A.handle('MAPS_KEY')
       up.clear()
@@ -117,7 +126,7 @@ export function cases(ctx) {
       const got = new URLSearchParams(up.seen[0].target.split('?')[1])
       check(got.get('key') === ctx.values.MAPS_KEY && got.get('q') === 'paris', 'the value did not take exactly the handle\'s place')
       check(!up.seen[0].headers.some(h => h.includes(ctx.values.MAPS_KEY)), 'the value also went into a header')
-      for (const [t, code, headers] of [[`/v1/geo?q=${m}`, 'site-shape'], [`/v1/${m}`, 'handle-outside-site'], ['/v1/geo', 'handle-outside-site', bearer(m)]]) {
+      for (const [t, code, headers] of [[`/v1/geo?q=${m}`, 'site-shape'], [`/v1/geo?key=x&key=${m}`, 'site-shape'], [`/v1/geo?key=${m}&key=x`, 'site-shape'], [`/v1/${m}`, 'handle-outside-site'], ['/v1/geo', 'handle-outside-site', bearer(m)]]) {
         up.clear()
         const r = await A.call('GET', `/maps.example.com${t}`, { headers: headers ?? {} })
         check(r.refusal === code && up.seen.length === 0, `${code}: got ${r.status} ${r.refusal}`)
@@ -190,6 +199,7 @@ export function cases(ctx) {
       const q = []
       for (let i = 0; i < 3; i++) q.push(await A.call('GET', '/quota.example.com/x', { headers: bearer(await A.handle('QUOTA_KEY')) }))
       check(q[0].status === 200 && q[1].status === 200 && q[2].status === 429 && q[2].refusal === 'quota', `quota: ${q.map(r => r.status).join(',')}`)
+      check(/^\d+$/.test(q[2].headers.get('retry-after') ?? ''), 'a quota 429 has no Retry-After in seconds')
     }],
     ['C8', 'hours are the swap point\'s local hours; an expired key is refused', async () => {
       const day = new Date(); day.setUTCHours(0, 0, 0, 0)
@@ -199,6 +209,10 @@ export function cases(ctx) {
         check(night.refusal === 'outside-hours', `03:00: got ${night.status} ${night.refusal}`)
         const work = await at(10, 'HOURS_KEY', 'hours.example.com')
         check(work.status === 200, `10:00: got ${work.status} ${work.refusal}`)
+        const first = await at(9, 'HOURS_KEY', 'hours.example.com')
+        check(first.status === 200, `09:00, the start hour: got ${first.status} ${first.refusal}`)
+        const end = await at(17, 'HOURS_KEY', 'hours.example.com')
+        check(end.refusal === 'outside-hours', `17:00, the end hour, is outside 09-17: got ${end.status} ${end.refusal}`)
         const late = await at(24 * 3, 'EXP_KEY', 'exp.example.com')
         check(late.refusal === 'expired', `after the key's exp: got ${late.status} ${late.refusal}`)
       } finally { await A.control('clock', { now: Date.now() / 1000 }) }
@@ -242,8 +256,10 @@ export function cases(ctx) {
     }],
     ['C10', 'remote: a grant chain plus a DPoP proof; replay, wrong key, other path, other grant, forged root, other audience, expired', async () => {
       const g = root()
+      up.clear()
       const ok = await remote(A, g)
       check(ok.status === 200, `a valid remote call: ${ok.status} ${ok.refusal}`)
+      check(!up.seen[0]?.headers.some((h, i) => i % 2 === 0 && /^(dpop|sti-grant)$/i.test(h)), 'the proof or the grant went upstream')
       const proof = prove({ key: g.key, method: 'GET', url: `${A.publicURL}/grant.example.com/v1/items`, chain: g.chain })
       check((await remote(A, { ...g, proof })).status === 200, 'a fresh proof was refused')
       check((await remote(A, { ...g, proof })).refusal === 'consumer-proof', 'a replayed proof was accepted')
@@ -331,6 +347,8 @@ export function cases(ctx) {
       check(m.keys.length === Object.keys(ctx.values).length, 'a key is missing from the manifest')
       check(m.keys.every(k => k.handle && k.base_url === `${A.audience}/${k.locations[0].slice(8)}` && /^E[0-3]$/.test(k.exposure)), 'a key lacks its handle, base_url or exposure')
       check(m.receipt_jwk?.kty === 'EC', 'no receipt_jwk')
+      check(m.stand_in === '1.0' && m.audience === A.audience, 'stand_in or audience is wrong')
+      check(m.keys.every(k => k.name && Array.isArray(k.locations) && k.site && Array.isArray(k.actions) && Array.isArray(k.paths) && k.limits && typeof k.limits === 'object' && ['none', 'writes', 'each'].includes(k.approval)), 'a key lacks one of name, locations, site, actions, paths, limits, approval')
     }],
     ['C14', 'handles: syntax, checksum, unique, not derived from the value, new on rotation', async () => {
       const m = await A.manifest()
@@ -490,7 +508,7 @@ export function cases(ctx) {
         const name = pick(names), k = keys[name], near = rnd() < 0.5
         const hv = k.site.prefix + k.handle
         const where = pick(['site', 'site', 'site', 'other', 'lower'])
-        const headers = where === 'site' ? { [k.site.header]: k.site.template.replace('{secret}', hv) } : where === 'other' ? { 'x-token': hv } : { [k.site.header.toLowerCase()]: k.site.template.replace('{secret}', hv).toLowerCase() }
+        const headers = where === 'site' ? { [k.site.header]: k.site.template.replace('{secret}', hv) } : where === 'other' ? { 'x-token': hv } : { [k.site.header.toLowerCase()]: k.site.template.toLowerCase().replace('{secret}', hv) }
         if (rnd() < 0.1) headers['x-http-method-override'] = 'DELETE'
         const host = near && rnd() < 0.8 ? own[name][0] : pick(hosts), target = near && rnd() < 0.6 ? own[name][1] : pick(targets)
         await A.call(pick(['GET', 'GET', 'POST', 'DELETE']), `/${host}${target}`, { headers, body: rnd() < 0.2 ? '{"a":1}' : undefined, quiet: true })
@@ -506,9 +524,9 @@ export function cases(ctx) {
           const k = keys[name]
           check(at.length === 1 && at[0] === k.site.header.toLowerCase(), `${name} went outside its site`)
           check(k.locations.includes(`https://${rec.host}`), `${name} went to a host it is not bound to`)
-          check(!k.actions.length || k.actions.includes(rec.method), `${name} went out with a method outside its scope`)
+          check(!k.actions?.length || k.actions.includes(rec.method), `${name} went out with a method outside its scope`)
           const p = rec.target.split('?')[0]
-          check(!k.paths.length || k.paths.some(s => p === s || p.startsWith(s.endsWith('/') ? s : s + '/')), `${name} went out on a path outside its scope`)
+          check(!k.paths?.length || k.paths.some(s => p === s || p.startsWith(s.endsWith('/') ? s : s + '/')), `${name} went out on a path outside its scope`)
         }
       }
       check(carried > 100, `the generator reached too few forwards with a value (${carried})`)

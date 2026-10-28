@@ -2,6 +2,7 @@
 // transparent route an unmodified SDK reaches through its base-URL setting (Stand-in section 7.1).
 import { createServer } from 'node:http'
 import { StreamScrub } from './scrub.mjs'
+import { refusal } from './gate.mjs'
 
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'host', 'content-length'])
 
@@ -61,7 +62,10 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
     }
 
     let up
-    try { up = await sendUpstream(d.forward, { method: req.method, body, dial }) } catch { return send(502, { 'content-type': 'text/plain' }, 'upstream unreachable') }
+    try { up = await sendUpstream(d.forward, { method: req.method, body, dial }) } catch {
+      const { refuse } = refusal('upstream', 'the upstream did not answer; the receipt says the request was sent')
+      return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
+    }
     const out = responseHeaders(gate, up, d.forward.name)
     // Streamed through the scrub: nothing is buffered beyond the held-back tail. If a value turns up readable, the
     // stream is cut where it stands; nothing that went out held a form.
