@@ -1,8 +1,22 @@
-# Stand-in 0.2
+# Stand-in 1.0 (candidate)
 
-Draft, private, 2026-10-28. Working name. 0.2 adds signed approvals, one grant per agent, revocation, shared
-budgets and handle expiry, and closes the findings of the 0.1 adversarial review (section 16). Reference implementation: Hushporter (gate, relay, MCP server). Proof of
-concept and conformance cases: `protocol/poc/` (Node 22, no dependencies, no keychain).
+Private draft, 2026-10-28. Stays private with the Hushporter repository until Ivan says otherwise.
+
+## 0. Status
+
+This is the 1.0 candidate. It freezes when all of these hold, and section 0 will then say so:
+
+- every question in section 14 decided (done);
+- the black-box suite (section 11) judges the reference `CONFORMS`, and judges a second implementation, written from
+  this text alone, `CONFORMS` too;
+- `selftest.sh` shows every broken copy of the reference failing the suite;
+- a second independent security review finds nothing left open;
+- the planted-value leak check passes over everything the suite produced, with its positive control.
+
+Reference implementation: `protocol/poc/` (Node 22, no dependencies, no keychain). Hushporter's gate is the product
+implementation; section 12 says where it stands. Changes since 0.2: the name, query sites, Content-Type in `rqh`,
+the MCP binding, custodian statements for revocation and device keys, receipt exports, streamed scrub, the harness
+interface, and the second review's fixes (section 16).
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in BCP 14 (RFC 2119, RFC 8174).
 
@@ -101,35 +115,55 @@ the value, and side channels in response timing or size.
 
 ## 5. Objects
 
+Encodings used throughout: base64url is RFC 4648 section 5 with no padding. "SHA-256 hex" is lowercase hex. JSON
+arrays that are hashed are serialised with no whitespace and strings escaped as ECMAScript `JSON.stringify` does;
+for arrays of strings that is the same byte string as JCS (RFC 8785). Times are integer seconds since the epoch.
+
 ### 5.1 Handle
 
 ```
 handle  = "sti1_" name "_" random check
 name    = UPALPHA *63( UPALPHA / DIGIT / "_" )
-random  = 24base62        ; from a CSPRNG, unbiased (about 143 bits)
-check   = 6base62         ; base62 of (first 8 bytes of SHA-256("sti1_" name "_" random), big endian) mod 62^6
-base62  = UPALPHA / LOALPHA / DIGIT
+random  = 24base62        ; from a CSPRNG, each character uniform over the alphabet (about 143 bits)
+check   = 6base62         ; see below
+base62  = the alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", index 0 to 61
 ```
 
-- A swap point MUST mint handles itself, per run or per grant, and MUST NOT derive them from the value.
-- A handle is not a secret. Logs and transcripts MAY hold it. Scanners SHOULD skip it:
-  `(?<![A-Za-z0-9])sti1_[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])`, with the check verified.
-- Hushporter's current form `hp_NAME_<24>` is Stand-in's legacy form. A conforming Hushporter accepts both during
-  migration.
+`check` is the first 8 bytes of SHA-256 over the ASCII string `"sti1_" name "_" random`, read as an unsigned big
+endian integer, taken modulo 62^6 and written as six base62 digits, most significant first. In text, a handle is
+the match of
 
-### 5.2 Site
-
-Where the handle goes and what the swap point puts there. 0.1 defines one kind, a header:
-
-```json
-{ "header": "Authorization", "template": "Bearer {secret}", "prefix": "sk-proj-" }
+```
+(?<![A-Za-z0-9])sti1_([A-Z][A-Z0-9_]{0,63})_([A-Za-z0-9]{24})([A-Za-z0-9]{6})(?![A-Za-z0-9])
 ```
 
-The consumer sends `template` with `{secret}` replaced by `prefix` + handle, exactly. The swap point sends
-`template` with `{secret}` replaced by the value. `prefix` (up to 16 characters) exists only so an SDK that checks a
-key's shape accepts the handle. Signers and minters (SigV4, HMAC, OAuth refresh, GitHub App, Cloudflare child
-tokens) are site processors: the consumer's request names the handle in the same site and the swap point computes
-what goes upstream. Their details follow Hushporter's grant fields and are not normative in 0.1.
+The last 30 characters are `random` and `check`; everything between `sti1_` and the final `_` is the name. A match
+whose check is wrong is still treated as a handle when deciding where handles are (section 7.4 step 3), and is
+`unknown-handle` when looked up.
+
+- A swap point MUST mint handles itself and MUST NOT derive them from the value.
+- A handle is not a secret. Logs and transcripts MAY hold it. Secret scanners SHOULD skip matches whose check holds.
+- Hushporter's `hp_NAME_<24>` is a legacy form. An implementation MAY accept it during migration; it is not part of
+  Stand-in.
+
+### 5.2 Sites
+
+Where the handle goes in a request, and so where the swap point puts the value. There are two kinds.
+
+Header site: `{ "header": "Authorization", "template": "Bearer {secret}", "prefix": "" }`. The consumer sends the
+header with `template`, `{secret}` replaced by `prefix` and the handle. The swap point removes that header and sends
+it again with `{secret}` replaced by the value. The default site is the one shown.
+
+Query site: `{ "query": "key", "prefix": "" }`. The consumer puts the handle (after `prefix`) as the whole value of
+that one query parameter. The swap point replaces that parameter's value with the percent-encoded value
+(`encodeURIComponent`) and leaves every other byte of the target as it was.
+
+`prefix` is up to 16 characters `[A-Za-z0-9-]` with an optional final `_` or `-`, so an SDK that checks a key's
+shape (`sk-proj-`, `ghp_`) accepts the handle. A query parameter name is 1 to 64 characters `[A-Za-z0-9_.-]`.
+
+Signers and minters (SigV4, HMAC, OAuth refresh, GitHub App, Cloudflare child tokens) are site processors: the
+request names the handle in a site and the swap point computes what goes upstream. They are outside 1.0 and are
+described in Hushporter's grant fields.
 
 ### 5.3 The `secret_use` authorization detail (RFC 9396)
 
@@ -147,48 +181,72 @@ what goes upstream. Their details follow Hushporter's grant fields and are not n
 
 | Member | Meaning |
 | --- | --- |
-| `identifier` | Key name (RFC 9396 common field) |
-| `locations` | `https://` origins, no path; required, at least one (RFC 9396 common field) |
-| `actions` | HTTP methods; empty means any (RFC 9396 common field) |
-| `paths` | Path scopes, matched by whole segments: `/user` covers `/user` and `/user/repos`, never `/users/x`; a scope ending in `/` covers what is below it; empty means any; requests to a scoped key must have plain paths |
-| `limits.per_minute`, `limits.quota` | Rolling minute rate, and total requests for the life of the key or link that sets them |
-| `limits.hours` | Local hours `HH-HH`, may wrap midnight |
-| `approval` | `none`, `writes` (every non-safe method) or `each` |
+| `identifier` | Key name (RFC 9396 common field); required |
+| `locations` | `https://` origins, lowercase host, no path, no default port; at least one (RFC 9396 common field) |
+| `actions` | HTTP methods, uppercase; empty or absent means any |
+| `paths` | Path scopes, matched by whole segments: `/user` covers `/user` and `/user/repos`, never `/users/x`; a scope ending in `/` covers what is below it; empty or absent means any |
+| `limits.per_minute` | At most this many requests in any rolling 60 seconds |
+| `limits.quota` | At most this many requests in the life of the key or the grant link that sets it |
+| `limits.hours` | `"HH-HH"`, integers 0 to 24, start not equal to end, in the swap point's local time; a start above the end wraps midnight |
+| `approval` | `none` (default), `writes` (every method but GET, HEAD and OPTIONS) or `each` |
 
-Unknown members MUST be refused, never ignored (closed world), so a widening cannot be smuggled in.
+The same members describe a key's own policy in the custodian (a key adds `name`, `site`, `exp` and `note`). Unknown
+members, and unknown members of `limits`, MUST be refused, never ignored, so a widening cannot be smuggled in.
 
-Budgets are shared down a chain. A request is counted against the key's own limits and against the limits of
-every link of its grant, and only if all of them have room; then all are charged at once. So ten sub-agents with a
+Budgets are shared down a chain. A request counts against the key's own limits and against the limits of every link
+of its grant. It passes only if all of them have room, and then all are charged at once. So ten sub-agents with a
 quota of 10 each spend at most their parent's quota between them, a holder cannot reset a quota by deriving a child
-for its own key, and a request one link refuses spends nothing from the others.
+for its own key, and a request one link refuses spends nothing from the others. A request is charged when it passes
+the limit checks (section 7.4 step 8); a refusal later on, at approval, does not give the charge back.
 
 ### 5.4 Grant (remote consumers)
 
-A grant is a chain of ES256 compact JWS, root first, joined by `~`, at most 5 links and 16 KiB. Header
+A grant is a chain of ES256 compact JWS, root first, joined by `~`, at most 5 links and 16384 bytes. Header
 `{"typ":"sti-grant+jwt","alg":"ES256"}`. Claims:
 
 | Claim | Root | Child |
 | --- | --- | --- |
-| `iss` | custodian id | `urn:ietf:params:oauth:jwk-thumbprint:sha-256:` + thumbprint of the parent's `cnf.jwk` |
-| `sub` | the agent this grant is for, required | the sub-agent, required; shown on approval cards and in receipts |
-| `aud` | the swap point's public URL | same as parent |
-| `iat`, `exp`, `jti` | integer `iat`; `exp - iat` at most 3600 | the same, `iat` not before the parent's, `exp` not after it |
+| `iss` | the custodian id | `urn:ietf:params:oauth:jwk-thumbprint:sha-256:` and the RFC 7638 thumbprint of the parent's `cnf.jwk` |
+| `sub` | the agent this grant is for, required | the sub-agent, required |
+| `aud` | the swap point's audience | the same |
+| `iat`, `exp` | integers; `exp - iat` at most 3600; `exp` in the future and `iat` at most 60 s ahead of the swap point's clock | the same; `iat` not before the parent's; `exp` not after the parent's |
+| `jti` | unique string | unique string, not repeated in the chain |
 | `cnf.jwk` | the holder's P-256 public key | the child holder's key |
-| `depth`, `max_depth` | 0, chosen by the custodian | parent + 1, same `max_depth`, never above it |
-| `par` | absent | base64url SHA-256 of the parent's JWS signing input |
-| `authorization_details` | `secret_use` details | each one equal to or narrower than one of the parent's |
+| `depth`, `max_depth` | 0, chosen by the custodian | parent's `depth` + 1, the same `max_depth`, `depth` never above it |
+| `par` | absent | base64url SHA-256 of the parent's JWS signing input (the ASCII `header.payload`) |
+| `authorization_details` | `secret_use` details | each equal to or narrower than one of the parent's |
 
-The root is signed by the custodian's key; each child by the private key of its parent's `cnf.jwk`. A holder
-narrows offline. A child detail is narrower when it has the same `identifier`, its `locations` are a subset, its
-`actions` are a subset (any non-empty set when the parent's is empty), each of its `paths` is covered by one of the
-parent's (segment match), each limit the parent sets is set and not larger, `hours` is unchanged when set, and `approval` is at least
-as strict. The swap point MUST verify every link against its one trust anchor and MUST also apply the custodian's own
-policy for the key: a grant only ever narrows.
+The root is signed by the custodian's key, the trust anchor the swap point is configured with. Each child is signed
+by the private key of its parent's `cnf.jwk`. A child detail is narrower when it has the same `identifier`; its
+`locations` are a subset; its `actions` are a subset (any non-empty set when the parent's is empty); each of its
+`paths` is covered by one of the parent's (any non-empty set when the parent's is empty); every limit the parent sets
+is set and not larger; `hours` is unchanged when set; and `approval` is at least as strict. The swap point MUST
+verify every link against its one anchor and MUST also apply the custodian's own policy for the key: a grant only
+ever narrows. Only ES256 is accepted; the signing key comes from the anchor or the parent link, never from a JWS
+header.
 
-One grant per agent: a custodian issues each consumer its own root with its own `sub` and key, never one shared by
-all of a person's agents. Revocation is by `jti`: a revoked link refuses itself and every chain that contains it, at
-once. A swap point MAY cache a verified chain by its SHA-256 until its earliest `exp`, but MUST check every link's
-`jti` against the revocation list on every request.
+One grant per agent: a custodian issues each consumer its own root, with its own `sub` and key, never one shared by
+all of a person's agents. A swap point MAY cache a verified chain by its SHA-256 until its earliest `exp`, and MUST
+still check every link's `jti` against its revocation set on every request.
+
+### 5.5 Custodian statements
+
+The custodian changes what a running swap point trusts with signed statements, sent as the body of
+`POST {swap point}/.well-known/stand-in/statements`. Each is an ES256 compact JWS by the trust anchor with claims
+`iss` (the custodian id), `aud` (the swap point's audience), `iat` (within 300 seconds of the swap point's clock) and
+`seq` (an integer above the last `seq` taken for that type). The answer is 200 `{"taken": "<typ>"}`, or 400 with a
+problem object of type `bad-statement`.
+
+| `typ` | Further claims | Effect |
+| --- | --- | --- |
+| `sti-revocation+jwt` | `revoked`: a list of grant `jti` | Adds them to the revocation set. A revoked link refuses itself and every chain that contains it, at once |
+| `sti-devices+jwt` | `devices`: a list of `{ "name", "jwk" }`, P-256 public keys | Replaces the approver's device keys (section 8.1). Once a swap point has had device keys, only signed approvals count, even if a later list is empty |
+
+### 5.6 Signed approval
+
+`{"typ":"sti-approval+jwt","alg":"ES256"}` with claims `aud` (the swap point's audience), `digest` (the card digest,
+section 8), `decision` (`allow` or `deny`), `iat`, `exp` (`exp - iat` at most 300), `jti`, and for a remembered read
+`remember` (seconds) and `uses`. Section 8.1 says when it is required.
 
 ## 6. Discovery
 
@@ -198,6 +256,7 @@ once. A swap point MAY cache a verified chain by its SHA-256 until its earliest 
 {
   "stand_in": "1.0",
   "audience": "https://relay.example.net",
+  "receipt_jwk": { "kty": "EC", "crv": "P-256", "x": "...", "y": "..." },
   "keys": [{
     "name": "GITHUB_TOKEN",
     "handle": "sti1_GITHUB_TOKEN_Q8x3...7KdP2a",
@@ -205,24 +264,23 @@ once. A swap point MAY cache a verified chain by its SHA-256 until its earliest 
     "site": { "header": "Authorization", "template": "Bearer {secret}", "prefix": "" },
     "actions": ["GET", "POST"], "paths": ["/repos/kegolk/"],
     "limits": { "per_minute": 30 }, "approval": "writes", "exposure": "E0",
-    "note": "read-only token for my repos",
     "exp": 1798675200, "handle_exp": 1761680400,
+    "note": "read-only token for my repos",
     "base_url": "https://relay.example.net/api.github.com"
   }]
 }
 ```
 
-`exp` is when the key itself stops working (refused as `expired`). `handle_exp` is when this handle stops working;
-the consumer reads the manifest again for the new one. A rotated handle stops at once.
-
-The same objects are what the MCP tool `list_keys` returns, and what the env file writes as
-`GITHUB_TOKEN=<handle>` and `GITHUB_BASE_URL=<base_url>`.
+`base_url` is the audience, `/`, and the host of the first location. `exp` is when the key stops working
+(`expired`); `handle_exp` is when this handle stops working. Reading the manifest after `handle_exp` gives a new
+handle. A rotated handle stops at once. `receipt_jwk` checks receipt exports (section 9.1). The MCP tool `list_keys`
+returns the same key objects, and an env file writes `GITHUB_TOKEN=<handle>` and `GITHUB_BASE_URL=<base_url>`.
 
 ## 7. Using a key
 
 ### 7.1 Transparent route
 
-The consumer sends the request to `{audience}/{host}{path}` with the handle in its site. Any SDK with a base-URL
+The consumer sends the request to `{audience}/{host}{target}`, with the handle in its site. Any SDK with a base-URL
 setting works unchanged.
 
 ```http
@@ -231,149 +289,193 @@ Host: 127.0.0.1:8899
 Authorization: Bearer sti1_GITHUB_TOKEN_Q8x3...7KdP2a
 ```
 
-Whether a request is local or remote is decided by the listener, never by a header the consumer sends. A local swap
-point serves loopback peers only and MUST check that the peer is an allowed local process (Hushporter S28). A relay
-(any listener other machines reach) MUST require a grant and a proof on every request: a handle alone, stolen from a
-transcript, gets `consumer-proof`.
+`{host}` is the first path segment of the request target; `{target}` is the rest, starting with `/` (an empty rest
+is `/`). The target, path and query, is forwarded byte for byte as it was checked. It MUST start with `/`, hold
+printable ASCII only (no space, tab, CR, LF, `#` or backslash), and come back unchanged from the swap point's URL
+parser joined to the checked origin; otherwise it is refused (`path-not-plain`). So a target of `.evil.example/x` or
+`@evil.example/` never reaches another host, and the parser that checks is the parser that forwards.
 
-The target (path and query) is forwarded byte for byte as it was checked. It MUST start with `/`, hold printable
-ASCII only (no space, tab, CR, LF, `#` or backslash), and come back unchanged from the swap point's URL parser
-joined to the checked origin; otherwise it is refused (`path-not-plain`). This closes every gap between the parser
-that checks and the parser that forwards: a target of `.evil.example/x` or `@evil.example/` never reaches another
-host.
+Whether a request may skip the grant is decided by the listener, never by a header the consumer sends. A local swap
+point serves loopback peers only (anything else gets 403) and MUST check that the peer is an allowed local process
+(Hushporter S28). A relay, any listener other machines reach, MUST require a grant and a proof on every request: a
+request without `STI-Grant`, such as a handle alone stolen from a transcript, gets 401 `consumer-proof`. A local swap
+point MAY also accept grants, and then treats that request as remote.
+
+A request outside the route (not `/{host}...` and not a section 6 or 11.1 path) gets 404. An upstream that cannot be
+reached gets 502 after the receipt was written.
 
 ### 7.2 Remote consumers
 
 A consumer that is not on the custodian's machine adds its grant and a DPoP proof:
 
 ```http
-GET /api.github.com/repos/kegolk/hushporter HTTP/1.1
+POST /api.github.com/repos/kegolk/hushporter/issues HTTP/1.1
 Host: relay.example.net
 Authorization: Bearer sti1_GITHUB_TOKEN_Q8x3...7KdP2a
-STI-Grant: eyJ0eXAiOiJhc3UtZ3JhbnQrand0Ii...~eyJ0eXAiOi...
+Content-Type: application/json
+STI-Grant: eyJ0eXAiOiJzdGktZ3JhbnQrand0Ii...~eyJ0eXAiOi...
 DPoP: eyJ0eXAiOiJkcG9wK2p3dCIsImp3ayI6...
 ```
 
-The proof (RFC 9449) MUST be signed by the leaf's `cnf.jwk`, with `htm` the method, `htu` equal to the swap point's
-configured public URL, `/`, the normalised host and the path exactly as checked (scheme and host compared
-case-insensitively, no query; never a suffix match), `iat` within 60 seconds, a `jti` not seen in the last 300
-seconds, and `ath` the base64url SHA-256 of the whole `STI-Grant` value. The swap point builds the URL it compares
-from what it checked, never from a URL the caller hands it.
+The proof (RFC 9449) MUST be signed by the leaf's `cnf.jwk`, carry that key in its header, and have:
 
-Stand-in adds one claim, `rqh`, because RFC 9449 leaves the query and body unbound: a proof captured in flight could
-otherwise carry `?state=closed` or another body within its 60 seconds. `rqh` is the base64url SHA-256 of the JSON
-array `[method, path with query, hex SHA-256 of the body]`. Headers stay unbound: SDKs add their own, and the swap
-point sets the one that matters. A remote request without a handle is refused: a swap point is never an open proxy.
+- `htm`: the method.
+- `htu`: the swap point's configured public URL (by default its audience), `/`, the normalised host and the target's
+  path exactly as checked, with no query or fragment. Scheme and host are compared case-insensitively, the rest
+  exactly; never a prefix or suffix match. The swap point builds the URL it compares from what it checked, never
+  from a URL the caller hands it.
+- `iat` within 60 seconds of the swap point's clock, and a `jti` (at most 128 characters) not seen in the last 300
+  seconds.
+- `ath`: base64url SHA-256 of the whole `STI-Grant` value.
+- `rqh`: Stand-in's addition, because RFC 9449 leaves the query and body unbound. It is base64url SHA-256 of the
+  JSON array `[method, path and query of the proof URL, SHA-256 hex of the body, Content-Type]`. The path and query
+  are those of the URL `htu` is made from, so they start with `/{host}`. Content-Type is the header's value, trimmed
+  and lowercased, or `""` when absent. Other headers stay unbound: SDKs add their own, and the swap point sets the
+  one that matters.
+
+A remote request without a handle is refused (`out-of-grant`): a swap point is never an open proxy.
 
 ### 7.3 MCP binding
 
-An MCP server that fronts a swap point offers `list_keys` (section 6 objects), `http_request` (`key`, `url`,
-`method`, `headers`, `body`, `reason`), `request_key` (`name`, `host`, `reason`: the custodian collects the value
-from the user in its own UI and returns only a handle) and MAY offer `run_with_keys` (exposure E2). No tool returns a
-value. Refusals come back as the section 7.6 problem object.
+An MCP server that is a swap point, or fronts one, offers these tools over any MCP transport. No tool takes or
+returns a value.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `list_keys` | none | `structuredContent.keys`: the section 6 key objects |
+| `http_request` | `key` (a name), `url` (`https://host/path?query`), `method` (default GET), `headers` (object of strings), `body` (string), `reason` | `structuredContent`: `status`, `headers` (scrubbed), `body` (scrubbed text) |
+| `request_key` (MAY) | `name`, `host`, `reason` | The custodian collects the value from the user in its own UI and returns only the new key object |
+
+For `http_request` the server puts the handle in the key's site itself; the agent never handles it. A URL that is
+not `https`, has userinfo or a fragment, or already holds the key's query parameter is refused. The request then
+goes through the same decision (section 7.4) with `{target}` the URL's path and query. A refusal is a tool result
+with `isError: true` whose `structuredContent` is the section 7.6 problem object; the server MAY add codes of its
+own (`unknown-key`, `too-large`, `upstream`) with the same type prefix. The reference speaks protocol version
+2026-07-28 over stdio.
 
 ### 7.4 Decision order
 
-A swap point MUST decide in this order and MUST refuse at the first failure:
+A swap point MUST decide in this order and MUST refuse at the first failure. Every decision, forward or refusal,
+writes a receipt (section 9).
 
-1. Normalise the host: refuse anything but printable ASCII first (lowercasing first would turn the Kelvin sign
-   U+212A into `k`), then lowercase, drop trailing dots, ASCII letters, digits, dots and dashes only, optional port;
-   userinfo, `/`, `\`, `%` refused (`bad-host`). A port equal to the scheme default is not the same origin as none:
-   write the host without it.
-2. Refuse a host no key is bound to (`host-not-bound`), and a target that is not exact (section 7.1, `path-not-plain`).
-3. Refuse a handle in the body, path or query (`handle-outside-site`), and more than one handle (`one-handle`). The
-   body is searched as UTF-8 text. A handle the consumer encodes is not found, and is not swapped either, so hiding
-   one sends only the handle.
-4. Remote: verify the grant chain and the proof (`consumer-proof`).
-5. Find the key by handle (`unknown-handle`); refuse it outside its site header (`handle-outside-site`) or in any
-   other shape (`site-shape`); refuse a host not in its locations (`not-bound-here`); refuse when expired.
-6. Scopes: a scoped or remote request must have a plain path: no dot segment in any spelling (`.`, `..`, and `..;`,
-   which Tomcat and Spring read as `..`), no `%2e`, `%2f`, `%5c` or `%25`, no `//` (`path-not-plain`); methods
-   (`out-of-scope`); path scopes by segment (`out-of-scope`); then every link of the grant (`out-of-grant`).
-   On every request that carries a handle, whatever the key's rules, refuse a method override (`method-override`):
-   any header whose name contains `method` (except `Access-Control-Request-Method`), or a `_method` field in the
-   query, a form body (names percent-decoded), a multipart part or a JSON body (keys unescaped).
-7. Limits of the key and of every link: hours, rate, quota, checked together and charged together (section 5.3).
-8. Approval (section 8). The safe methods are GET, HEAD and OPTIONS. Every other method, TRACE included, is a write.
-9. Write the receipt; if that fails, refuse (`audit-failed`).
-10. Replace the site with the value (literally: no template expansion of `$` or anything else in the value), drop
-    every `STI-*` header, forward.
+1. Host. Refuse anything but printable ASCII before lowercasing (lowercasing first would turn the Kelvin sign U+212A
+   into `k`). Then lowercase, drop trailing dots, and allow only letters, digits, dots and dashes, with an optional
+   `:port`; refuse userinfo, `/`, backslash, `%`, an empty label or a leading dot (`bad-host`). A port, even the
+   default one, makes another origin than none.
+2. Target and binding. Refuse a target that is not exact (section 7.1, `path-not-plain`), and a host no key is bound
+   to (`host-not-bound`).
+3. Where the handles are. Handles are found with the section 5.1 pattern in every header value, the target and the
+   body (decoded as UTF-8). Refuse a handle in the body (`handle-outside-site`), more than one handle in the headers
+   and target together (`one-handle`), and a handle in the target that is in the path, or that is not a handle this
+   swap point issued for a key with a query site (`handle-outside-site`). A handle the consumer encodes is not found,
+   and is not swapped either, so hiding one sends only the handle.
+4. Remote. A request with an `STI-Grant` header is remote. Verify the grant chain and the proof (sections 5.4,
+   7.2), and the revocation set (`consumer-proof`). A remote request with no handle is refused (`out-of-grant`). A
+   local request with no handle is forwarded as it is, with `STI-*` headers dropped, and its receipt has no `name`.
+5. The key. Look it up by handle (`unknown-handle`, also for a rotated handle); refuse an expired handle
+   (`expired`); refuse the handle outside its key's site (`handle-outside-site`: a header-site handle in the query or
+   in another header, a query-site handle in a header) or in any other shape than the site gives, exactly
+   (`site-shape`: for a header site the whole header value is the template with `prefix` and the handle in it; for a
+   query site one `&`-separated parameter of the query is exactly `{query}={prefix}{handle}`); refuse a host not in
+   the key's locations (`not-bound-here`); refuse an expired key (`expired`).
+6. Scope. When the key has paths or the request is remote, the path must be plain: no dot segment in any spelling
+   (`.`, `..`, and `..;`, which Tomcat and Spring read as `..`), no `%2e`, `%2f`, `%5c` or `%25` in any case, no `//`
+   (`path-not-plain`). Then the key's methods (`out-of-scope`).
+7. Method override, on every request that carries a handle, whatever the key's rules (`method-override`): any
+   header whose name contains `method` in any case, except `Access-Control-Request-Method`; a `_method` field in the
+   query or a form body (names percent-decoded, any case); `name="_method"` in a multipart body; a `_method` key in
+   a JSON body (after JSON unescaping, any case). Then the key's paths (`out-of-scope`), and every link of the grant:
+   each link must have a detail for this key that allows the origin, method and path (`out-of-grant`).
+8. Limits of the key and of every link: hours (`outside-hours`), rate (`rate-limited`), quota (`quota`), checked
+   together and charged together (section 5.3).
+9. Approval (section 8), when the key or any link asks for it: the strictest of them applies.
+10. Write the receipt. If that fails, refuse (`audit-failed`) and send nothing.
+11. Put the value in the site, literally (no template expansion of `$` or anything else in the value), drop every
+    `STI-*` header, and forward. Never follow a redirect.
 
 ### 7.5 Response duties
 
-- Replace the value of every key in responses, headers included, in these forms: plain; JSON-escaped once and
-  twice, with and without an escaped `/` (PHP's `json_encode`); percent-encoded the RFC 3986 way and the
-  `encodeURIComponent` way, either hex case, `+` for space; HTML (`htmlspecialchars` with each quote style, and every
-  character as a decimal or hex entity); hex in both cases; standard and URL-safe base64, whole and at all three byte
-  alignments; UTF-16 in either byte order. Longest form first, in one pass over the text.
-- Then look at a decoded view of the scrubbed text (NUL bytes dropped; HTML, JSON, JavaScript and percent escapes
-  undone, twice). If any value is readable there, as with half the characters escaped, withhold the whole response
-  body or header rather than send it.
-- The consumer does not choose the response encoding: drop its `Accept-Charset` and `Accept-Encoding`, ask upstream
-  only for encodings the swap point decodes, and scrub the decoded text.
-- A streamed response holds back a tail one byte shorter than the longest form.
-- Never follow a redirect upstream; return it to the consumer.
-- On 401 or 403 from a bound host, add `STI-Notice: key-rejected NAME`.
+- Scrub the value of every key from the response, headers and body, in these forms: plain; JSON-escaped once and
+  twice, with and without `\/` (PHP's `json_encode`); percent-encoded the RFC 3986 way and the `encodeURIComponent`
+  way, either hex case, `+` for space; HTML (`htmlspecialchars` with `&#039;`, `&#39;`, `&#x27;` and `&apos;` for
+  the quote, and every character as a decimal or lowercase or uppercase hex entity); hex in both cases; standard and
+  URL-safe base64, whole, without padding, and at all three byte alignments (only the characters whose six bits all
+  come from the value); UTF-16 in either byte order as it reads after a UTF-8 decode. Forms shorter than 8
+  characters are skipped. Each form is replaced by `[secret NAME]`, longest form first.
+- Then check a decoded view of the scrubbed text: NUL characters dropped, then HTML numeric and common named
+  entities, `\uXXXX`, `\xXX`, backslash escapes and percent escapes undone, all of that twice. If any value is
+  readable there, or any form is still present, withhold the body or header rather than send it.
+- A streamed body is released as it arrives except a held-back tail one character shorter than the longest form.
+  The decoded-view check runs on what is released, with a window of what went before it. If it finds a value, the
+  stream is cut where it stands; what already went out held no form.
+- The consumer does not choose the response encoding: the swap point drops its `Accept-Charset` and
+  `Accept-Encoding`, asks upstream only for encodings it decodes, and scrubs the decoded text.
+- Never follow a redirect; return it, with `Location` scrubbed.
+- On 401 or 403 from a request that carried a value, add `STI-Notice: key-rejected NAME`.
 - A token a minter receives MUST be replaced by a new handle before any response reaches the consumer.
 
 ### 7.6 Refusals
 
-Status, an `STI-Refusal: CODE` header and an RFC 9457 body:
+A status, an `STI-Refusal: CODE` header, and an RFC 9457 body. A 401 adds `WWW-Authenticate: DPoP algs="ES256"`; a
+429 adds `Retry-After` in seconds.
 
 ```json
 { "type": "tag:ivanm.dev,2026:stand-in:refusal:host-not-bound", "title": "host not bound", "status": 403,
   "detail": "evil.example is not bound to any key" }
 ```
 
+The `type` is a tag URI (RFC 4151): a stable name that needs no registry, not a URL to fetch. `title` is the code
+with dashes as spaces. `detail` is for people and never holds a value.
+
 | Code | Status | The agent should |
 | --- | --- | --- |
 | `bad-host`, `host-not-bound`, `not-bound-here` | 400, 403 | Stop; the user decides where a key may go |
 | `handle-outside-site`, `site-shape`, `one-handle`, `unknown-handle` | 403 | Fix the request from the manifest |
-| `expired`, `out-of-scope`, `path-not-plain`, `method-override`, `outside-hours`, `out-of-grant` | 403 | Stop, or ask the user to widen the rule |
-| `rate-limited`, `quota` | 429 | Wait for `Retry-After`; quota needs the user |
-| `consumer-proof` | 401 | Make a new proof; never resend an old one |
+| `expired` | 403 | Read the manifest again; if the key itself expired, ask the user |
+| `out-of-scope`, `path-not-plain`, `method-override`, `outside-hours`, `out-of-grant` | 403 | Stop, or ask the user to widen the rule |
+| `rate-limited`, `quota` | 429 | Wait for `Retry-After`; a quota needs the user |
+| `consumer-proof` | 401 | Make a new proof, or get a grant; never resend an old proof |
 | `approval-denied` | 403 | Do not retry; tell the user |
 | `approval-timeout` | 403 | Retry once later at most |
 | `audit-failed` | 503 | Stop; nothing was sent |
+| `bad-statement` | 400 | (custodian) Fix the statement |
 
 ## 8. Approval
 
-When the key or the grant asks (`writes` and a non-safe method, or `each`), the swap point holds the request and
-shows the approver a card:
+When the key or any link asks (`writes` and a method other than GET, HEAD or OPTIONS, or `each`), the swap point
+holds the request and shows the approver a card:
 
 | Field | |
 | --- | --- |
-| `name`, `consumer`, `method`, `origin` | What and where; `consumer` is `grant:` + `sub` + `:` + `jti` for remote requests |
+| `name`, `method`, `origin` | The key, the method, `https://` and the host |
+| `consumer` | `local`, or `grant:` + `sub` + `:` + `jti` of the leaf for a remote request |
 | `path` | The whole target, query included: `?amount=999999` is part of what the user approves |
 | `body_sha256`, `body_bytes` | So a different body is a different request |
-| `agent_says` | The agent's stated reason, shown labelled as the agent's words, never as fact |
+| `agent_says` | The agent's reason, from the `STI-Reason` header (`null` when none), shown labelled as the agent's words, never as fact |
 | `exposure` | Section 10 |
-| `digest` | Hex SHA-256 of the JSON array `[name, consumer, method, origin, path, body_sha256]`, all strings, no whitespace, escaped as ECMAScript `JSON.stringify` does (the same bytes as JCS, RFC 8785, for an array of strings) |
+| `digest` | SHA-256 hex of the JSON array `[name, consumer, method, origin, path, body_sha256]` |
 
-- The approver MUST verify the user (Touch ID, passkey with user verification). A click is not an approval.
-- The answer MUST carry the digest it was shown; any other digest is a denial.
-- A write is approved once. A remembered approval is for safe methods only, for that digest only, at most 3600
-  seconds and 20 uses.
+`STI-Reason` is percent-encoded UTF-8, so any language fits in a header; one that does not decode counts as none.
+Before display it loses control characters (U+0000 to U+001F, U+007F to U+009F), zero-width and bidi characters
+(U+200B to U+200F, U+2028 to U+202E, U+2060 to U+2069, U+FEFF), each run replaced by a space, and is cut to 500
+characters.
+
+- The approver MUST verify the user (Touch ID, a passkey with user verification). A click is not an approval.
+- The answer is `{decision, digest, remember?, uses?}`, or `{jws}` holding a signed approval (8.1). Any digest but
+  the card's is a denial. No answer in time is `approval-timeout`.
+- A write is approved once. A remembered approval is for GET, HEAD and OPTIONS only, for that digest only, for at
+  most `min(remember, 3600)` seconds and `min(uses, 20)` requests counting the approved one (`uses` defaults to 20).
 - The approval link or token MUST NOT appear in any process's argv or environment.
-- Card strings an agent controls MUST lose control, bidi and zero-width characters before display, and
-  `agent_says` is at most 500 characters.
 
-### 8.1 Signed approvals (0.2)
+### 8.1 Signed approvals
 
-When the custodian has registered device keys for the user (P-256, non-exportable, user verification on every use:
-the Secure Enclave behind Touch ID, or a passkey on a phone), an approval counts only as a signed
-`sti-approval+jwt`:
-
-```json
-{ "aud": "https://gate.example", "digest": "4be1...", "decision": "allow", "remember": 600, "uses": 20,
-  "iat": 1761678000, "exp": 1761678120, "jti": "c7e0..." }
-```
-
-It MUST be ES256 from one of the registered keys, `aud` this swap point, `iat` within 120 seconds, `exp - iat` at
-most 300, a `jti` not used before, and `digest` the card's. The signed claims decide; unsigned fields next to the
-token count for nothing. The receipt carries the token, so a relay, an auditor or the custodian can check later that
-a person said yes to exactly this request. This is how AP2 mandates and Mastercard Verifiable Intent make consent
-portable.
+When the swap point has device keys for the user (from its configuration or a `sti-devices+jwt` statement), or has
+had them, an answer counts only as a signed approval; an answer without a valid one is `approval-denied`. A signed
+approval (section 5.6) is valid when it is ES256 by one of those keys, with `aud` this swap point, `iat` within 120
+seconds, `exp` in the future and at most 300 seconds after `iat`, and a `jti` not used before; it approves only if
+`decision` is `allow` and `digest` is the card's. The signed claims decide; unsigned fields next to the token count for nothing. The receipt carries
+the token, so a relay, an auditor or the custodian can check later that a person said yes to exactly this request.
+Device keys are non-exportable and verify the user on every use: the Secure Enclave behind Touch ID, or a passkey.
 
 ## 9. Receipts
 
@@ -385,14 +487,23 @@ One JSON line per decision, refusals included, written before the request leaves
  "decision":"forward","exposure":"E0","body_sha256":"e3b0...","prev":"9d1f..."}
 ```
 
-`n` counts from 0. `prev` is the hex HMAC-SHA-256 of the previous line under a receipt key the swap point holds
-where it holds the values (`start` for the first). Strings lose CR and LF. A receipt MUST NOT hold a value.
+`v`, `n`, `ts`, `decision` and `prev` are always present; `code` on a refusal; `approved` (the digest) and `approval`
+(a signed approval) when there was one. `n` counts from 0. `prev` is the HMAC-SHA-256 hex, under the swap point's
+receipt key, of the previous line's bytes without its newline (`start` for the first line). Strings lose CR and LF.
+A receipt MUST NOT hold a value.
 
-A plain SHA-256 chain is not enough: anyone who can write the file can recompute it, and a cut at the end leaves a
-valid chain. So the swap point MUST key the chain (Hushporter's vault audit, S18, already works this way), and MUST keep the head (line count and last link) outside the
-log, in the custodian's store or sent to the custodian. Verifying with the key and the head catches a rewritten
-line, a removed or reordered line, and a cut. A swap point without a receipt key MAY use plain SHA-256 and MUST say
-so in its manifest.
+The receipt key is at least 32 random bytes held where the values are held. The swap point keeps the head, the line
+count and the last link, outside the log: in the custodian's store, or sent to the custodian. Verifying with the key
+and the head catches a rewritten line, a removed or reordered line, and a cut at the end. This is the design of
+Hushporter's vault audit (S18). A swap point without a receipt key MAY chain with plain SHA-256 and MUST then not
+claim conformance for receipts.
+
+### 9.1 Receipt exports
+
+For a third party who must not hold the receipt key, the swap point exports a run of lines with an `sti-export+jwt`,
+signed by its receipt signing key (`receipt_jwk` in the manifest), with claims `iss` (the audience), `from`, `to`,
+`count`, `lines_sha256` (base64url SHA-256 of the lines joined by `\n`, exactly as written) and `iat`. A checker
+verifies the signature, the hash, and that `n` runs from `from` to `to` without a gap.
 
 ## 10. Exposure classes
 
@@ -400,140 +511,194 @@ Every key in a manifest and every receipt states how close the value came to the
 
 | Class | Where the value is | Example |
 | --- | --- | --- |
-| E0 | Only in the custodian and swap point | Header swap, SigV4 re-signing, minted token kept at the swap point |
+| E0 | Only in the custodian and swap point | Header or query swap, SigV4 re-signing, minted token kept at the swap point |
 | E1 | The consumer holds a derived credential, scoped and at most one hour | GitHub App installation token, Cloudflare child token handed out |
 | E2 | A child process the agent started holds the value; its output is scrubbed | `hushporter run NAME -- gh` |
 | E3 | The agent holds the value | Not conforming |
 
 ## 11. Conformance
 
-A swap point conforms when it passes these cases. The proof of concept runs all of them (`npm test` in
-`protocol/poc`, 51 tests) and the planted-value leak check (`./leakcheck.sh`, plus `--mutant` to prove the check
-can fail). Each review case (R) was shown to catch its bug: with the fix taken out again, its test fails.
+An implementation conforms to Stand-in 1.0 when the black-box suite in `protocol/conformance` judges it
+`CONFORMS`, and, if it offers the MCP binding, the MCP suite does too. The suite plays every party around the
+implementation under test: the agent and consumer over HTTP, the upstream (a loopback server that records and
+reflects), the custodian (grants and statements) and the approver. It ends with a leak check over everything the
+agent saw, every receipts file and the implementation's own output, with the upstream as the positive control.
+`selftest.sh` runs the suite against broken copies of the reference to show it can fail.
 
-| Case | What |
+```
+node run.mjs -- ./your-swap-point --config {config}
+node mcp.mjs -- ./your-mcp-server --config {config}
+```
+
+### 11.1 Harness interface
+
+The suite writes a JSON config (mode 0600, test values only) and starts the implementation with its path. The
+implementation prints `listening http://127.0.0.1:PORT` on standard output once it serves, and nothing that holds a
+value anywhere.
+
+| Config member | Meaning |
 | --- | --- |
-| C1 | Value only in the bound site, for the bound origin |
-| C2 | Unbound host refused |
-| C3 | Host normalisation; userinfo, `%`, `\`, non-ASCII, empty labels refused |
-| C4 | Handle in body, path, query or another header refused; two handles; wrong shape; unknown handle; vendor prefix |
-| C5 | Handle for one key sent to another key's host refused |
-| C6 | Methods, path prefixes, dot segments, encoded dots and slashes, method override |
-| C7 | Rate and quota answer 429 |
-| C8 | Expiry and hours |
-| C9 | Scrub of every form at every alignment |
-| C10 | Grant chain and DPoP: valid call, replay, wrong key, suffix URL, other grant, forged root, other audience, expired, offline narrowing, widening refused, depth cap |
-| C11 | Approval bound to the digest; write approved once; remembered read scoped and used up; denial and timeout |
-| C12 | Receipts chained, value-free, written for refusals, edit detected, failure stops the request |
-| C13 | Manifest has no value |
-| C14 | Handle syntax, checksum, uniqueness, scanner pattern |
-| C15 | End to end over sockets with a reflecting upstream; planted value absent from everything the agent saw; positive control at the upstream |
-| C16 | Signed approvals: unsigned, wrong device, other swap point, other digest, stale, a lying unsigned field and a replay are all refused; the receipt carries the token |
-| C17 | Budgets shared down a chain: two sub-agents cannot spend more than the parent quota |
-| C18 | Revoking a link stops it and every chain below it at once |
-| C19 | A rotated handle stops at once; an expired handle is refused until the manifest is read again |
-| C20 | A grant names its agent; the card and the receipt say which agent spent the key |
-| R1 | A self-derived child cannot reset quota or rate; a refused request spends no budget |
-| R2 | Method override in every spelling (headers, `%5Fmethod`, JSON, an escaped underscore, multipart, query) on any key |
-| R3 | The query is in the card and the digest, for writes and remembered reads |
-| R4 | Targets that are not exact (`.evil.example/x`, `@evil.example/`, `/a/./b`, tab, space, `#`, backslash) refused; a proof for one path refused on another |
-| R5 | Segment-wise scopes; `..;`, control characters and double encoding refused |
-| R6 | Scrub of PHP JSON, HTML entities, UTF-16 both orders, and half-escaped values; ordinary text untouched |
-| R7 | A value holding the replacement patterns `$&`, `$'`, `$$`, `$1` or a dollar and backtick goes out unchanged |
-| R8 | A captured proof cannot carry another query or body (`rqh`) |
-| R9 | Keyed receipts with a head: rewrite and cut detected; reopening continues the chain |
-| R10 | A relay refuses a handle without a grant |
-| R11 | Non-ASCII hosts refused before lowercasing (Kelvin sign) |
-| R12 | Grant lifetimes at most an hour on every link; a child never older than its parent |
-| P1 | 20000 generated requests: no value attached outside policy |
-| P2 | 3000 derived grants: an accepted child never allows what its parent does not |
-| P3 | 1500 one-byte changes to a grant or proof: all refused |
-| P4 | 3000 random values in random surroundings: every form scrubbed |
+| `standin_harness` | 1 |
+| `audience`, `public_url` | As in sections 6 and 7.2 |
+| `relay` | true: every request needs a grant (section 7.1) |
+| `upstream` | `http://127.0.0.1:PORT`. Send what would go to `https://H` to `{upstream}/H{target}` instead, over plain HTTP |
+| `custodian` | `{ id, jwk }`, the trust anchor |
+| `approver` | `{ url, device_keys }`. POST each card as JSON to `url`; a 200 JSON body is the answer, anything else a timeout |
+| `receipts` | `{ path, key_hex }`: where to write receipts and the receipt key |
+| `handle_ttl` | Seconds a handle lives; 0 for no limit |
+| `keys` | Key policies (section 5.3) with `name`, `value` (at least 8 characters), `site`, `exp`, `note`; refuse to start on a bad one |
+| `test_control` | true: serve the test routes below. A production build MUST NOT have them |
+
+Test routes, each `POST {url}/.sti-test/NAME` with a JSON body: `clock {now}` sets the swap point's clock;
+`rotate {name}` rotates a handle; `receipts-head {}` answers `{count, last}`; `export {from, to}` answers
+`{lines, jws}`. The suite starts the implementation with `TZ=UTC`.
+
+### 11.2 Cases
+
+The black-box suite, run over HTTP: C1 site and origin; C2 unbound host; C3 host spellings; C4 handle placement, shape,
+vendor prefix, header sites; C4q query sites; C5 cross-key hosts; C6 methods, segment scopes, plain paths, overrides;
+C7 rate and quota; C8 hours and key expiry; C9 fifteen reflected forms for two values, one holding `/`, `+` and `=`;
+C9s a streamed body with the value split across chunks; C9r redirects and `STI-Notice`; C10 grants and proofs (replay,
+wrong key, other path, longer path, other grant, forged root, other audience, expired, no handle); C10d narrowing,
+widening, depth, a child older than its parent, a root over an hour, an unknown member; C11 approvals (digest, query,
+fields, `agent_says`, writes once, denial, timeout, remembered reads used up, another query asks again); C12 receipts
+(chain under the key, head, value-free, export, an edited export refused); C13 manifest; C14 handle syntax, checksum,
+rotation; C16 signed approvals and device lists; C17 shared and unresettable budgets; C18 revocation lists; C19
+handle expiry; C20 the agent named on the card and in receipts; R4 targets that are not exact, sent byte for byte;
+R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
+judged at the upstream. MCP: M1 to M5.
+
+The reference also has unit cases for what HTTP cannot reach (the Kelvin-sign host never gets past Node's HTTP
+parser), and seeded property tests: P1 20000 generated requests, P2 3000 derived grants, P3 1500 one-byte changes to
+grants and proofs, P4 3000 random values in random surroundings.
 
 ## 12. Relationship to Hushporter today
 
-| Stand-in | Hushporter 0.4.49 | Change needed |
+| Stand-in | Hushporter 0.4.50 | Change needed |
 | --- | --- | --- |
 | Handle `sti1_` with check | `hp_NAME_<24>`, no check | Accept both; mint `sti1_` |
-| Site with prefix | `header`, `format`, `placeholderPrefix` | Rename only |
-| `secret_use` detail | `hosts`, `methods`, `pathPrefixes`, `perMinute`, `quota`, `hours`, `expiresAt`, `approve` | Map; add per-key expiry to handles |
-| Grant chain plus DPoP | Relay consumer tokens (S15) plus DPoP by thumbprint (S20) | Issue grants with `sub`; exact `htu`; `ath`; `rqh` |
-| Review cases R2 to R7 | Read against GateCore on 2026-10-28: override checked only with a method scope, query missing from the card and remembered scope, prefix scopes and `..;`, no HTML or UTF-16 scrub forms; exact target and literal insert probably fine | Being fixed with failing-first tests in the hardening thread |
-| Refusal codes | Status plus a free-text reason | Add `STI-Refusal` and the problem body |
-| `/.well-known/stand-in` | `manifest.json` in the state folder | Serve it |
-| Receipts | Vault audit (S18) already uses an HMAC under a keychain key, a head and a line check; the gate's `audit.log` has no chain | Give the gate log the S18 design |
+| Header and query sites | `header`, `format`, `placeholderPrefix` | Rename; add query sites |
+| `secret_use` detail | `hosts`, `methods`, `pathPrefixes`, `perMinute`, `quota`, `hours`, `expiresAt`, `approve` | Map; segment scopes |
+| Grant chain plus DPoP | Relay consumer tokens (S15), DPoP by thumbprint (S20) | Issue grants with `sub`; exact `htu`; `ath`; `rqh` |
+| Decision order | Close, with the review findings below | Run the suite against the gate on the Mac |
+| Refusals | Status plus free text | `STI-Refusal` and the problem body |
+| Discovery | `manifest.json` in the state folder | Serve `/.well-known/stand-in` |
+| Receipts | Vault audit keyed with a head (S18); gate `audit.log` not chained | Give the gate log the S18 design |
+| Review cases | Read against GateCore on 2026-10-28: method override only with a method scope, query missing from the card and remembered scope, prefix scopes and `..;`, no HTML or UTF-16 scrub forms; exact target and literal insert probably fine | Being fixed with failing-first tests in the hardening thread |
 | Exposure class | Implicit | State it in `list_keys` and receipts |
 
-## 13. Candidates for 0.3
+## 13. Versioning
 
-Done in 0.2: signed approvals (8.1), one grant per agent (5.4), handle expiry and rotation (6), revocation and
-shared budgets (5.3, 5.4). Still open, from the vendor and standards sweep of 2026-10-28
-(`/mnt/project-files/research/research-G3-vendors-standards.md`):
+The manifest says `"stand_in": "1.0"`. A 1.x revision may add optional manifest members, refusal codes, site kinds,
+statement types and MCP tools; a consumer ignores manifest members it does not know. Anything a swap point checks
+stays closed world: a `secret_use` detail, a limit or a statement with a member the swap point does not know is
+refused. A change to the handle syntax, the meaning of a claim, the decision order, or anything a 1.0 consumer
+relies on is 2.0, with a new handle prefix (`sti2_`) so scanners can tell them apart.
 
-1. The MCP 2026-07-28 binding: discovery in `_meta`, approvals and `request_key` as multi round-trip
-   `input_required` instead of server-initiated elicitation.
-2. Exportable receipts: a JWS per grant over the JCS form, pointing at the chain line (as in
-   draft-nelson-agent-delegation-receipts and draft-izmaylov-agent-permission-receipts).
-3. Call proofs for wrapped MCP servers, after draft-lee-wimse-local-tool-call-proof.
-4. Revocation that reaches other swap points: a short signed list from the custodian, or status lists.
-5. Device-key registration and loss: how a custodian learns the approver's keys, and how one is retired.
+## 14. Decisions taken for 1.0
 
-## 14. Open questions
-
-1. Name. "Stand-in" is a working name and collides with other uses of the letters.
-2. A registered namespace for the refusal `type` URIs (an owned domain, or IANA if this goes to the IETF).
-3. Query-string sites (Google's `key=`). 0.1 refuses handles in URLs.
-4. Ed25519 next to ES256 (the attenuating-tokens draft requires Ed25519; Hushporter's DPoP is ES256).
-5. Whether grants should reuse the sweeney draft's `credential_handle` and `/exercise` names for the MCP binding.
-6. Non-HTTP sites (Postgres password, ssh-agent, sudo askpass) as informative annexes from Hushporter N12, N2, M-rows.
-7. Whether `rqh` should also cover a short list of headers (`Content-Type`), since some servers read the same body
-   differently by type.
+| Question | Decision |
+| --- | --- |
+| Name | Stand-in (Ivan, 2026-10-28). Handles `sti1_`, headers `STI-*`, types `sti-*+jwt`, discovery `/.well-known/stand-in` |
+| Refusal type namespace | A tag URI under ivanm.dev; no registry needed |
+| Query-string sites (Google's `key=`) | In 1.0 as the query site (5.2) |
+| Ed25519 next to ES256 | No. ES256 only: the Secure Enclave and most passkeys are P-256, and one algorithm leaves nothing to negotiate |
+| Content-Type in `rqh` | Yes; other headers no |
+| Revocation across swap points | Custodian statements (5.5) pushed to each swap point; a pull or status-list form can come in 1.x |
+| Device-key registration and loss | Device lists as custodian statements; losing a device is a new list without it |
+| The sweeney draft's `credential_handle` and `/exercise` names | Not reused; Stand-in's point is the handle in place for unchanged SDKs |
+| Exportable receipts | `sti-export+jwt` over a run of lines (9.1); one JWS per grant can come in 1.x |
+| Call proofs for wrapped MCP servers (draft-lee) | Out of 1.0; it binds tool calls, not upstream secrets |
+| Non-HTTP sites (Postgres, ssh-agent, sudo askpass) | Out of 1.0; informative annex when Hushporter's are stable |
 
 ## 15. Benchmarks
 
 `node bench.mjs` in `protocol/poc`. Node 22.22, 4-core Xeon VM, receipts written to disk on every decision. These are
 the protocol's costs in a straightforward Node implementation; Hushporter's Swift gate has its own numbers from the
-Mac. Medians unless noted.
+Mac. Medians.
 
-| Operation | 0.1 | 0.2 | Why it moved |
-| --- | --- | --- | --- |
-| Local decision, allowed, 10 keys | 13 us | 21 us | Exact-target parse and the method-override check on every request |
-| Local decision, refused | 7 us | 8 us | |
-| Remote, 1 link, chain seen before | 283 us | 206 us | Verified-chain cache; one DPoP signature left to check |
-| Remote, 1 link, new chain | 283 us | 387 us | `rqh` and the cache insert |
-| Remote, 4 links, chain seen before | 728 us | 317 us | Cache |
-| Remote, 4 links, new chain | 728 us | 891 us (p99 3.3 ms) | Every link counts budgets and is checked against the request |
-| Making one DPoP proof (consumer) | 27 us | 29 us | |
-| Scrub 1 MB, 1 key | 0.7 ms | 3.8 ms | One combined pattern is slower than one split for a single key |
-| Scrub 1 MB, 10 keys | 6.7 ms | 3.7 ms | |
-| Scrub 1 MB, 50 keys | 33.8 ms | 6.4 ms | One pass for all keys instead of one per form; 59.7 ms with the 0.2 form list done the 0.1 way |
-| Scrub 1 MB of escape-dense JSON, 50 keys | | 18.8 ms | The decoded view does real work only when the text has an ampersand, backslash, percent or NUL |
-| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | |
+| Operation | 0.1 | 0.2 | 1.0 rc | Why it moved |
+| --- | --- | --- | --- | --- |
+| Local decision, allowed, 10 keys | 13 us | 21 us | 21 us | Exact-target parse and the method-override check on every request |
+| Local decision, refused | 7 us | 8 us | 8 us | |
+| Remote, 1 link, chain seen before | 283 us | 206 us | 221 us | Verified-chain cache; one DPoP signature left to check |
+| Remote, 1 link, new chain | 283 us | 387 us | 390 us | `rqh` and the cache insert |
+| Remote, 4 links, chain seen before | 728 us | 317 us | 337 us | Cache |
+| Remote, 4 links, new chain | 728 us | 891 us | 874 us | Every link counts budgets and is checked against the request |
+| Making one DPoP proof (consumer) | 27 us | 29 us | 29 us | |
+| Scrub 1 MB, 1 key | 0.7 ms | 3.8 ms | 3.5 ms | One combined pattern is slower than a split for a single key |
+| Scrub 1 MB, 10 keys | 6.7 ms | 3.7 ms | 3.6 ms | |
+| Scrub 1 MB, 50 keys | 33.8 ms | 6.4 ms | 6.8 ms | One pass for all keys and forms; 53.9 ms the 0.1 way with today's forms |
+| Scrub 1 MB of escape-dense JSON, 50 keys | | 18.8 ms | 18.5 ms | The decoded view works only when the text has `&`, `\`, `%` or NUL |
+| Added latency end to end, loopback, 2 KB JSON | 458 us | 392 us | 499 us | The body now streams through the scrub instead of being buffered |
 
-The scrub no longer grows with keys times forms: about 150 to 270 MB/s on plain text, 50 to 60 MB/s on JSON with an
+The scrub does not grow with keys times forms: about 150 to 290 MB/s on plain text, 55 to 95 MB/s on JSON with an
 escape every 16 bytes. Hushporter's Swift `Scrubber.replaceAll` loops every needle over the text, the 0.1 shape, so
 a single-pass multi-pattern matcher (Aho-Corasick) is the same win there.
 
 ## 16. Review log
 
-An adversarial review of 0.1 (commit ddeac59, 2026-10-28) proved each finding with a script. All are fixed in the
-proof of concept and covered by a case in section 11.
+### 16.1 First review (0.1, commit ddeac59)
+
+An adversarial review proved each finding with a script. All are fixed and covered by a case in section 11.
 
 | Finding | Severity | Fix | Case |
 | --- | --- | --- | --- |
 | Quota and rate reset by deriving a child for one's own key | High | Budgets counted on every link, charged together | R1, C17 |
-| Approval for writes skipped with a method override on a key without `actions`; `%5Fmethod`, JSON `_method`, `X-Original-HTTP-Method` missed | High | Override check on every handle request, every spelling | R2 |
-| Query left out of the card and digest | High | `path` is the whole target | R3 |
+| Approval for writes skipped with a method override on a key without `actions`; `%5Fmethod`, JSON `_method`, `X-Original-HTTP-Method` missed | High | Override check on every handle request, every spelling | R2, C6 |
+| Query left out of the card and digest | High | `path` is the whole target | R3, C11 |
 | Value sent to another host when the target does not start with `/`; proof URL taken from the caller | High | Exact target rule; the swap point builds the proof URL | R4 |
-| Path checker and forwarder parse differently (tab, `..;`); string prefix scopes | Medium | Exact target, `..;`, segment scopes | R5 |
-| Scrub missed PHP JSON, HTML entities, UTF-16 | Medium | More forms, decoded view, encoding not the consumer's choice | R6 |
+| Path checker and forwarder parse differently (tab, `..;`); string prefix scopes | Medium | Exact target, `..;`, segment scopes | R5, C6 |
+| Scrub missed PHP JSON, HTML entities, UTF-16 | Medium | More forms, decoded view, encoding not the consumer's choice | R6, C9 |
 | A dollar sign in a value expanded by the template | Medium | Literal insert | R7 |
 | DPoP binds neither query nor body | Medium | `rqh` | R8 |
-| Receipts can be recomputed or cut | Medium | Keyed chain, `n`, head kept outside | R9 |
+| Receipts can be recomputed or cut | Medium | Keyed chain, `n`, head kept outside | R9, C12 |
 | Local or remote decided by a header | Medium | Decided by the listener; relays require grants | R10 |
-| Spec and code disagreed: card control characters, Kelvin sign, root lifetime, manifest `exp` | Low | Code follows the spec; `exp` defined in 6 | R11, R12, C11 |
-| Ten places two honest implementations would decide differently | Spec | Each now decided in 5.3, 7.1, 7.2, 7.4, 8 | |
+| Spec and code disagreed: card control characters, Kelvin sign, root lifetime, manifest `exp` | Low | Code follows the spec | R11, R12, C11 |
+| Ten places two honest implementations would decide differently | Spec | Each decided in 5.3, 7.1, 7.2, 7.4, 8 | |
 
 Sound against what the reviewer tried: host spellings, dot segments over sockets, handle placement, redirects,
 DPoP replay and key, URL and grant mismatch, signature algorithms and ECDSA malleability, chain widening, depth,
 lifetime and truncation, receipt line injection, and the manifest.
+
+### 16.2 Second review (1.0 candidate)
+
+Pending. Findings and fixes go here before the freeze.
+
+## Appendix A. Wire examples
+
+A refusal, as the consumer sees it:
+
+```http
+HTTP/1.1 403 Forbidden
+STI-Refusal: method-override
+Content-Type: application/problem+json
+
+{"type":"tag:ivanm.dev,2026:stand-in:refusal:method-override","title":"method override","status":403,
+ "detail":"X-HTTP-Method-Override is not allowed with a handle"}
+```
+
+A query-site key (Google's `key=`), as the consumer sends it and as upstream receives it:
+
+```http
+GET /maps.googleapis.com/maps/api/geocode/json?address=Belgrade&key=sti1_MAPS_KEY_... HTTP/1.1
+```
+
+```http
+GET /maps/api/geocode/json?address=Belgrade&key=<value, percent-encoded> HTTP/1.1
+Host: maps.googleapis.com
+```
+
+A revocation statement's claims:
+
+```json
+{ "iss": "https://custodian.example", "aud": "https://relay.example.net", "iat": 1761678000, "seq": 7,
+  "revoked": ["6f0c2a..."] }
+```
+
+## Appendix B. Non-HTTP sites (informative)
+
+Hushporter also uses keys where there is no HTTP request to put a handle in: a Postgres password given to the
+server by the swap point acting as the client, an SSH key held in an agent socket that signs without exporting, and
+`sudo` through an askpass program that asks the user. These follow the same rules (the value stays in the custodian,
+every use is decided and written down), but their wire shapes are not part of 1.0.
