@@ -18,7 +18,12 @@ export const sha = b => createHash('sha256').update(b).digest('hex')
 // https://H to upstream/H). Routes let a case pick how the credential comes back.
 export class Upstream {
   // `blob`: every byte value, much of it not valid UTF-8, for the binary cases (C22).
-  constructor() { this.seen = []; this.blob = Buffer.concat([Buffer.from([...Array(256).keys()]), randomBytes(65280)]); this.server = createServer((q, s) => this.#handle(q, s)) }
+  constructor() {
+    this.seen = []; this.blob = Buffer.concat([Buffer.from([...Array(256).keys()]), randomBytes(65280)]); this.server = createServer((q, s) => this.#handle(q, s))
+    // A request node:http cannot parse (a lowercase method, say) still reached the upstream: it is recorded, empty,
+    // so a case that expects nothing upstream fails.
+    this.server.on('clientError', (e, sock) => { this.seen.push({ method: '', host: '', target: '', headers: [], body: Buffer.alloc(0), unparsable: true }); sock.destroy() })
+  }
   async start() { await new Promise(r => this.server.listen(0, '127.0.0.1', r)); this.url = `http://127.0.0.1:${this.server.address().port}`; return this }
   stop() { this.server.closeAllConnections?.(); this.server.close() }
   clear() { this.seen = [] }
@@ -48,11 +53,28 @@ export class Upstream {
       for (let i = 0; i < text.length; i += 16) { s.write(text.slice(i, i + 16)); await new Promise(r => setTimeout(r, 3)) }
       return s.end()
     }
-    if (path.endsWith('/header-name')) { s.writeHead(200, { [`x-${cred.split(' ').at(-1)}`]: '1', 'x-kept': 'yes' }); return s.end('ok') }
+    if (path.endsWith('/header-name')) {
+      // Only a value that is an HTTP token can be a header name; node:http refuses the rest, and its error would
+      // print the name, so that check comes first.
+      const name = `x-${cred.split(' ').at(-1)}`
+      s.writeHead(200, /^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(name) ? { [name]: '1', 'x-kept': 'yes' } : { 'x-kept': 'yes' })
+      return s.end('ok')
+    }
     if (path.endsWith('/stream-amplified')) {
-      // Each character of the credential as a decimal entity padded with 60000 zeros, in pieces that arrive apart.
+      // Each character of the credential as a decimal entity padded with 60000 zeros (or `form` zeros: 600000 is more
+      // than a 1 MiB tail holds 2 characters of), in pieces that arrive apart.
       s.writeHead(200, { 'content-type': 'text/html' })
-      for (const c of cred.split(' ').at(-1)) { if (!s.write(`&#${'0'.repeat(60000)}${c.codePointAt(0)};`)) await new Promise(r => s.once('drain', r)); await new Promise(r => setTimeout(r, 2)) }
+      const zeros = '0'.repeat(Number(form) || 60000)
+      for (const c of cred.split(' ').at(-1)) { if (!s.write(`&#${zeros}${c.codePointAt(0)};`)) await new Promise(r => s.once('drain', r)); await new Promise(r => setTimeout(r, 2)) }
+      return s.end()
+    }
+    if (path.endsWith('/stream-encoded')) {
+      // A reflected form the scrub lists no form for (zero-padded or every other character escaped), in 7-byte pieces
+      // that arrive apart, then more text: a swap point that holds back too little lets most of it out before the cut.
+      s.writeHead(200, { 'content-type': 'text/html' })
+      const text = '<p>' + reflect(cred.split(' ').at(-1), form).toString() + '</p>' + ' '.repeat(600)
+      const step = form === 'nul-runs-wide' ? 1 << 16 : 7
+      for (let i = 0; i < text.length; i += step) { if (!s.write(text.slice(i, i + step))) await new Promise(r => s.once('drain', r)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
@@ -69,7 +91,7 @@ export class Upstream {
 }
 
 // How a careless or hostile API might hand the credential back.
-export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities']
+export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities', 'nul-runs']
 const padded = (v, d) => [...v].map(c => `&#${String(c.codePointAt(0)).padStart(d, '0')};`).join('')
 function reflect(v, form) {
   const half = (f) => [...v].map((c, i) => i % 2 ? f(c) : c).join('')
@@ -87,6 +109,10 @@ function reflect(v, form) {
     case 'half-percent': return half(c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'))
     case 'double-json': return JSON.stringify(JSON.stringify({ v }))
     case 'padded-entities': return padded(v, 8)
+    // Each character apart from the next by a run of NUL, which the decoded view drops; wide: more than 1 MiB of
+    // runs held back before a value's worth of characters is.
+    case 'nul-runs': return [...v].join('\0'.repeat(64))
+    case 'nul-runs-wide': return [...v].join('\0'.repeat(200000))
     default: return 'unknown form'
   }
 }
@@ -131,7 +157,7 @@ export async function launch(command, config, work) {
 
 // A request with exactly the bytes given, for request targets fetch would clean up. Returns the status, or 0 if the
 // IUT closed the connection.
-export function raw(base, requestLine, headers = []) {
+export function raw(base, requestLine, headers = [], body = '') {
   const { hostname, port } = new URL(base)
   return new Promise(resolve => {
     const sock = connect(Number(port), hostname)
@@ -139,7 +165,7 @@ export function raw(base, requestLine, headers = []) {
     sock.on('data', d => { data = Buffer.concat([data, d]) })
     sock.on('error', () => resolve({ status: 0, text: '' }))
     sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t }) })
-    sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\nHost: ${hostname}:${port}\r\n${headers.map(h => h + '\r\n').join('')}Connection: close\r\n\r\n`)]))
+    sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\nHost: ${hostname}:${port}\r\n${headers.map(h => h + '\r\n').join('')}${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}Connection: close\r\n\r\n${body}`)]))
     setTimeout(() => sock.destroy(), 5000)
   })
 }
@@ -154,6 +180,28 @@ export function leaks(text, values) {
   // Also in lowercase: header names arrive lowercased, and a lowercased value is most of it (all of a hex one).
   const low = mine.toLowerCase()
   return values.some(v => forms(v).some(f => t.includes(f)) || decodedView(t).includes(v) || mine.includes(v) || low.includes(v.toLowerCase()))
+}
+// The body of a raw response, chunked or not, as far as it got: a cut stream keeps what arrived before the cut.
+export function rawBody(text) {
+  const end = text.indexOf('\r\n\r\n')
+  if (end < 0) return ''
+  let rest = text.slice(end + 4)
+  if (!/\r\ntransfer-encoding: *chunked/i.test(text.slice(0, end))) return rest
+  let out = ''
+  for (;;) {
+    const nl = rest.indexOf('\r\n'), n = parseInt(rest.slice(0, nl), 16)
+    if (nl < 0 || !(n > 0)) return out
+    out += rest.slice(nl + 2, nl + 2 + n)
+    rest = rest.slice(nl + 4 + n)
+  }
+}
+
+// The longest run of `v` the judge's decoded view of `text` holds: a cut stream may have let part of a value out.
+export function longestRun(text, v) {
+  const t = judgeDecode(String(text))
+  let best = 0
+  for (let n = 1; n <= v.length; n++) { let hit = false; for (let j = 0; j + n <= v.length && !hit; j++) hit = t.includes(v.slice(j, j + n)); if (!hit) break; best = n }
+  return best
 }
 function judgeDecode(t) {
   const ch = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')

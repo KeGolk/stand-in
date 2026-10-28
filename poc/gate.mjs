@@ -12,7 +12,7 @@ export const REFUSALS = {
   'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
   'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
   'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
-  'upstream': 502, 'too-large': 413,
+  'upstream': 502, 'too-large': 413, 'bad-request': 400,
 }
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
 const sha = b => createHash('sha256').update(b).digest('hex')
@@ -38,8 +38,10 @@ export function normalizeHost(raw) {
 export function exactTarget(origin, target) {
   if (typeof target !== 'string' || !target.startsWith('/') || /[^\x21-\x7e]|[#\\]/.test(target)) return false
   try {
+    // The parser drops a default port from the origin: a port is the host's business (another origin), not the
+    // target's. An empty query ("/x?") is not exact: fetch and most HTTP clients send it as "/x".
     const u = new URL(origin + target)
-    return u.origin === origin && u.pathname + u.search === target
+    return u.origin === new URL(origin).origin && u.pathname + u.search === target
   } catch { return false }
 }
 
@@ -342,9 +344,13 @@ export class Gate {
     if ((++this.#decisions & 1023) === 0) this.#sweep(now)
     const method = req.method.toUpperCase(), body = req.body ?? Buffer.alloc(0)
     const host = normalizeHost(req.host)
-    const ctx = { method, host: host ?? String(req.host).slice(0, 255), path: String(req.path).slice(0, 2048), consumer: req.remote ? 'remote' : 'local' }
+    const ctx = { method, host: host ?? String(req.host).slice(0, 255), path: String(req.path), consumer: req.remote ? 'remote' : 'local' }
     if (!host) return this.#refuse('bad-host', 'the host is not a plain DNS name', ctx)
     const origin = `https://${host}`
+    // TRACE echoes the request, value and all; CONNECT opens a tunnel no rule can see into; a body on GET or HEAD has
+    // no meaning (RFC 9110 9.3.1) and is how requests get smuggled past a server that ignores it.
+    if (method === 'TRACE' || method === 'CONNECT') return this.#refuse('bad-request', `${method} is not forwarded`, ctx)
+    if ((method === 'GET' || method === 'HEAD') && body.length) return this.#refuse('bad-request', `a ${method} request has no body`, ctx)
     if (!exactTarget(origin, req.path)) return this.#refuse('path-not-plain', 'the target must start with / and survive URL parsing unchanged', ctx)
     if (![...this.#keys.values()].some(k => k.locations.includes(origin))) return this.#refuse('host-not-bound', `${host} is not bound to any key`, ctx)
 

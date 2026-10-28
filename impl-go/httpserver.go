@@ -114,6 +114,11 @@ func readRequest(br *bufio.Reader) (*Request, bool, error) {
 	if len(parts) != 3 || !isToken(parts[0]) || !strings.HasPrefix(parts[2], "HTTP/1.") {
 		return nil, false, errBad
 	}
+	// Methods are case-sensitive (RFC 9110 9.1): "get" is not GET, and an
+	// upstream may read it either way. Only uppercase letters are taken.
+	if strings.Trim(parts[0], "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return nil, false, errBad
+	}
 	r := &Request{Method: parts[0], Target: parts[1], Proto: parts[2], length: -1}
 	total := 0
 	for {
@@ -142,6 +147,10 @@ func readRequest(br *bufio.Reader) (*Request, bool, error) {
 			}
 		}
 		r.Headers = append(r.Headers, Header{l[:i], v})
+	}
+	// RFC 9112 3.2: an HTTP/1.1 request without exactly one Host is refused.
+	if _, nh := r.get("Host"); r.Proto == "HTTP/1.1" && nh != 1 {
+		return nil, false, errBad
 	}
 	te, nte := r.get("Transfer-Encoding")
 	cl, ncl := r.get("Content-Length")

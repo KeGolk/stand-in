@@ -1,6 +1,6 @@
 // HTTP binding for the reference swap point: GET /.well-known/stand-in is the manifest, /<host>/<path> is the
 // transparent route an unmodified SDK reaches through its base-URL setting (Stand-in section 7.1).
-import { createServer } from 'node:http'
+import { createServer, STATUS_CODES } from 'node:http'
 import { StreamScrub } from './scrub.mjs'
 import { refusal } from './gate.mjs'
 
@@ -62,7 +62,7 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
     }
     if (control && req.url.startsWith('/.sti-test/')) return control(req, body, send)
 
-    const m = req.url.match(/^\/([^/?#]+)(\/[^#]*)?$/)
+    const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
     if (!m) return send(404, { 'content-type': 'text/plain' }, 'route is /<host>/<path>')
     const headers = []
     for (let i = 0; i < req.rawHeaders.length; i += 2) if (!HOP.has(req.rawHeaders[i].toLowerCase())) headers.push([req.rawHeaders[i], req.rawHeaders[i + 1]])
@@ -84,15 +84,35 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
       return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
     }
     const out = responseHeaders(gate, up, d.forward.name)
-    // Streamed through the scrub: nothing is buffered beyond the held-back tail. If a value turns up readable, the
-    // stream is cut where it stands; nothing that went out held a form.
-    res.writeHead(up.status, out)
+    // Streamed through the scrub: nothing is buffered beyond the held-back tail. If a value turns up readable before
+    // any of the body went out, the body is withheld (STI-Notice: body-withheld); after, the stream is cut where it
+    // stands, and nothing that went out held a form.
     // Read as bytes (section 7.5): one character per byte, so the body leaves exactly as it came, apart from the forms.
     const stream = new StreamScrub(gate.scrubber.forBytes())
+    const write = t => { if (!res.headersSent) res.writeHead(up.status, out); if (t) res.write(Buffer.from(t, 'latin1')) }
     try {
-      if (up.body) for await (const chunk of up.body) { const t = stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1')); if (t) res.write(Buffer.from(t, 'latin1')) }
-      res.end(Buffer.from(stream.end(), 'latin1'))
-    } catch { res.destroy() }
+      if (up.body) for await (const chunk of up.body) { const t = stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1')); if (t) write(t) }
+      const last = stream.end()
+      write(last)
+      res.end()
+    } catch {
+      if (res.headersSent) return res.destroy()
+      res.writeHead(up.status, { ...out, 'sti-notice': 'body-withheld', 'content-length': '0' })
+      res.end()
+    }
+  })
+  // CONNECT never reaches the request handler in node:http. It is decided like any other request (a receipt, then
+  // bad-request), and the connection closes.
+  server.on('connect', async (req, socket) => {
+    socket.on('error', () => {})
+    if (!relay && !LOOPBACK.has(socket.remoteAddress)) return socket.destroy()
+    const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
+    if (!m) return socket.end('HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 23\r\nconnection: close\r\n\r\nroute is /<host>/<path>')
+    const remote = req.headers['sti-grant'] ? { grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' } : relay ? { grant: '', proof: '' } : null
+    const d = m ? await gate.decide({ method: 'CONNECT', host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote }) : null
+    const problem = JSON.stringify(d?.refuse?.problem ?? refusal('bad-request', 'CONNECT is not forwarded').refuse.problem)
+    const status = d?.refuse?.status ?? 400
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\ncontent-type: application/problem+json\r\nsti-refusal: ${d?.refuse?.code ?? 'bad-request'}\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`)
   })
   return new Promise(r => server.listen(port, '127.0.0.1', () => r(server)))
 }

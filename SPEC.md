@@ -9,9 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 40/40, MCP 5/5 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 40/40, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 27 of 27 |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 42/42, MCP 5/5 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 42/42, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
+| The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests, the same decision, upstream bytes, response and receipts (16.5) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 32 of 32 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -113,7 +114,8 @@ the value, and side channels in response timing or size.
 - Misuse inside the grant. An injected agent can still call the allowed host with the allowed methods. Stand-in bounds
   and records it; approval (section 8) is the answer for anything costly.
 - An upstream that echoes the value in a form the scrub does not know and the decoded view (7.5) does not undo:
-  reversed, split across responses, encrypted, or in a binary encoding.
+  reversed, split across responses, encrypted, or in a binary encoding. A value spread over long runs of NULs, raw
+  or escaped, is caught when it is whole, but its first characters can stream out before that.
 - Exposure classes E2 and E3 (section 10): a child process or a minted token is outside the swap point's reach.
 
 ## 5. Objects
@@ -315,17 +317,26 @@ Authorization: Bearer sti1_GITHUB_TOKEN_Q8x3...7KdP2a
 
 The request target is `/{host}` followed by either nothing or `/{target}`: `{host}` is everything after the first
 `/` up to the next `/`, and is not empty; `{target}` is the rest, starting with `/` (nothing is `/`). Any other
-request target (an empty host, `?` or `#` before the second `/`) gets 404. The target, path and query, is forwarded
-byte for byte as it was checked. It MUST be exact, or it is refused (`path-not-plain`). A target is exact when the
-WHATWG URL Standard parser, given `https://{host}` and the target, returns the same origin and a path and query equal
-to the target. For an implementation without that parser, a target is exact when all of these hold:
+request target (an empty host, `?` or `#` before the second `/`) gets 404; a `#` after it makes the target not exact.
+The target, path and query, is forwarded byte for byte as it was checked. It MUST be exact, or it is refused
+(`path-not-plain`). A target is exact when the WHATWG URL Standard parser, given `https://{host}` and the target,
+returns the same origin (a port is the host's, so `:443` is judged in step 1 and 2 as another origin, not here) and
+a path and query equal to the target, with an empty query counting as none: `/x?` is not exact, since most HTTP
+clients send it as `/x`. For an implementation without that parser, a target is exact when all of these hold:
 
-- it starts with `/` and holds printable ASCII only, with no space, tab, CR, LF, `#` or backslash;
+- it starts with `/` and holds printable ASCII only, with no space, tab, CR, LF, `#` or backslash, and does not end
+  in `?`;
 - no path segment is `.` or `..` in any spelling (`%2e` or `%2E` for either dot);
 - the path holds none of `"`, `<`, `>`, `` ` ``, `{`, `}`, and the query none of `"`, `<`, `>`, `'`.
 
 So a target of `.evil.example/x` or `@evil.example/` never reaches another host, and what was checked is what goes
 out.
+
+Methods are case-sensitive (RFC 9110 9.1): `get` is not `GET`, and an upstream may read it either way, so a method
+that is not all uppercase letters is refused with 400 before any decision. That, an HTTP/1.1 request without exactly
+one `Host`, and anything else the HTTP layer cannot parse (a byte outside printable ASCII in the request line, say)
+MAY be answered with a bare 400 or a closed connection, with no receipt: no decision was made. Everything the layer
+hands on is decided in section 7.4 order.
 
 Whether a request may skip the grant is decided by the listener, never by a header the consumer sends. A local swap
 point serves loopback peers only (anything else gets 403) and MUST check that the peer is an allowed local process;
@@ -400,8 +411,10 @@ writes a receipt (section 9).
    into `k`). Then lowercase, drop every trailing dot, and allow only letters, digits, dots and dashes, with an optional
    `:port`; refuse userinfo, `/`, backslash, `%`, an empty label or a leading dot (`bad-host`). A port, even the
    default one, makes another origin than none.
-2. Target and binding. Refuse a target that is not exact (section 7.1, `path-not-plain`), and a host no key is bound
-   to (`host-not-bound`).
+2. Method, target and binding. Refuse `TRACE` (it echoes the request, value and all), `CONNECT` (a tunnel no rule
+   sees into), and a `GET` or `HEAD` with a body (it has no meaning, RFC 9110 9.3.1, and is how requests are
+   smuggled past a server that ignores it), all `bad-request`. Then a target that is not exact (section 7.1,
+   `path-not-plain`), and a host no key is bound to (`host-not-bound`).
 3. Where the handles are. Handles are found with the section 5.1 pattern in every header value, the target and the
    body (decoded as UTF-8). Refuse a handle in the body (`handle-outside-site`), more than one handle in the headers
    and target together (`one-handle`), and a handle in the target that is in the path, or that is not a handle this
@@ -463,17 +476,27 @@ writes a receipt (section 9).
 - Then check a decoded view of the scrubbed text: NUL characters dropped, then HTML numeric entities (with any
   number of leading zeros) and the named entities `amp`, `lt`, `gt`, `quot`, `apos`, `sol`, `equals`, `plus`, `num`
   and `colon`, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
-  undone, all of that twice. If any value is readable there, or any form is still present, withhold the body or
+  undone, all of that twice, and NUL characters dropped again at the end. If any value is readable there, or any form is still present, withhold the body or
   header rather than send it: replace it with a short notice that names no value. Implementations MAY undo more.
 - The body is scrubbed as bytes, not as text: each form and each value is matched as its UTF-8 bytes, and every
   other byte leaves exactly as it came, so an image, a PDF or a protobuf body is unchanged unless it holds a form.
   A swap point MUST NOT transcode a body or replace bytes that are not valid UTF-8. In the decoded view of a body,
   an entity or `\u` escape stands for its code point's UTF-8 bytes and a percent escape for the one byte it names.
-- A streamed body is released as it arrives except a held-back tail one character shorter than the longest form.
-  The decoded-view check runs on what is released together with the end of what went before: enough of it that its
-  decoded view holds at least twice the longest value plus 8 characters (up to 1 MiB), so an encoding of any length
-  is seen whole, as a buffered check would see it. If the check finds a value, the stream is cut where it stands;
-  what already went out held no form. A numeric entity padded with 32 or more zeros, in the text or after one round
+- A streamed body is released as it arrives except a held-back tail: at least one character shorter than the
+  longest form, and long enough that its decoded view holds the longest value less one character (up to 1 MiB),
+  measured in what the decoded view reads (so a NUL, raw or decoded, does not count) and without the leading digits
+  of an escape the tail starts inside. A tail measured in raw characters alone lets an encoding that no form lists
+  but the decoded view reads (zero-padded entities, every other character escaped, characters spread over runs of
+  NUL) out all but its last character before the cut, when it arrives a few bytes at a time. When the pending text
+  holds fewer characters than that, the NULs before its first character (raw, `%00`, `%2500`, `&#0;`, `&#x0;` with
+  any number of zeros, `\u0000`, `\x00`) may go out, so a body of NULs is not held whole. If the tail reaches 1 MiB
+  first and text goes out anyway, the stream is cut as soon as the decoded view below holds 8 characters in a row
+  of a value (all of a shorter one), so no more than that goes out however thinly a value is spread. The decoded-view check runs on what is released, the held-back tail (its forms
+  marked as they will be) and the end of what went before: enough of that end that its decoded view holds at least
+  twice the longest value plus 8 characters (up to 1 MiB), so an encoding of any length is seen whole, as a buffered
+  check would see it. If the check finds a value before any of the body went out, the body is withheld: the status
+  and scrubbed headers go out with `STI-Notice: body-withheld` and an empty body. After, the stream is cut where it
+  stands; what already went out held no form and no more of a value than the tail allows. A numeric entity padded with 32 or more zeros, in the text or after one round
   of decoding, is treated the same way: it is how a value is spread over more text than any window holds (one
   character per 60 KB of zeros), and no real page pads an entity like that.
 - The consumer does not choose how much of the response it gets: `Range` and `If-Range` are not forwarded with a
@@ -505,6 +528,7 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `out-of-scope`, `path-not-plain`, `method-override`, `outside-hours`, `out-of-grant` | 403 | Stop, or ask the user to widen the rule |
 | `rate-limited`, `quota` | 429 | Wait for `Retry-After`; a quota needs the user |
 | `encoded-body` | 415 | Send the body uncompressed, in UTF-8 |
+| `bad-request` | 400 | Do not use `TRACE` or `CONNECT`; send no body on `GET` or `HEAD` |
 | `too-large` | 413 | Send a body no longer than the manifest's `max_body` |
 | `consumer-proof` | 401 | Make a new proof, or get a grant; never resend an old proof |
 | `approval-denied` | 403 | Do not retry; tell the user |
@@ -568,7 +592,8 @@ One JSON line per decision, refusals included, written before the request leaves
 
 `v`, `n`, `ts`, `decision` (`forward` or `refuse`) and `prev` are always present; `method`, `host`, `path` (the
 whole target, query included, as on the card) and `consumer` (`local`, `remote` when the grant or proof did not
-verify, or the card's `grant:` form) whenever they are known; `name` once the handle was looked up; `code` on a refusal; `approved` (the digest) and `approval`
+verify, or the card's `grant:` form; over HTTP it is known from the start, `remote` for a request with `STI-Grant`
+or on a relay) whenever they are known; `name` once the handle was looked up; `code` on a refusal; `approved` (the digest) and `approval`
 (a signed approval) when there was one. `n` counts from 0. `prev` is the HMAC-SHA-256 hex, under the swap point's
 receipt key, of the previous line's bytes without its newline (`start` for the first line). Strings lose CR and LF.
 A receipt MUST NOT hold a value.
@@ -611,6 +636,9 @@ missed by the judge too. `selftest.sh` runs the suite against broken copies of t
 node run.mjs -- ./your-swap-point --config {config}
 node mcp.mjs -- ./your-mcp-server --config {config}
 ```
+
+`{config}` is one argument that the suite replaces with the config's path. It has to reach the suite as written:
+quote it (`'{config}'`) in a shell that may expand braces, such as zsh with some options set.
 
 ### 11.1 Harness interface
 
@@ -663,7 +691,9 @@ handle expiry; C20 the agent named on the card and in receipts; C21 a key policy
 member, a typo or a zero limit stops the implementation from starting; C22 a binary body byte for byte, a value inside
 one scrubbed, a mostly-NUL body without a stall; C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
-a response header name; C27 a value in padded entities never streams out; R4 targets that are not exact, sent byte for byte;
+a response header name; C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a value in padded or half-escaped entities, sent 7 bytes at
+a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
+`#`, a default port and an empty query never go out; R4 targets that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.
 
@@ -856,9 +886,46 @@ leak and the NUL stall, and both were in the reference too.
 | Go review: link budgets were named by `jti`, which a holder chooses for its child, so a sub-agent could copy a sibling's `jti` and spend its budget | Medium | Named by the SHA-256 of the link's signing input (7.4 step 8) | G13 |
 | Third review: an RFC 2231 multipart name (`name*=utf-8''%5Fmethod`), which Go reads as `_method`, passed the override check | Medium | Decoded and checked; continuations refused (7.4) | G12, C6e |
 
-Open, for 1.x: receipt durability (fsync) and whether a quota survives a restart are unstated; `Upgrade` and
-`CONNECT` are refused only by accident; `hours` has no time zone. Worst case for the streamed scrub is a body of
+Open, for 1.x: receipt durability (fsync) and whether a quota survives a restart are unstated; `Upgrade` is
+refused only by accident (`CONNECT` is now explicit, 16.5); `hours` has no time zone. Worst case for the streamed scrub is a body of
 nothing but backslashes, about 9 MB/s; random bytes run at about 150 MB/s.
+
+### 16.5 Differential fuzzing (1.0 candidate 3)
+
+`conformance/diff.mjs` starts the reference and a second implementation with the same keys and values, sends both
+the same generated requests byte for byte (half clean, half from hostile lists of methods, hosts, targets, handle
+places, overrides and bodies; 40% remote, with grant chains of one to three links and proofs that are usually
+right), sets both clocks to the same instant before each request, and compares the status, `STI-Refusal`, the
+approval cards, every byte that reached the upstream, the forwarded response (headers and body, scrubbed) and the
+receipt lines each request wrote. It ends with the leak check. Against `impl-go` it found the divergences below;
+each was decided here, fixed in both with a failing-first test (`poc/test/gaps.mjs` D1 to D7,
+`impl-go/difffix_test.go`) and, where HTTP can reach it, a case (C28, C29). After the fixes, 40,000 requests over
+eight seeds gave the same result on every count, and the leak check found nothing; 5,000 more after the last two
+rows below did too.
+
+| Finding | Severity | Fix | Test |
+| --- | --- | --- | --- |
+| Both: a value in an encoding the decoded view reads but no form lists (8-digit padded entities, every other character an entity, `%`, `\u` or a double escape), arriving a few bytes at a time, streamed out all but its last character before the cut: 34 of 35 end to end | High | The held-back tail is measured in the decoded view (7.5), and the check reads it | D5, C28, `TestStreamHoldsDecodedTail` |
+| Both, found by `selftest.sh` after that fix (a mutant that shrank the stream window was no longer caught): a value with its characters apart by runs of NUL, which the decoded view drops, still went out all but its last character, since the tail counted each NUL as a character; past 1 MiB of runs, any tail would | High | The tail counts what the decoded view reads, NULs ahead of the first character go out, and past 1 MiB 8 characters in a row cut (7.5) | D7, C9, C28, `TestStreamHoldsNULSpread` |
+| The reference's decoded view kept a NUL made by the second round (`%2500`), so a value spread with `%2500` was not seen; Go dropped it | Low | NULs dropped again at the end (7.5) | D7 |
+| Go sent a lowercase method (`get`, `dElete`) upstream with the value; Node refuses it at the parser | Medium | Uppercase letters only, 400 before any decision (7.1) | C29, `TestLowercaseMethodRefused` |
+| `TRACE` went upstream from Go (it echoes the request, value and all); the reference took it, wrote a receipt saying it was sent, and failed in `fetch` | Medium | `bad-request` (7.4 step 2) | D3, C29, `TestNotForwardable` |
+| A body on `GET` or `HEAD`: Go forwarded it, the reference dropped it silently | Medium | `bad-request` (7.4 step 2) | D3, C29 |
+| `CONNECT`: Go forwarded it; Node's server dropped the connection | Low | `bad-request`, a refusal over HTTP too | D3, D4, C29 |
+| `#` after the host: the reference answered 404, Go `path-not-plain` | Low | `path-not-plain` (7.1) | D4, C29 |
+| A default port (`api.github.com:443`): the reference said `path-not-plain` (the parser drops the port), Go `host-not-bound` | Low | Another origin, `host-not-bound` (7.1) | D1, C29 |
+| An empty query (`/x?`): Go forwarded it, the reference refused it, and `fetch` would have sent `/x` | Low | Not exact, `path-not-plain` (7.1) | D2, C29, `TestEmptyQueryNotExact` |
+| A value found before any of the body went out: the reference reset the connection, Go withheld the body | Low | Withheld with `STI-Notice: body-withheld` (7.5) | D6 |
+| Go took an HTTP/1.1 request without `Host` | Low | 400 (7.1) | `TestHostHeaderRequired` |
+| Receipts: Go left `consumer` out of refusals before step 4; the reference cut `path` at 2048 characters | Low | `consumer` known from the start, the whole target (9) | the receipt compare in `diff.mjs` |
+
+The fuzzer's own first findings were in the harness: the upstream crashed on a value that cannot be a header name
+(and node:http's error message printed it; a test value only), and a request the upstream could not parse left no
+record, which hid the lowercase-method forward. Both are fixed: names are checked first, and an unparsable request is
+recorded. Once the stream tail counted what the decoded view reads, `selftest.sh` showed C27 passing without the
+padded-entity rule at 60,000 zeros a character, so C27 now also sends 600,000, where only that rule stops it, and
+reads what arrived before the cut off the socket. Not fixed: the reference's stream check decodes its whole window again per chunk, so 8 MiB of `%00`
+(which the decoded view drops, so the window grows to 1 MiB) takes about 42 s in the reference and 0.8 s in Go.
 
 ## Appendix A. Wire examples
 

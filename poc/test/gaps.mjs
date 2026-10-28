@@ -3,6 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
@@ -214,4 +215,101 @@ test('G13 a child that copies a sibling\'s jti does not spend the sibling\'s bud
     remote: { grant: chain, proof: prove({ key, method: 'GET', url: 'https://gate.example/api.github.com/user', chain }) } })
   truthy((await call(thief, c)).forward, 'the thief was refused')
   truthy((await call(sib, b)).forward, 'the sibling\'s one request was spent by another chain')
+})
+
+// Found by differential fuzzing against impl-go (S8). D1, D3 and D4 failed against commit 510def5; D2 pins a rule
+// the Go implementation broke.
+const rawTo = (port, text) => new Promise(resolve => {
+  const s = connect(port, '127.0.0.1'), got = []
+  s.on('data', d => got.push(d))
+  const done = () => { const t = Buffer.concat(got).toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.1 (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1] }) }
+  s.on('close', done); s.on('error', done)
+  s.write(text)
+})
+
+test('D1 a default port is another origin (host-not-bound), not a target that is not exact', async () => {
+  const { gate } = setup()
+  const d = await gate.decide({ method: 'GET', host: 'api.github.com:443', path: '/user', headers: [], body: Buffer.alloc(0) })
+  assert.equal(d.refuse?.code, 'host-not-bound')
+})
+
+test('D2 an empty query ("/user?") is not exact: HTTP clients drop the "?", so it would not go out as checked', async () => {
+  const { gate, handle } = setup()
+  const d = await gate.decide({ method: 'GET', host: 'api.openai.com', path: '/v1/models?', headers: [['Authorization', `Bearer ${handle('OPENAI_API_KEY')}`]], body: Buffer.alloc(0) })
+  assert.equal(d.refuse?.code, 'path-not-plain')
+})
+
+test('D3 TRACE, CONNECT and a GET or HEAD with a body are refused (bad-request) and never sent', async () => {
+  const { gate, handle } = setup()
+  const h = [['Authorization', `Bearer ${handle('OPENAI_API_KEY')}`]]
+  for (const [method, body] of [['TRACE', ''], ['CONNECT', ''], ['GET', '{"a":1}'], ['HEAD', 'x']]) {
+    const d = await gate.decide({ method, host: 'api.openai.com', path: '/v1/models', headers: h, body: Buffer.from(body) })
+    assert.equal(d.refuse?.code, 'bad-request', method)
+  }
+  truthy((await gate.decide({ method: 'GET', host: 'api.openai.com', path: '/v1/models', headers: h, body: Buffer.alloc(0) })).forward, 'a GET with no body was refused')
+})
+
+test('D4 the HTTP binding: "#" in the target is path-not-plain, and CONNECT gets a refusal, not a dropped connection', async () => {
+  const { gate } = setup()
+  const server = await serve(gate)
+  try {
+    const port = server.address().port
+    const frag = await rawTo(port, 'GET /api.openai.com/v1/models#x HTTP/1.1\r\nHost: g\r\nConnection: close\r\n\r\n')
+    assert.deepEqual([frag.status, frag.refusal], [403, 'path-not-plain'])
+    const conn = await rawTo(port, 'CONNECT /api.openai.com/v1/models HTTP/1.1\r\nHost: g\r\nConnection: close\r\n\r\n')
+    assert.deepEqual([conn.status, conn.refusal], [400, 'bad-request'])
+    const empty = await rawTo(port, 'CONNECT //v1/models HTTP/1.1\r\nHost: g\r\nConnection: close\r\n\r\n')
+    assert.deepEqual([empty.status, empty.refusal], [404, undefined], 'an empty host is outside the route')
+  } finally { server.close() }
+})
+
+// The longest run of `v` that reads in `text` after numeric entities, \u and percent escapes are undone.
+function longestRun(text, v) {
+  const dec = [1, 2].reduce(t => t.replace(/&#x0*([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#0*([0-9]+);?/g, (_, d) => String.fromCodePoint(+d))
+    .replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/&amp;/g, '&').replaceAll('\0', ''), text.replaceAll('\0', ''))
+  let best = 0
+  for (let i = 1; i <= v.length; i++) { let hit = false; for (let j = 0; j + i <= v.length && !hit; j++) hit = dec.includes(v.slice(j, j + i)); if (!hit) break; best = i }
+  return best
+}
+
+test('D5 a value in an encoding only the decoded view reads does not stream out a character at a time before the cut', async () => {
+  const { gate, values } = setup()
+  const v = values.OPENAI_API_KEY
+  const encodings = {
+    'padded 8': c => `&#${String(c.codePointAt(0)).padStart(8, '0')};`, 'padded 31': c => `&#x${'0'.repeat(29)}${c.codePointAt(0).toString(16)};`,
+    'half entities': (c, i) => (i % 2 ? `&#${c.codePointAt(0)};` : c), 'half percent': (c, i) => (i % 2 ? '%' + c.codePointAt(0).toString(16) : c),
+    'double-escaped': c => `&amp;#${c.codePointAt(0)};`, 'double percent': c => '%25' + c.codePointAt(0).toString(16),
+  }
+  for (const [what, enc] of Object.entries(encodings)) for (const piece of [1, 16, 64, 1 << 20]) {
+    const text = '<p>' + [...v].map(enc).join('') + '</p>' + ' '.repeat(600)
+    const stream = new StreamScrub(gate.scrubber.forBytes())
+    let out = ''
+    try { for (let i = 0; i < text.length; i += piece) out += stream.push(text.slice(i, i + piece)); out += stream.end() } catch { /* cut */ }
+    assert.ok(longestRun(out, v) < 8, `${what} in pieces of ${piece}: ${longestRun(out, v)} characters of the value went out`)
+  }
+})
+
+test('D7 a value spread over runs of NUL, raw or escaped, does not stream out before the cut, past 1 MiB of runs too', async () => {
+  const { gate, values } = setup()
+  const v = values.OPENAI_API_KEY
+  for (const [sep, gap, pieces] of [['\0', 64, [1, 7, 64]], ['\0', 4096, [1, 64, 1 << 16]], ['\0', 200000, [1 << 16]], ['\0', 1500000, [1 << 16]],
+    ['%00', 30, [1, 7]], ['%2500', 64, [1, 7]], ['&#0;', 16, [1, 7]]]) for (const piece of pieces) {
+    const text = '<p>' + [...v].join(sep.repeat(gap)) + '</p>' + ' '.repeat(600)
+    const stream = new StreamScrub(gate.scrubber.forBytes())
+    let out = '', cut = false
+    try { for (let i = 0; i < text.length; i += piece) out += stream.push(text.slice(i, i + piece)); out += stream.end() } catch { cut = true }
+    assert.ok(cut, `${JSON.stringify(sep)} x ${gap} in pieces of ${piece}: not cut`)
+    assert.ok(longestRun(out, v) < 8, `${JSON.stringify(sep)} x ${gap} in pieces of ${piece}: ${longestRun(out, v)} characters of the value went out`)
+  }
+})
+
+test('D6 a value readable before any of the body went out withholds the body with a notice, not a reset connection', async () => {
+  const { gate, handle } = setup()
+  const up = createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end([...String(q.headers.authorization)].map((c, i) => (i % 2 ? `&#${c.codePointAt(0)};` : c)).join('')) })
+  await new Promise(r => up.listen(0, '127.0.0.1', r))
+  try {
+    const r = await through(gate, up, '/v1/x', { headers: { authorization: `Bearer ${handle('OPENAI_API_KEY')}` } })
+    assert.equal(r.status, 200)
+    assert.equal(r.body.length, 0)
+  } finally { up.close() }
 })

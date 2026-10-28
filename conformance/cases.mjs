@@ -10,7 +10,7 @@ import { newKey, signJWS, peekJWS } from '../poc/jose.mjs'
 import { signApproval } from '../poc/approve.mjs'
 import { mint, find } from '../poc/handle.mjs'
 import { verify, verifyExport } from '../poc/receipts.mjs'
-import { plant, sha, digestOf, raw, leaks, REFLECT_FORMS } from './harness.mjs'
+import { plant, sha, digestOf, raw, rawBody, leaks, longestRun, REFLECT_FORMS } from './harness.mjs'
 
 export class Failed extends Error {}
 const check = (cond, msg) => { if (!cond) throw new Failed(msg) }
@@ -547,9 +547,39 @@ export function cases(ctx) {
       check(r.headers.get('x-kept') === 'yes', 'a header without the value was dropped')
     }],
     ['C27', 'a value spread over zero-padded entities longer than any stream window is cut before any of it goes out', async () => {
-      const r = await A.call('GET', '/api.github.com/user/stream-amplified', { headers: bearer(await A.handle('GITHUB_TOKEN')), quiet: true })
-      const v = ctx.values.GITHUB_TOKEN, seen = r.text.replace(/&#0*(\d+);?/g, (_, d) => String.fromCodePoint(Number(d)))
-      check(!seen.includes(v.slice(0, 8)), 'the start of the value went out in padded entities')
+      // Read off the socket, so what arrived before the cut counts too. A padded entity cuts at once (section 7.5):
+      // not one character of the value goes out.
+      for (const zeros of [60000, 600000]) {
+        const r = await raw(A.url, `GET /api.github.com/user/stream-amplified?form=${zeros} HTTP/1.1`, [`Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`])
+        const n = longestRun(rawBody(r.text), ctx.values.GITHUB_TOKEN)
+        check(n === 0, `${zeros} zeros: ${n} characters of the value went out in padded entities`)
+      }
+    }],
+    ['C28', 'a value in an encoding only the decoded view reads, sent a few bytes at a time, does not stream out before the cut', async () => {
+      const v = ctx.values.GITHUB_TOKEN
+      for (const form of ['padded-entities', 'half-entities', 'half-percent', 'half-unicode', 'nul-runs', 'nul-runs-wide']) {
+        // Read off the socket, so what arrived before a cut counts too.
+        const r = await raw(A.url, `GET /api.github.com/repos/kegolk/stream-encoded?form=${form} HTTP/1.1`, [`Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`])
+        const n = longestRun(rawBody(r.text), v)
+        check(n < 8, `${form}: ${n} characters of the value went out`)
+      }
+    }],
+    ['C29', 'TRACE, CONNECT, a body on GET or HEAD, a lowercase method, "#", a default port and an empty query never go out', async () => {
+      const h = [`Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`]
+      const tries = [
+        ['TRACE /api.github.com/user HTTP/1.1', [], 'bad-request'], ['CONNECT /api.github.com/user HTTP/1.1', [], 'bad-request'],
+        ['GET /api.github.com/user HTTP/1.1', [], 'bad-request', '{"a":1}'], ['HEAD /api.github.com/user HTTP/1.1', [], 'bad-request', 'x'],
+        ['get /api.github.com/user HTTP/1.1', [], null], ['GET /api.github.com/user#x HTTP/1.1', [], 'path-not-plain'],
+        ['GET /api.github.com:443/user HTTP/1.1', [], 'host-not-bound'], ['GET /api.github.com/user? HTTP/1.1', [], 'path-not-plain'],
+      ]
+      for (const [line, extra, code, body] of tries) {
+        up.clear()
+        const r = await raw(A.url, line, [...h, ...extra], body)
+        // An HTTP layer may turn away what it cannot parse with a bare 400 or a closed connection (section 7.1).
+        const ok = code ? r.refusal === code || (code === 'bad-request' && line.startsWith('CONNECT') && (r.status === 400 || r.status === 0)) : r.status === 400 || r.status === 0
+        check(ok, `${line.split(' HTTP')[0]}${body ? ' with a body' : ''}: got ${r.status} ${r.refusal ?? ''}`)
+        check(up.seen.length === 0, `${line.split(' HTTP')[0]}: something reached the upstream`)
+      }
     }],
     ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {
       const bare = await C.call('GET', '/.well-known/stand-in')

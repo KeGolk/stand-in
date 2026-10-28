@@ -1,0 +1,207 @@
+package main
+
+// Tests for what differential fuzzing against the reference found (S8,
+// conformance/diff.mjs). No test prints a value.
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// rawStatus sends exactly text and returns the status and STI-Refusal.
+func rawStatus(t *testing.T, e *env, text string) (int, string) {
+	t.Helper()
+	c, err := net.Dial("tcp", strings.TrimPrefix(e.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.Write([]byte(text))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		return 0, ""
+	}
+	resp.Body.Close()
+	return resp.StatusCode, resp.Header.Get("STI-Refusal")
+}
+
+// TRACE echoes the request, value and all; CONNECT is a tunnel; a body on GET
+// or HEAD is how requests get smuggled. All get 400 bad-request, never sent.
+func TestNotForwardable(t *testing.T) {
+	var hits atomic.Int64
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) { hits.Add(1) })
+	e := newEnv(t, up, gkeys(), nil)
+	h := e.handle("G_KEY")
+	for _, c := range []struct{ method, body string }{{"TRACE", ""}, {"CONNECT", ""}, {"GET", `{"a":1}`}, {"HEAD", "x"}} {
+		text := c.method + " /g.example.com/x HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer " + h + "\r\nConnection: close\r\n"
+		if c.body != "" {
+			text += "Content-Length: " + strconv.Itoa(len(c.body)) + "\r\n"
+		}
+		st, code := rawStatus(t, e, text+"\r\n"+c.body)
+		if st != 400 || code != "bad-request" {
+			t.Errorf("%s with body %q: %d %q", c.method, c.body, st, code)
+		}
+	}
+	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer "+h+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); st != 200 {
+		t.Errorf("a GET with Content-Length: 0 got %d", st)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("the upstream saw %d requests, want 1", hits.Load())
+	}
+}
+
+// RFC 9112 3.2: an HTTP/1.1 request without Host gets 400.
+func TestHostHeaderRequired(t *testing.T) {
+	e := newEnv(t, okUp(t), gkeys(), nil)
+	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.1\r\nConnection: close\r\n\r\n"); st != 400 {
+		t.Errorf("HTTP/1.1 without Host got %d", st)
+	}
+	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.0\r\n\r\n"); st != 200 {
+		t.Errorf("HTTP/1.0 without Host got %d", st)
+	}
+}
+
+// An empty query ("/x?") is not exact: most HTTP clients send it as "/x", so
+// what goes out would not be what was checked (SPEC 7.1).
+func TestEmptyQueryNotExact(t *testing.T) {
+	e := newEnv(t, okUp(t), gkeys(), nil)
+	h := e.handle("G_KEY")
+	if st, code := rawStatus(t, e, "GET /g.example.com/x? HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer "+h+"\r\nConnection: close\r\n\r\n"); st != 403 || code != "path-not-plain" {
+		t.Errorf("an empty query got %d %q", st, code)
+	}
+}
+
+// longestRun is the longest run of v readable in the decoded view of text.
+func longestRun(text, v []byte) int {
+	dv := decodedView(text)
+	best := 0
+	for n := 1; n <= len(v); n++ {
+		hit := false
+		for j := 0; j+n <= len(v) && !hit; j++ {
+			hit = bytes.Contains(dv, v[j:j+n])
+		}
+		if !hit {
+			break
+		}
+		best = n
+	}
+	return best
+}
+
+// A value in an encoding only the decoded view reads (zero-padded entities,
+// every other character escaped) is longer than any form. A tail held back in
+// raw bytes alone lets all but its end out before the cut (SPEC 7.5).
+func TestStreamHoldsDecodedTail(t *testing.T) {
+	v := []byte("pv_" + randBase62(32))
+	sc := newScrubber([]*Key{{Name: "K", value: secret(v)}})
+	encodings := map[string]func(c byte, i int) string{
+		"padded 8":  func(c byte, i int) string { return fmt.Sprintf("&#%08d;", c) },
+		"padded 31": func(c byte, i int) string { return fmt.Sprintf("&#x%029d%x;", 0, c) },
+		"half entities": func(c byte, i int) string {
+			if i%2 == 1 {
+				return fmt.Sprintf("&#%d;", c)
+			}
+			return string(c)
+		},
+		"half percent": func(c byte, i int) string {
+			if i%2 == 1 {
+				return fmt.Sprintf("%%%x", c)
+			}
+			return string(c)
+		},
+		"double-escaped": func(c byte, i int) string { return fmt.Sprintf("&amp;#%d;", c) },
+		"double percent": func(c byte, i int) string { return fmt.Sprintf("%%25%x", c) },
+	}
+	for what, enc := range encodings {
+		var b strings.Builder
+		b.WriteString("<p>")
+		for i, c := range v {
+			b.WriteString(enc(c, i))
+		}
+		b.WriteString("</p>" + strings.Repeat(" ", 600))
+		text := []byte(b.String())
+		for _, piece := range []int{1, 16, 64, 1 << 20} {
+			st := sc.newStream()
+			var out []byte
+			for i := 0; i < len(text); i += piece {
+				chunk, cut := st.feed(text[i:min(i+piece, len(text))], i+piece >= len(text))
+				if cut {
+					break
+				}
+				out = append(out, chunk...)
+			}
+			if n := longestRun(out, v); n >= 8 {
+				t.Errorf("%s in pieces of %d: %d characters of the value went out", what, piece, n)
+			}
+		}
+	}
+}
+
+// A value whose characters are spread over runs of NUL (raw or escaped) reads
+// whole in the decoded view, which drops NULs. Held back by bytes, or with NULs
+// counted, it went out all but its last character before the cut. Past 1 MiB
+// between characters the tail is let go, and 8 characters in a row cut.
+func TestStreamHoldsNULSpread(t *testing.T) {
+	v := []byte("pv_" + randBase62(32))
+	sc := newScrubber([]*Key{{Name: "K", value: secret(v)}})
+	for _, c := range []struct {
+		sep    string
+		gap    int
+		pieces []int
+	}{{"\x00", 64, []int{1, 7, 64}}, {"\x00", 4096, []int{1, 64, 1 << 16}}, {"\x00", 200000, []int{1 << 16}},
+		{"\x00", 1500000, []int{1 << 16}}, {"%00", 30, []int{1, 7}}, {"%2500", 64, []int{1, 7}}, {"&#0;", 16, []int{1, 7}}} {
+		var b strings.Builder
+		b.WriteString("<p>")
+		for i, ch := range v {
+			if i > 0 {
+				b.WriteString(strings.Repeat(c.sep, c.gap))
+			}
+			b.WriteByte(ch)
+		}
+		b.WriteString("</p>" + strings.Repeat(" ", 600))
+		text := []byte(b.String())
+		for _, piece := range c.pieces {
+			st := sc.newStream()
+			var out []byte
+			cut := false
+			for i := 0; i < len(text) && !cut; i += piece {
+				var chunk []byte
+				chunk, cut = st.feed(text[i:min(i+piece, len(text))], i+piece >= len(text))
+				out = append(out, chunk...)
+			}
+			if !cut {
+				t.Errorf("%q x %d in pieces of %d: not cut", c.sep, c.gap, piece)
+			}
+			if n := longestRun(out, v); n >= 8 {
+				t.Errorf("%q x %d in pieces of %d: %d characters of the value went out", c.sep, c.gap, piece, n)
+			}
+		}
+	}
+}
+
+// Methods are case-sensitive (RFC 9110 9.1): "get" is not GET. A method that
+// is not all uppercase letters gets 400 before any decision, and is never
+// sent upstream with a value.
+func TestLowercaseMethodRefused(t *testing.T) {
+	var hits atomic.Int64
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) { hits.Add(1) })
+	e := newEnv(t, up, gkeys(), nil)
+	h := e.handle("G_KEY")
+	for _, m := range []string{"get", "Post", "dElete"} {
+		if st, _ := rawStatus(t, e, m+" /g.example.com/x HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer "+h+"\r\nConnection: close\r\n\r\n"); st != 400 {
+			t.Errorf("%s got %d", m, st)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the upstream saw %d requests", hits.Load())
+	}
+}

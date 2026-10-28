@@ -8,7 +8,8 @@ only ran the suites and read their output.
 
 | Suite | Result |
 | --- | --- |
-| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 40/40, CONFORMS, leak check 0 hits, positive control found (suite of 40 cases with C27, after the gap review fixes below) |
+| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 42/42, CONFORMS, leak check 0 hits, positive control found (suite of 42 cases with C29, after the gap review and differential fuzzing fixes below) |
+| Differential, `node diff.mjs` (reference against this) | 40,000 requests over eight seeds, the same decision, upstream bytes, response and receipts |
 | MCP, `node mcp.mjs -- impl-go/standin-go --config {config}` | 5/5, CONFORMS (`--mcp` still works; without it the MCP suite's config selects MCP) |
 
 First run 18/28 on the original suite, then 28/28; 29/33 on the updated suite until the second review's rules were
@@ -125,3 +126,25 @@ reviewed. The VM was shared with other runs, so scrub numbers move about 30% bet
 | 16 requests declaring 16 MB, head only | heap +246 MiB | +2 MiB |
 | 200,000 receipts written | heap +70 MiB | +1 MiB |
 | Manifest read while a 15 MiB JSON body is checked | waited 1.7 s | 0.7 ms |
+
+## Differential fuzzing fixes (2026-10-28, SPEC 16.5)
+
+`conformance/diff.mjs` sends the reference and this implementation the same requests byte for byte and compares
+everything observable. Fixed here, each with a failing-first test in `difffix_test.go`:
+
+- The stream's held-back tail is measured in the decoded view (`stream.hold`), and the leak check reads the held
+  bytes too (`TestStreamHoldsDecodedTail`). Before, a value in 8-digit padded entities or with every other
+  character escaped, fed a few bytes at a time, went out all but its last character before the cut.
+- The tail counts what the decoded view reads, so NULs do not count; NULs ahead of the first character go out
+  (`nulLead`); past 1 MiB, 8 characters of a value in a row cut (`stream.runs`); a large tail is looked at again
+  only after it grows by an eighth (`TestStreamHoldsNULSpread`). Before, a value with its characters apart by runs
+  of NUL went out all but its last character.
+- A method that is not all uppercase letters gets 400 at the parser (`TestLowercaseMethodRefused`). Before, `get`
+  went upstream with the value.
+- `TRACE`, `CONNECT` and a body on `GET` or `HEAD` are refused `bad-request` at step 2 (`TestNotForwardable`).
+- An empty query (`/x?`) is not exact (`TestEmptyQueryNotExact`).
+- An HTTP/1.1 request without exactly one `Host` gets 400 (`TestHostHeaderRequired`).
+- `consumer` is set from the start, so refusals before step 4 carry it in their receipts.
+- The NUL timing test allows ten times longer under `-race` (`race_on_test.go`); it failed there before these
+  changes too.
+

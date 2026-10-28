@@ -64,7 +64,7 @@ export const decodedView = (s, bytes = false, seen = null) => {
   const c = bytes ? cpBytes : cp
   const once = unescapeOnce(s, c)
   if (seen) seen.padded = PADDED.test(s.replaceAll('\0', '')) || PADDED.test(once)
-  return unescapeOnce(once, c)
+  return unescapeOnce(once, c).replaceAll('\0', '')
 }
 
 // One pass over the text for every form of every key, instead of one pass per form: the cost no longer grows with
@@ -79,6 +79,8 @@ export const WITHHELD = '[response withheld: a secret was still readable in it a
 export class Scrubber {
   #secrets
   #bytes = null
+  #values
+  #runs
   constructor(secrets, { bytes = false } = {}) {
     this.#secrets = secrets
     this.bytes = bytes
@@ -91,9 +93,21 @@ export class Scrubber {
     const raw = [...new Set(secrets.map(s => view(s.value)))]
     this.longestValue = Math.max(0, ...raw.map(v => v.length))
     this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : null
+    this.#values = raw
     // For text whose case is not kept, such as header names: any form or value, in any case.
     this.anyCase = list.length ? new RegExp([...list, ...raw].map(escapeRe).join('|'), 'i') : null
   }
+  // Any 8 characters in a row of a value (the whole of a shorter one): what a stream that had to let a held-back tail
+  // go before a value could be told from it is checked for (StreamScrub). Built the first time it is needed.
+  get runs() {
+    if (this.#runs === undefined) {
+      const grams = new Set()
+      for (const v of this.#values) for (let i = 0; i + Math.min(8, v.length) <= v.length; i++) grams.add(v.slice(i, i + Math.min(8, v.length)))
+      this.#runs = grams.size ? new RegExp([...grams].map(escapeRe).join('|')) : null
+    }
+    return this.#runs
+  }
+
 
   // Does `text` hold a form or a value in any letter case, plainly or in its decoded view?
   holdsAnyCase(text) {
@@ -125,18 +139,25 @@ export const scrub = (text, secrets) => new Scrubber(secrets).scrub(text)
 // text, with a window of the text released before, is checked; a value readable there throws, and the caller cuts
 // the stream. What already went out held no form.
 const MAX_TAIL = 1 << 20
+// A NUL as the decoded view reads one: raw, or escaped once or twice in the usual ways. These decode to nothing.
+const NUL_LEAD = /^(?:\0|%(?:25)?00|&#[xX]?0+;|\\u0000|\\x00)+/
 export class StreamScrub {
   constructor(scrubber) {
     this.s = scrubber
     this.pending = ''
     this.window = ''
+    this.#held = 0
+    this.#capped = false
     this.keep = Math.max(0, ...[...scrubber.mark.keys()].map(f => f.length)) - 1
   }
+
+  #held
+  #capped
 
   #release(final) {
     const re = this.s.re
     if (!re) { const out = this.pending; this.pending = ''; return out }
-    const p = this.pending, boundary = final ? p.length : p.length - this.keep
+    const p = this.pending, boundary = final ? p.length : p.length - this.#hold(p)
     let out = '', at = 0
     re.lastIndex = 0
     for (let m; (m = re.exec(p)) && m.index < boundary;) { out += p.slice(at, m.index) + this.s.mark.get(m[0]); at = m.index + m[0].length }
@@ -148,12 +169,38 @@ export class StreamScrub {
     re.lastIndex = 0
     const left = re.test(seen)
     re.lastIndex = 0
-    const view = { padded: false }
-    if (left || this.s.raw.test(decodedView(seen, this.s.bytes, view)) || view.padded) throw new Error('a secret was still readable in a streamed response')
+    // The held-back text is read too, with its forms marked as they will be: a value that has arrived whole in an
+    // encoding only the decoded view reads is found before any of it goes out.
+    const held = this.pending.replace(re, m => this.s.mark.get(m))
+    re.lastIndex = 0
+    const view = { padded: false }, d = decodedView(seen + held, this.s.bytes, view)
+    // A tail that reached 1 MiB before it held a value's worth of characters went out anyway; then 8 characters of
+    // a value in a row are enough to cut, so no more than that goes out however thinly the value is spread.
+    if (left || this.s.raw.test(d) || view.padded || (!final && this.#capped && this.s.runs?.test(d))) throw new Error('a secret was still readable in a streamed response')
     // The decoded view drops NUL first, so the window can too: a mostly-NUL body then keeps a small window instead
     // of a megabyte that is decoded again on every chunk.
     this.window = this.#tail(seen.replaceAll('\0', ''))
+    this.#held = this.pending.length
     return out
+  }
+
+  // How much of the end of the pending text is held back: at least one character less than the longest form, and
+  // enough that its decoded view holds the longest value less one character. An encoding the forms do not list but
+  // the decoded view reads (zero-padded entities, every other character escaped, characters spread over runs of NUL)
+  // is longer than any form, so a tail measured in raw characters alone would let all but the end of such a value
+  // out before the cut. Measured in what the decoded view reads, so NULs do not count, and without the leading
+  // digits of an escape the cut went through (they would count as text). When the pending text holds fewer
+  // characters than that, the NULs before its first character go out and the rest waits, so a body of NULs is not
+  // held a megabyte at a time. UTF-16 needs no more: its form is one of the forms, so the raw hold covers it.
+  #hold(p) {
+    const need = this.s.longestValue - 1
+    const reads = n => decodedView(p.slice(-n).replace(/^[#xX0-9a-fA-F]*;?/, ''), this.s.bytes).length
+    let n = this.keep
+    while (n < p.length && n < MAX_TAIL && reads(n) < need) n = Math.min(2 * n, p.length)
+    n = Math.min(n, p.length)
+    const lead = NUL_LEAD.exec(p)?.[0].length ?? 0, short = reads(n) < need
+    this.#capped = short && p.length - n > lead
+    return short ? Math.min(n, p.length - lead) : n
   }
 
   // The text released before that the next check must see again: enough raw text that its decoded view holds twice
@@ -166,6 +213,12 @@ export class StreamScrub {
     return seen.slice(-n)
   }
 
-  push(chunk) { this.pending += chunk; return this.pending.length > this.keep ? this.#release(false) : '' }
+  // A large held tail (a body of mostly NUL, say) is checked again only once the pending text has grown by an eighth,
+  // so a body that arrives a byte at a time costs a few passes over the tail, not one per byte.
+  push(chunk) {
+    this.pending += chunk
+    const p = this.pending.length
+    return p > this.keep && (this.#held < 4096 || p - this.#held >= this.#held >> 3) ? this.#release(false) : ''
+  }
   end() { return this.#release(true) }
 }

@@ -189,7 +189,7 @@ func TestNULBodyStreams(t *testing.T) {
 		if !bytes.Equal(got, payload) {
 			t.Errorf("%s did not arrive intact", mk.name)
 		}
-		if el > mk.lim {
+		if el > mk.lim*raceSlowdown {
 			t.Errorf("%s took %v", mk.name, el)
 		}
 	}

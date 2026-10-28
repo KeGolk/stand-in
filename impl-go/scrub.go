@@ -194,6 +194,11 @@ func (sc *Scrubber) replace(data []byte, final bool) ([]byte, int) {
 	if !final {
 		limit = max(len(data)-(sc.maxLen-1), 0)
 	}
+	return sc.replaceTo(data, limit)
+}
+
+// replaceTo scrubs the forms that start before limit.
+func (sc *Scrubber) replaceTo(data []byte, limit int) ([]byte, int) {
 	out := make([]byte, 0, limit)
 	i, from := 0, 0
 	for i < limit {
@@ -433,14 +438,23 @@ type stream struct {
 	pending []byte
 	window  []byte // the end of what went out, NUL bytes dropped
 	need    int    // decoded characters the window must hold
+	longest int    // characters in the longest value
+	held    int    // len(pending) after the last release
+	capped  bool   // the last hold let text go before a value's worth was held back
+	runs    [][]byte
 }
 
 func (sc *Scrubber) newStream() *stream {
 	longest := 0
+	var runs [][]byte // any 8 bytes in a row of a value (the whole of a shorter one)
 	for _, v := range sc.values {
 		longest = max(longest, utf8.RuneCount(v))
+		w := min(8, len(v))
+		for i := 0; i+w <= len(v); i++ {
+			runs = append(runs, v[i:i+w])
+		}
 	}
-	return &stream{sc: sc, need: 2*longest + 8}
+	return &stream{sc: sc, need: 2*longest + 8, longest: longest, runs: runs}
 }
 
 const maxWindow = 1 << 20
@@ -449,17 +463,120 @@ const maxWindow = 1 << 20
 // decoded view found a value: the stream must stop where it stands.
 func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 	st.pending = append(st.pending, chunk...)
-	out, used := st.sc.replace(st.pending, final)
+	// A large held tail (a body of mostly NUL) is looked at again only once
+	// the pending bytes have grown by an eighth: a body that arrives a byte at
+	// a time costs a few passes over the tail, not one per byte.
+	if !final && st.held >= 4096 && len(st.pending)-st.held < st.held>>3 {
+		return nil, false
+	}
+	limit := len(st.pending)
+	if !final {
+		limit -= st.hold(st.pending)
+	}
+	out, used := st.sc.replaceTo(st.pending, limit)
 	st.pending = st.pending[:copy(st.pending, st.pending[used:])]
+	st.held = len(st.pending)
 	if len(out) == 0 {
 		return nil, false
 	}
+	// The held-back bytes are read too, their forms marked as they will be: a
+	// value that has arrived whole is found before any of it goes out.
 	view := append(st.window, out...)
-	if st.sc.leaks(view) {
+	all := append(view[:len(view):len(view)], st.sc.scrubAll(st.pending)...)
+	if st.sc.leaks(all) {
+		return nil, true
+	}
+	// A tail that reached 1 MiB before it held a value's worth of characters
+	// went out anyway; then 8 characters of a value in a row are enough to
+	// cut, so no more than that goes out however thinly a value is spread.
+	if !final && st.capped && st.hasRun(decodedView(all)) {
 		return nil, true
 	}
 	st.window = st.tail(view)
 	return out, false
+}
+
+// hold says how many bytes at the end of p stay back: at least one less than
+// the longest form, and enough that their decoded view holds the longest value
+// less one character. An encoding the forms do not list but the decoded view
+// reads (zero-padded entities, every other character escaped, characters
+// spread over runs of NUL) is longer than any form; a tail measured in bytes
+// alone would let all but the end of such a value out before the cut.
+// Measured in what the decoded view reads, so NULs do not count, and without
+// the leading digits of an escape the cut went through. When p holds fewer
+// characters than that, the NULs before its first character go out and the
+// rest waits, so a body of NULs is not held a megabyte at a time.
+func (st *stream) hold(p []byte) int {
+	need := st.longest - 1
+	reads := func(n int) int {
+		t := p[len(p)-n:]
+		k := 0
+		for k < len(t) && (t[k] == '#' || t[k]|0x20 == 'x' || isHex(t[k])) {
+			k++
+		}
+		if k < len(t) && t[k] == ';' {
+			k++
+		}
+		return utf8.RuneCount(decodedView(t[k:]))
+	}
+	n := st.sc.maxLen - 1
+	for n < len(p) && n < maxWindow && reads(n) < need {
+		n = min(2*n, len(p))
+	}
+	n = max(0, min(n, len(p)))
+	short, lead := reads(n) < need, nulLead(p)
+	st.capped = short && len(p)-n > lead
+	if short {
+		return min(n, len(p)-lead)
+	}
+	return n
+}
+
+// nulLead is how many bytes at the start of p are NULs as the decoded view
+// reads them: raw, or %00, %2500, &#0;, &#x0; (any number of zeros), \u0000
+// or \x00. They decode to nothing, so they may go out ahead of a hold.
+func nulLead(p []byte) int {
+	i := 0
+	for i < len(p) {
+		t := p[i:]
+		switch {
+		case t[0] == 0:
+			i++
+		case bytes.HasPrefix(t, []byte("%00")):
+			i += 3
+		case bytes.HasPrefix(t, []byte("%2500")):
+			i += 5
+		case bytes.HasPrefix(t, []byte(`\u0000`)):
+			i += 6
+		case bytes.HasPrefix(t, []byte(`\x00`)):
+			i += 4
+		case bytes.HasPrefix(t, []byte("&#")):
+			j := 2
+			if j < len(t) && t[j]|0x20 == 'x' {
+				j++
+			}
+			k := j
+			for k < len(t) && t[k] == '0' {
+				k++
+			}
+			if k == j || k >= len(t) || t[k] != ';' {
+				return i
+			}
+			i += k + 1
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func (st *stream) hasRun(d []byte) bool {
+	for _, r := range st.runs {
+		if bytes.Contains(d, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // tail keeps the end of what went out: enough that its decoded view holds at
@@ -494,3 +611,5 @@ func (st *stream) tail(view []byte) []byte {
 	}
 	return append(make([]byte, 0, 2*w+40<<10), keep...) // room for the next 32 KiB read
 }
+
+func isHex(c byte) bool { return c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'f' }

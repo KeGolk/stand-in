@@ -328,7 +328,7 @@ var refusalStatus = map[string]int{
 	"one-handle": 403, "unknown-handle": 403, "expired": 403, "out-of-scope": 403, "path-not-plain": 403,
 	"method-override": 403, "outside-hours": 403, "out-of-grant": 403, "rate-limited": 429, "quota": 429,
 	"consumer-proof": 401, "encoded-body": 415, "too-large": 413, "approval-denied": 403, "approval-timeout": 403,
-	"audit-failed": 503, "upstream": 502, "bad-statement": 400,
+	"audit-failed": 503, "upstream": 502, "bad-statement": 400, "bad-request": 400,
 }
 
 func writeRefusal(bw *bufio.Writer, req *Request, r *refusal) {

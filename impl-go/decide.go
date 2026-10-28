@@ -127,6 +127,10 @@ func exactTarget(rest string) bool {
 		}
 	}
 	p, q, hasQ := strings.Cut(rest, "?")
+	// An empty query is not exact: most HTTP clients send "/x?" as "/x".
+	if hasQ && q == "" {
+		return false
+	}
 	again := whatwgPath(p)
 	if hasQ {
 		again += "?" + whatwgQuery(q)
@@ -424,6 +428,13 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	req := d.req
 	nowMs := sp.nowMs()
 	now := floorDiv(nowMs, 1000)
+	// The consumer is known from the start (section 9): remote when the
+	// request carries a grant or this is a relay, local otherwise.
+	if _, ng := req.get("STI-Grant"); ng > 0 || sp.cfg.Relay {
+		d.consumer = "remote"
+	} else {
+		d.consumer = "local"
+	}
 
 	// 1. Host.
 	rawHost, rest := splitTarget(req.Target)
@@ -433,7 +444,15 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return 0, refuse("bad-host", "the host is not a plain host name")
 	}
 	d.host = h
-	// 2. Target and binding.
+	// 2. Method, target and binding. TRACE echoes the request, value and all;
+	// CONNECT is a tunnel no rule sees into; a body on GET or HEAD has no
+	// meaning (RFC 9110 9.3.1) and is how requests get smuggled.
+	if req.Method == "TRACE" || req.Method == "CONNECT" {
+		return 0, refuse("bad-request", req.Method+" is not forwarded")
+	}
+	if (req.Method == "GET" || req.Method == "HEAD") && len(req.Body) > 0 {
+		return 0, refuse("bad-request", "a "+req.Method+" request has no body")
+	}
 	if rest == "" {
 		rest = "/"
 		d.rest = rest
