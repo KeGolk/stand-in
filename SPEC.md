@@ -9,9 +9,9 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 36/36, MCP 5/5 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 34/34, MCP 5/5 (16.3) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 22 of 22 |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 39/39, MCP 5/5 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Pending again: `impl-go` met 34/34 and 5/5 (16.3); being brought up to the 39 cases of 16.4 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 25 of 25 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -265,7 +265,10 @@ section 8), `decision` (`allow` or `deny`), `iat`, `exp` (`exp - iat` at most 30
 
 ## 6. Discovery
 
-`GET {swap point}/.well-known/stand-in` returns the manifest. It MUST NOT contain a value.
+`GET {swap point}/.well-known/stand-in` returns the manifest. It MUST NOT contain a value. A local swap point
+answers its loopback peers. A relay answers only a request with `STI-Grant` and a DPoP proof (section 7.2) for
+`GET {audience}/.well-known/stand-in` with an empty body, and lists only the keys the leaf grant's details name;
+anything else gets 401 `consumer-proof`. So the names, hosts and limits of a relay's keys are not public.
 
 ```json
 {
@@ -452,6 +455,9 @@ writes a receipt (section 9).
   characters are skipped. Hex entities are written `&#x` with lowercase or uppercase digits; the decoded view below
   reads `&#X` too. Scanning left to right, at each position the longest form that matches is replaced by
   `[secret NAME]`.
+- Header names are checked too, ignoring letter case (HTTP stacks lowercase names, and a lowercased hex value is the
+  whole value): a response header whose name holds a form or a value in any case, plainly or in the decoded view
+  below, is dropped whole, since a name cannot carry a `[secret NAME]` mark.
 - Then check a decoded view of the scrubbed text: NUL characters dropped, then HTML numeric entities (with any
   number of leading zeros) and the named entities `amp`, `lt`, `gt`, `quot`, `apos`, `sol`, `equals`, `plus`, `num`
   and `colon`, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
@@ -506,7 +512,11 @@ with dashes as spaces. `detail` is for people and never holds a value.
 ## 8. Approval
 
 When the key or any link asks (`writes` and a method other than GET, HEAD or OPTIONS, or `each`), the swap point
-holds the request and shows the approver a card:
+holds the request and shows the approver a card.
+At most one card per consumer and key waits for the user at a time: a request that would open a second one is refused
+at once (`approval-timeout`), so an agent cannot bury the user in cards hoping one is approved unread. A request that
+is not approved (denied, timed out, or refused for a busy card) or never sent (`audit-failed`) gives back what it took
+from rate limits and quotas. The card:
 
 | Field | |
 | --- | --- |
@@ -647,7 +657,9 @@ fields, `agent_says`, writes once, denial, timeout, remembered reads used up, an
 rotation; C16 signed approvals and device lists; C17 shared and unresettable budgets; C18 revocation lists; C19
 handle expiry; C20 the agent named on the card and in receipts; C21 a key policy with an unknown
 member, a typo or a zero limit stops the implementation from starting; C22 a binary body byte for byte, a value inside
-one scrubbed; C23 a body over `max_body` refused with 413 `too-large`, never forwarded; R4 targets that are not exact, sent byte for byte;
+one scrubbed, a mostly-NUL body without a stall; C23 a body over `max_body` refused with 413 `too-large`, never
+forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
+a response header name; R4 targets that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.
 
@@ -820,7 +832,9 @@ a second site header (C4d) or parameter (C4q), the end hour of `hours` (C8), `Re
 ### 16.4 Gap review (1.0 candidate 2)
 
 A whole-protocol review for what is missing, each candidate reproduced by running code first. Fixed with failing-first
-tests (`poc/test/gaps.mjs`) and new cases C22 and C23; `selftest.sh` gained `text-body` and `body-limit`, 22 of 22 caught.
+tests (`poc/test/gaps.mjs`, G1 to G10) and new cases C22 to C26; `selftest.sh` gained `text-body`, `body-limit`,
+`relay-manifest`, `header-name` and `nul-window`, 25 of 25 caught. The Go implementation's review found the header-name
+leak and the NUL stall, and both were in the reference too.
 
 | Finding | Severity | Fix | Test |
 | --- | --- | --- | --- |
@@ -829,10 +843,15 @@ tests (`poc/test/gaps.mjs`) and new cases C22 and C23; `selftest.sh` gained `tex
 | A header-site value with CR or LF was taken and failed after its receipt | Medium | Refused at start (5.2) | G3 |
 | The DPoP replay cache walked every proof on each request: 130 us at 1,000 remembered, 496 us at 40,000 | Medium | Pruned from the front | G4 |
 | A quota kept one timestamp per request sent | Low | One counter | G5 |
+| A value in a response header name reached the agent (names are not scrubbed, and arrive lowercased) | High | Names checked in any case, the header dropped (7.5) | G9, C26 |
+| A mostly-NUL body stalled the stream: 8 MiB took 86 s, since NULs vanish from the decoded view and the window grew to 1 MiB, decoded again per chunk | High | The window keeps no NUL; 8 MiB in 0.25 s | G10, C22 |
+| The manifest on a relay answered anyone: names, handles, hosts, limits | Medium | Grant and proof needed, granted keys only (6) | G7, C24 |
+| Pending approval cards were not capped, and a denied request spent its budget | Medium | One card per consumer and key; refunds (8) | G8, C25 |
+| Counters for expired grants, empty windows and lapsed remembered reads were never dropped | Low | Swept every 1024 decisions | G6 |
 
-Open, for 1.x: the manifest on a relay answers without a grant; pending approvals are not capped and a denied
-request spends its budget; receipt durability (fsync) and whether a quota survives a restart are unstated;
-`Upgrade` and `CONNECT` are refused only by accident; `hours` has no time zone.
+Open, for 1.x: receipt durability (fsync) and whether a quota survives a restart are unstated; `Upgrade` and
+`CONNECT` are refused only by accident; `hours` has no time zone. Worst case for the streamed scrub is a body of
+nothing but backslashes, about 9 MB/s; random bytes run at about 150 MB/s.
 
 ## Appendix A. Wire examples
 

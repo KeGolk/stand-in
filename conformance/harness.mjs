@@ -48,6 +48,8 @@ export class Upstream {
       for (let i = 0; i < text.length; i += 16) { s.write(text.slice(i, i + 16)); await new Promise(r => setTimeout(r, 3)) }
       return s.end()
     }
+    if (path.endsWith('/header-name')) { s.writeHead(200, { [`x-${cred.split(' ').at(-1)}`]: '1', 'x-kept': 'yes' }); return s.end('ok') }
+    if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
     if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
     if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }
     if (path.endsWith('/reflect')) {
@@ -143,7 +145,9 @@ export function raw(base, requestLine, headers = []) {
 export function leaks(text, values) {
   const t = String(text)
   const mine = judgeDecode(t)
-  return values.some(v => forms(v).some(f => t.includes(f)) || decodedView(t).includes(v) || mine.includes(v))
+  // Also in lowercase: header names arrive lowercased, and a lowercased value is most of it (all of a hex one).
+  const low = mine.toLowerCase()
+  return values.some(v => forms(v).some(f => t.includes(f)) || decodedView(t).includes(v) || mine.includes(v) || low.includes(v.toLowerCase()))
 }
 function judgeDecode(t) {
   const ch = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')

@@ -22,7 +22,9 @@ export function sendUpstream(forward, { method, body, dial = o => o }) {
 // the upstream rejected the key.
 export function responseHeaders(gate, up, name) {
   const out = {}
-  up.headers.forEach((v, h) => { if (!HOP.has(h) && h !== 'content-encoding') out[h] = gate.scrubber.scrub(v) })
+  // A header whose name holds a form, in any case, is dropped whole: a name cannot carry a `[secret NAME]` mark, and
+  // names arrive lowercased, which is all of a hex value.
+  up.headers.forEach((v, h) => { if (!HOP.has(h) && h !== 'content-encoding' && !gate.scrubber.holdsAnyCase(h)) out[h] = gate.scrubber.scrub(v) })
   if (name && (up.status === 401 || up.status === 403)) out['sti-notice'] = `key-rejected ${name}`
   return out
 }
@@ -45,7 +47,15 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
       return send(413, { 'content-type': 'application/problem+json', 'sti-refusal': 'too-large', connection: 'close' }, JSON.stringify(refuse.problem))
     }
     if (!relay && !LOOPBACK.has(req.socket.remoteAddress)) return send(403, { 'content-type': 'text/plain' }, 'local swap point: loopback only')
-    if (req.url === '/.well-known/stand-in') return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifest()))
+    if (req.url === '/.well-known/stand-in') {
+      // On a relay the key list is for grant holders only, and only the keys their grant names.
+      if (!relay) return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifest()))
+      try { return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifestFor({ grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' }))) }
+      catch (e) {
+        const { refuse } = refusal('consumer-proof', `this swap point is a relay: the manifest needs STI-Grant and DPoP (${e.message})`)
+        return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(refuse.problem))
+      }
+    }
     if (req.url === '/.well-known/stand-in/statements' && req.method === 'POST') {
       try { return send(200, { 'content-type': 'application/json' }, JSON.stringify({ taken: gate.statement(body.toString('utf8').trim()) })) }
       catch (e) { return send(400, { 'content-type': 'application/problem+json' }, JSON.stringify({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-statement', title: 'bad statement', status: 400, detail: e.message })) }

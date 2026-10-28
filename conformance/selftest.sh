@@ -16,7 +16,7 @@ mutate exact-target   gate.mjs  's/if \(!exactTarget\(origin, req\.path\)\)/if (
 mutate override       gate.mjs  's/if \(overridesMethod\(/if (false \&\& overridesMethod(/'
 mutate query-in-card  gate.mjs  's/path: req\.path, body_sha256/path: pathOnly, body_sha256/'
 mutate segment-scope  grant.mjs 's/export const under = .*/export const under = (p, s) => p.startsWith(s)/'
-mutate shared-budget  gate.mjs  's/const budgets = \[\[k\.limits, name\], \.\.\.linked\.map/const budgets = [[k.limits, name], ...linked.slice(-1).map/'
+mutate shared-budget  gate.mjs  's/const budgets = \[\[k\.limits, name, Infinity\], \.\.\.linked\.map/const budgets = [[k.limits, name, Infinity], ...linked.slice(-1).map/'
 mutate rqh            dpop.mjs  's/if \(claims\.rqh !== /if (false \&\& claims.rqh !== /'
 mutate literal-insert gate.mjs  's/template\.replace\(\x27\{secret\}\x27, \(\) => k\.value\)/template.replace(\x27{secret}\x27, k.value)/'
 mutate stream-scrub   scrub.mjs 's/^  push\(chunk\) \{.*$/  push(chunk) { return chunk }/m; s/^  end\(\) \{.*$/  end() { return "" }/m'
@@ -33,7 +33,10 @@ mutate no-range-drop  gate.mjs  's/ \&\& !\/\^\(range\|if-range\)\$\/i\.test\(h\
 mutate one-site       gate.mjs  's/\.length !== 1\) return this\.#refuse\(\x27site-shape\x27, `\$\{k\.site\.header\} is sent more than once`/.length > 9) return this.#refuse(\x27site-shape\x27, `${k.site.header} is sent more than once`/'
 mutate text-body      server.mjs "s/chunk\.byteLength\)\.toString\(\x27latin1\x27\)/chunk.byteLength).toString(\x27utf8\x27)/"
 mutate body-limit     server.mjs 's/if \(size > gate\.maxBody\) \{/if (false) {/'
-mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\)/this.window = seen.slice(-(this.keep + 1))/'
+mutate relay-manifest server.mjs 's/if \(!relay\) return send\(200/if (true) return send(200/'
+mutate header-name    server.mjs 's/ \&\& !gate\.scrubber\.holdsAnyCase\(h\)\)/)/'
+mutate nul-window     scrub.mjs 's/this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.#tail(seen)/'
+mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.window = seen.slice(-(this.keep + 1))/'
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.
 exit $bad

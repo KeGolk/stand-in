@@ -120,7 +120,9 @@ export class Gate {
   #keys = new Map()      // by name, each with its value
   #handles = new Map()   // { name, exp } by handle
   #recent = new Map()    // per-minute windows: request times by counter id, oldest first, never more than the limit
-  #sent = new Map()      // quotas: requests sent by counter id
+  #sent = new Map()      // quotas: { n: requests sent, until: when the counter can go (its grant link's expiry, ms) }
+  #decisions = 0
+  #pending = new Set()   // consumer and key of each card waiting for the user
   #remembered = new Map()
   #revoked = new Set()   // grant jti values
   #approvals = new Map() // approval jti values seen, with when
@@ -219,6 +221,17 @@ export class Gate {
     }
   }
 
+  // The manifest a relay gives a remote consumer (section 6): only with a grant and a proof for
+  // `GET {publicURL}/.well-known/stand-in`, and only the keys the grant's leaf names. Throws the reason otherwise.
+  manifestFor({ grant, proof }) {
+    const now = this.clock().getTime() / 1000
+    const leaf = this.#verified(grant, now)
+    this.proofs.check(proof, { holder: leaf.cnf.jwk, method: 'GET', url: `${this.publicURL}/.well-known/stand-in`, chain: grant, body: Buffer.alloc(0), now })
+    const named = new Set(leaf.authorization_details.map(d => d.identifier))
+    const m = this.manifest()
+    return { ...m, keys: m.keys.filter(k => named.has(k.name)) }
+  }
+
   secrets() { return [...this.#keys.values()].map(k => ({ name: k.name, value: k.value })) }
 
   #log(entry) { this.receipts.write(entry) }
@@ -278,8 +291,42 @@ export class Gate {
   }
 
   // req: { method, host, path, headers: [[name, value]], body: Buffer, reason?, remote?: { grant, proof, url } }
+  // Counters for expired grant links, empty minute windows and lapsed remembered reads are dropped every 1024
+  // decisions, so a long-running relay holds state for live grants only. A key's own quota stays for the process.
+  #sweep(now) {
+    for (const [id, c] of this.#sent) if (c.until <= now) this.#sent.delete(id)
+    for (const [id, l] of this.#recent) if (!l.length || now - l.at(-1) >= 60_000) this.#recent.delete(id)
+    for (const [d, r] of this.#remembered) if (!(r.until > now) || !(r.uses > 0)) this.#remembered.delete(d)
+  }
+
+  // Asks the approver about one card. Returns a refusal, or null when the user approved this digest.
+  async #ask(card, digest, method, now, ctx) {
+    let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
+    if ((this.signedOnly || this.approverKeys.length) && answer?.decision !== 'timeout') {
+      const signed = this.#signedApproval(answer?.jws, now)
+      if (typeof signed === 'string') return this.#refuse('approval-denied', signed, ctx)
+      answer = signed
+    }
+    if (answer?.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
+    if (answer?.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
+    if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
+    // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
+    if (answer.jws) ctx.approval = answer.jws
+    if (SAFE.has(method) && answer.remember > 0) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+    return null
+  }
+
+  // Gives back what a request that never went out took from its limits.
+  #refund(budgets, now) {
+    for (const [lim, id] of budgets) {
+      if (lim.per_minute > 0) { const l = this.#recent.get(id), i = l?.lastIndexOf(now) ?? -1; if (i >= 0) l.splice(i, 1) }
+      if (lim.quota > 0) { const c = this.#sent.get(id); if (c) c.n-- }
+    }
+  }
+
   async decide(req) {
     const at = this.clock(), now = at.getTime()
+    if ((++this.#decisions & 1023) === 0) this.#sweep(now)
     const method = req.method.toUpperCase(), body = req.body ?? Buffer.alloc(0)
     const host = normalizeHost(req.host)
     const ctx = { method, host: host ?? String(req.host).slice(0, 255), path: String(req.path).slice(0, 2048), consumer: req.remote ? 'remote' : 'local' }
@@ -356,19 +403,19 @@ export class Gate {
         // approval wins, so the order of the details never decides anything.
         const lds = allowing(link, { name, origin, method, path: pathOnly })
         if (!lds.length) return this.#refuse('out-of-grant', `the grant does not allow ${method} ${host}${pathOnly} with ${name}`, ctx)
-        for (const [ld, i] of lds) linked.push([ld, `${link.jti}:${i}`])
+        for (const [ld, i] of lds) linked.push([ld, `${link.jti}:${i}`, link.exp * 1000])
       }
     }
     // All counters are checked first and charged together, so a request refused by one link spends no other budget.
-    const budgets = [[k.limits, name], ...linked.map(([ld, jti]) => [ld.limits, `${jti}:${name}`])]
+    const budgets = [[k.limits, name, Infinity], ...linked.map(([ld, jti, until]) => [ld.limits, `${jti}:${name}`, until])]
     for (const [lim, id] of budgets) {
       if (lim.hours && !withinHours(lim.hours, at)) return this.#refuse('outside-hours', `${name} only between ${lim.hours} local time`, ctx)
       if (!this.#roomThisMinute(id, lim.per_minute, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx)
-      if (lim.quota > 0 && (this.#sent.get(id) ?? 0) >= lim.quota) return this.#refuse('quota', `${name} used its quota`, ctx)
+      if (lim.quota > 0 && (this.#sent.get(id)?.n ?? 0) >= lim.quota) return this.#refuse('quota', `${name} used its quota`, ctx)
     }
-    for (const [lim, id] of budgets) {
+    for (const [lim, id, until] of budgets) {
       if (lim.per_minute > 0) this.#recent.get(id).push(now)
-      if (lim.quota > 0) this.#sent.set(id, (this.#sent.get(id) ?? 0) + 1)
+      if (lim.quota > 0) this.#sent.set(id, { n: (this.#sent.get(id)?.n ?? 0) + 1, until })
     }
 
     // Approval is bound to this one request: the approver signs off the digest it was shown, nothing wider.
@@ -384,23 +431,19 @@ export class Gate {
       const rem = this.#remembered.get(digest)
       if (SAFE.has(method) && rem && rem.until > now && rem.uses > 0) rem.uses--
       else {
-        let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
-        if ((this.signedOnly || this.approverKeys.length) && answer?.decision !== 'timeout') {
-          const signed = this.#signedApproval(answer?.jws, now)
-          if (typeof signed === 'string') return this.#refuse('approval-denied', signed, ctx)
-          answer = signed
-        }
-        if (answer?.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
-        if (answer?.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
-        if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
-        // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
-        if (answer.jws) ctx.approval = answer.jws
-        if (SAFE.has(method) && answer.remember > 0) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+        // One card at a time per consumer and key (section 8): an agent cannot bury the user in cards hoping one is
+        // approved without reading. A request that is not approved gives its place in the limits back.
+        const slot = `${ctx.consumer}\n${name}`
+        if (this.#pending.has(slot)) { this.#refund(budgets, now); return this.#refuse('approval-timeout', `a card for ${name} is already waiting for the user`, ctx) }
+        this.#pending.add(slot)
+        let refused
+        try { refused = await this.#ask(card, digest, method, now, ctx) } finally { this.#pending.delete(slot) }
+        if (refused) { this.#refund(budgets, now); return refused }
       }
       ctx.approved = digest
     }
 
-    try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body) }) } catch { return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
+    try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body) }) } catch { this.#refund(budgets, now); return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
     // A request that carries a value asks for the whole response: with Range, a reflecting upstream could hand the
     // value back a few bytes at a time, no piece holding a form the scrub knows.
     const kept = req.headers.filter(([h]) => !/^sti-/i.test(h) && !/^(range|if-range)$/i.test(h))

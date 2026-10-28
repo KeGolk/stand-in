@@ -32,6 +32,7 @@ export function keysA() {
     { name: 'DOLLAR_KEY', value: plant("$&$`$'$$$1"), locations: ['https://dollar.example.com'] },
     { name: 'GRANT_KEY', value: plant(), locations: ['https://grant.example.com'], actions: ['GET', 'POST'], paths: ['/v1/'] },
     { name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } },
+    { name: 'PAY_KEY', value: plant(), locations: ['https://pay.example.com'], approval: 'each', limits: { quota: 1 } },
   ]
 }
 
@@ -47,6 +48,14 @@ export function cases(ctx) {
     })
   const root = (o = {}) => { const k = newKey(); return { key: k, chain: issue({ custodian, audience: A.audience, holder: k.jwk, agent: o.agent ?? 'conformance', details: [{ ...GRANT, ...o.detail }], maxDepth: o.maxDepth ?? 2, ttl: o.ttl, now: o.now }) } }
   const sentTo = () => up.seen.map(r => r.host)
+  // The relay's manifest, read the way a grant holder reads it (section 6).
+  const relayManifest = async () => {
+    const k = newKey(), chain = issue({ custodian, audience: C.audience, holder: k.jwk, agent: 'relay-reader', details: [{ identifier: 'PLAIN_KEY', locations: ['https://plain.example.com'] }] })
+    const r = await C.call('GET', '/.well-known/stand-in', { headers: { 'sti-grant': chain, dpop: prove({ key: k, method: 'GET', url: `${C.publicURL}/.well-known/stand-in`, chain }) } })
+    let m = { keys: [] }
+    try { m = JSON.parse(r.text) } catch { /* judged by the caller */ }
+    return { m, status: r.status }
+  }
 
   return [
     ['C1', 'the value goes only in its site, to its bound origin, and STI-* headers are dropped', async () => {
@@ -424,6 +433,10 @@ export function cases(ctx) {
       const e = await A.call('GET', '/api.github.com/user/binary-echo', { headers: bearer(h) })
       check(!e.bytes.includes(Buffer.from(ctx.values.GITHUB_TOKEN)), 'the value came back inside a binary body')
       check(e.bytes.length > 2 * blob.length && e.bytes.subarray(0, blob.length).equals(blob) && e.bytes.subarray(-blob.length).equals(blob), 'the bytes around the value changed')
+      // A body that is mostly NUL (a disk image, a sparse file) must not stall the decoded-view check.
+      const t = Date.now(), z = await A.call('GET', '/api.github.com/user/zeros', { headers: bearer(h), quiet: true })
+      check(z.bytes.length === 16 << 20 && !z.bytes.some(b => b !== 0), 'a 16 MiB body of NUL bytes changed')
+      check(Date.now() - t < 4000, `a 16 MiB body of NUL bytes took ${Date.now() - t} ms (limit 4000)`)
     }],
     ['C23', 'a request body over max_body is refused with 413 too-large and never forwarded; one within it goes', async () => {
       const m = await A.manifest()
@@ -507,9 +520,40 @@ export function cases(ctx) {
       check((await remote(A, { ...g, method: 'POST', body: 'a=1', type: 'application/x-www-form-urlencoded', proofType: 'application/json' })).refusal === 'consumer-proof', 'a proof was accepted with another Content-Type')
       check((await remote(A, { ...g, method: 'POST', target: '/v1/items?a=1', body: '{"t":"ok"}' })).status === 200, 'a matching proof was refused')
     }],
+    ['C25', 'one card at a time per consumer and key; a request that is not approved spends no quota', async () => {
+      const post = (host, h) => A.call('POST', `/${host}/v1/charges`, { headers: { ...bearer(h), 'content-type': 'application/json' }, body: '{}' })
+      const e = await A.handle('EACH_KEY'), h = await A.handle('PAY_KEY'), pay = () => post('pay.example.com', h)
+      approver.cards = []
+      approver.answer = async c => { await new Promise(r => setTimeout(r, 500)); return { body: { decision: 'deny', digest: c.digest } } }
+      const first = post('each.example.com', e)
+      await new Promise(r => setTimeout(r, 150))
+      const t = Date.now(), second = await post('each.example.com', e)
+      check(second.status === 403 && second.refusal === 'approval-timeout' && Date.now() - t < 400, `a second card while one waits got ${second.status} ${second.refusal ?? ''}`)
+      check(approver.cards.length === 1, `the user was shown ${approver.cards.length} cards for one waiting request`)
+      check((await first).refusal === 'approval-denied', 'the denied request was not refused')
+      check((await pay()).refusal === 'approval-denied', 'the paying request was not denied')
+      up.clear()
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest } })
+      const third = await pay()
+      check(third.status === 200 && up.seen.length === 1, `after a denial, the quota of 1 was spent: ${third.status} ${third.refusal ?? ''}`)
+      approver.answer = () => ({ status: 408 })
+    }],
+    ['C26', 'a value in a response header name never reaches the agent; other headers are kept', async () => {
+      const r = await A.call('GET', '/api.github.com/user/header-name', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      check(r.status === 200, `expected 200, got ${r.status} ${r.refusal ?? ''}`)
+      check(![...r.headers.keys()].some(k => k.includes(ctx.values.GITHUB_TOKEN.toLowerCase())), 'the value came back as a header name')
+      check(r.headers.get('x-kept') === 'yes', 'a header without the value was dropped')
+    }],
+    ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {
+      const bare = await C.call('GET', '/.well-known/stand-in')
+      check(bare.status === 401 && bare.refusal === 'consumer-proof', `a relay manifest without a grant got ${bare.status} ${bare.refusal ?? ''}`)
+      const { m, status } = await relayManifest()
+      check(status === 200, `a relay manifest with a grant and a proof got ${status}`)
+      check(m.keys.length === 1 && m.keys[0].name === 'PLAIN_KEY' && m.keys[0].handle, 'the relay manifest did not list exactly the granted key')
+    }],
     ['R10', 'a relay refuses a handle that comes without a grant', async () => {
       up.clear()
-      const r = await C.call('GET', '/plain.example.com/x', { headers: bearer(await C.handle('PLAIN_KEY')) })
+      const r = await C.call('GET', '/plain.example.com/x', { headers: bearer((await relayManifest()).m.keys[0].handle) })
       check(r.status === 401 && r.refusal === 'consumer-proof', `got ${r.status} ${r.refusal}`)
       check(up.seen.length === 0, 'something reached the upstream')
     }],

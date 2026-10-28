@@ -46,10 +46,11 @@ const cp = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
 export const asBytes = s => Buffer.from(s, 'utf8').toString('latin1')
 const cpBytes = n => asBytes(cp(n))
 // Numeric entities may carry any number of leading zeros (`&#00000097;` is "a" in every browser).
-const ESCAPE = /\0|&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
-// One regex, one pass: seven separate replaces cost seven scans of a large response.
-const unescapeOnce = (s, c) => s.replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
-  m === '\0' ? '' : hx ? c(parseInt(hx, 16)) : dec ? c(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
+const ESCAPE = /&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
+// One regex, one pass: seven separate replaces cost seven scans of a large response. NUL bytes go first, in a native
+// replaceAll: as a regex match each one would cost a callback, and a binary body can be mostly NUL.
+const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
+  hx ? c(parseInt(hx, 16)) : dec ? c(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
     : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? any : String.fromCharCode(parseInt(pct, 16)))
 // Text with none of the escape characters has nothing to undo; most responses skip the work. `bytes`: `s` is the
 // byte view, so a decoded code point is written as its UTF-8 bytes and a percent escape as the one byte it names.
@@ -83,6 +84,15 @@ export class Scrubber {
     const raw = [...new Set(secrets.map(s => view(s.value)))]
     this.longestValue = Math.max(0, ...raw.map(v => v.length))
     this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : null
+    // For text whose case is not kept, such as header names: any form or value, in any case.
+    this.anyCase = list.length ? new RegExp([...list, ...raw].map(escapeRe).join('|'), 'i') : null
+  }
+
+  // Does `text` hold a form or a value in any letter case, plainly or in its decoded view?
+  holdsAnyCase(text) {
+    if (!this.anyCase) return false
+    const s = String(text)
+    return this.anyCase.test(s) || this.anyCase.test(decodedView(s, this.bytes))
   }
 
   // The same keys, for bodies read as bytes. Built once.
@@ -132,7 +142,9 @@ export class StreamScrub {
     const left = re.test(seen)
     re.lastIndex = 0
     if (left || this.s.raw.test(decodedView(seen, this.s.bytes))) throw new Error('a secret was still readable in a streamed response')
-    this.window = this.#tail(seen)
+    // The decoded view drops NUL first, so the window can too: a mostly-NUL body then keeps a small window instead
+    // of a megabyte that is decoded again on every chunk.
+    this.window = this.#tail(seen.replaceAll('\0', ''))
     return out
   }
 

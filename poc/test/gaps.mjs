@@ -8,6 +8,7 @@ import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
 import { Gate } from '../gate.mjs'
 import { ProofChecker, prove } from '../dpop.mjs'
+import { issue } from '../grant.mjs'
 import { newKey } from '../jose.mjs'
 
 // A loopback upstream: /bin returns `bytes`, /echo reflects the credential inside `bytes`, /len says how much it got.
@@ -95,4 +96,88 @@ test('G5 a quota counts without keeping one entry per request', async () => {
   for (let i = 0; i < 5; i++) got.push(!!(await gate.decide({ method: 'GET', host: 'api.example.com', path: '/x', headers: [['Authorization', `Bearer ${h}`]], body: Buffer.alloc(0) })).forward)
   assert.deepEqual(got, [true, true, true, false, false])
   assert.equal(gate.counterEntries(), 1, 'one counter, not one timestamp per request')
+})
+
+test('G6 counters for expired grants are dropped, so a long-running relay does not keep them', async () => {
+  let t = Date.now()
+  const { gate, custodian, handle } = setup({ clock: () => new Date(t) })
+  const h = handle('GITHUB_TOKEN'), detail = { identifier: 'GITHUB_TOKEN', locations: ['https://api.github.com'], actions: ['GET'], paths: ['/user'], limits: { quota: 5, per_minute: 5 } }
+  for (let i = 0; i < 20; i++) {
+    const k = newKey(), chain = issue({ custodian, audience: gate.audience, holder: k.jwk, agent: `a${i}`, details: [detail], ttl: 60, now: t / 1000 })
+    const proof = prove({ key: k, method: 'GET', url: 'https://gate.example/api.github.com/user', chain, now: t / 1000 })
+    truthy((await gate.decide({ method: 'GET', host: 'api.github.com', path: '/user', headers: [['Authorization', `Bearer ${h}`]], body: Buffer.alloc(0), remote: { grant: chain, proof } })).forward, 'a granted request was refused')
+  }
+  const before = gate.counterEntries()
+  truthy(before >= 40, 'each grant counts its own quota and minute')
+  t += 3_600_000
+  for (let i = 0; i < 1024; i++) await gate.decide({ method: 'GET', host: 'nowhere.example', path: '/', headers: [], body: Buffer.alloc(0) })
+  assert.equal(gate.counterEntries(), 0)
+})
+
+test('G7 a relay lists keys only to a grant holder with a proof, and only the keys the grant names', async () => {
+  const { gate, custodian } = setup()
+  const server = await serve(gate, { relay: true, dial: () => 'http://127.0.0.1:9' })
+  const url = `http://127.0.0.1:${server.address().port}/.well-known/stand-in`
+  try {
+    const bare = await fetch(url)
+    assert.equal(bare.status, 401)
+    assert.equal(bare.headers.get('sti-refusal'), 'consumer-proof')
+    const k = newKey(), chain = issue({ custodian, audience: gate.audience, holder: k.jwk, agent: 'm', details: [{ identifier: 'OPENAI_API_KEY', locations: ['https://api.openai.com'] }] })
+    const proof = () => prove({ key: k, method: 'GET', url: 'https://gate.example/.well-known/stand-in', chain })
+    const ok = await fetch(url, { headers: { 'sti-grant': chain, dpop: proof() } })
+    assert.equal(ok.status, 200)
+    assert.deepEqual((await ok.json()).keys.map(x => x.name), ['OPENAI_API_KEY'])
+    const p = proof()
+    await fetch(url, { headers: { 'sti-grant': chain, dpop: p } })
+    assert.equal((await fetch(url, { headers: { 'sti-grant': chain, dpop: p } })).status, 401, 'a proof is used once')
+  } finally { server.close() }
+})
+
+test('G8 one approval card at a time per consumer and key, and a request not approved spends no budget', async () => {
+  let release, cards = 0
+  const approver = async () => { cards++; return new Promise(r => { release = r }) }
+  const { gate, handle } = setup({ approver, keys: [
+    { name: 'K', value: plant(), locations: ['https://api.example.com'], approval: 'each' },
+    { name: 'L', value: plant(), locations: ['https://api.example.com'], approval: 'each', limits: { quota: 1, per_minute: 1 } }] })
+  const r = n => gate.decide({ method: 'POST', host: 'api.example.com', path: '/pay', headers: [['Authorization', `Bearer ${handle(n)}`]], body: Buffer.from('{}') })
+  const tick = () => new Promise(x => setImmediate(x))
+  const first = r('K')
+  await tick()
+  const second = await r('K')
+  assert.equal(second.refuse?.code, 'approval-timeout', 'a second card was opened while one waits')
+  assert.equal(cards, 1)
+  release({ decision: 'deny' })
+  assert.equal((await first).refuse?.code, 'approval-denied')
+  // L allows one request a minute and one in all: a denied and a timed-out request must leave both unspent.
+  for (const decision of ['deny', 'timeout']) {
+    const before = cards, p = r('L')
+    await tick()
+    assert.equal(cards, before + 1, `the ${decision === 'deny' ? 'first' : 'denied'} request used up L's quota or minute`)
+    release({ decision })
+    truthy((await p).refuse, 'a request that was not approved went out')
+  }
+})
+
+test('G9 a value in a response header name never reaches the agent', async () => {
+  const { gate, handle, values } = setup()
+  const up = createServer((q, s) => { s.writeHead(200, { [`x-${(q.headers.authorization ?? '').slice(7)}`]: '1', 'x-kept': 'yes' }); s.end('ok') })
+  await new Promise(r => up.listen(0, '127.0.0.1', r))
+  const server = await serve(gate, { dial: () => `http://127.0.0.1:${up.address().port}` })
+  try {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/api.openai.com/v1/x`, { headers: { authorization: `Bearer ${handle('OPENAI_API_KEY')}` } })
+    truthy(![...r.headers.keys()].some(k => k.includes(values.OPENAI_API_KEY.toLowerCase())), 'the value came back as a header name')
+    assert.equal(r.headers.get('x-kept'), 'yes')
+  } finally { server.close(); up.close() }
+})
+
+test('G10 a body that is mostly NUL bytes streams through quickly and unchanged', async () => {
+  const { gate, handle } = setup()
+  const bytes = Buffer.alloc(8 << 20), up = await upstream(bytes)
+  try {
+    const t = performance.now()
+    const r = await through(gate, up, '/bin', { headers: { authorization: `Bearer ${handle('OPENAI_API_KEY')}` } })
+    const ms = performance.now() - t
+    truthy(r.body.equals(bytes), 'the body changed')
+    truthy(ms < 5000, `8 MiB of NUL took ${Math.round(ms)} ms`)
+  } finally { up.close() }
 })
