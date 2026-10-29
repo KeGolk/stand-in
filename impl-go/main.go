@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
+	"syscall"
 )
 
 func main() {
@@ -34,6 +36,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "standin-go: refusing to start:", err.Error())
 		os.Exit(2)
 	}
+	// A stop (SIGTERM, SIGINT) ends the process cleanly: the receipt log is
+	// synced and closed under its lock, so no line is cut, and the exit status
+	// is 0. A request in flight already has its receipt (written first).
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-stop
+		sp.closeReceipts()
+		os.Exit(0)
+	}()
 	// Without a flag, the MCP suite's config (section 11.1: no test routes)
 	// starts the MCP binding, so both suites run the same command line.
 	if mcp || !http && cfg.mcpHarness {

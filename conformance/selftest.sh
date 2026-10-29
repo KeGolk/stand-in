@@ -71,6 +71,8 @@ mutate sigv4-canon    gate.mjs  's/if \(!canonicalTarget\(req\.path\)\) return/i
 mutate sigv4-token    gate.mjs  's/if \(req\.headers\.some\(\(\[x\]\) => x\.toLowerCase\(\) === \x27x-amz-security-token\x27\)\) return/if (false) return/'
 mutate sigv4-scope    gate.mjs  's/m\[3\] !== region \|\| m\[4\] !== service/false/'
 mutate sigv4-date     gate.mjs  's/const drop = new Set\(\[\x27authorization\x27, \x27x-amz-date\x27, /const drop = new Set([\x27authorization\x27, /'
+mutate sigv4-query    gate.mjs  's/\.some\(x => QUERY_AUTH\.test\(x\.split\(\x27=\x27\)\[0\]\)\)\) return/.some(x => false)) return/'
+mutate shape-dropped  scrub.mjs 's/\x27sntrys_[^\x27]*\x27, //'
 wait
 cat "$work"/r* 
 grep -qv ': caught (' "$work"/r* && bad=1 || bad=0

@@ -111,13 +111,16 @@ function encodedBody(headers) {
 // Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
 // not know stops it from starting, so a typo can never turn an approval or a limit off.
 const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'limits', 'approval', 'exp', 'note'])
+// SigV4 query signing parameters. A request with any of them is refused: AWS takes one way of signing per request,
+// and the swap point's signature would sit in a URL an upstream may echo back (section 5.2).
+const QUERY_AUTH = /^x-amz-(?:algorithm|credential|date|expires|signedheaders|signature|security-token)$/i
 const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query', 'sigv4'])
 const SIGV4_MEMBERS = ['access_key_id', 'region', 'service']
 function keyPolicy(k) {
   const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
   if (bad.length) throw new Error(`${k.name}: unknown member ${bad[0]}`)
   if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined)))) throw new Error(`${k.name}: bad site`)
-  // A SigV4 site (1.1) is the whole site: the access key id (not secret), the region and the service it signs for.
+  // A SigV4 site is the whole site: the access key id (not secret), the region and the service it signs for.
   const v4 = k.site?.sigv4
   if (v4 !== undefined && (Object.keys(k.site).length !== 1 || typeof v4 !== 'object' || Object.keys(v4).length !== 3 || !SIGV4_MEMBERS.every(m => typeof v4[m] === 'string') ||
     !/^[A-Z0-9]{16,128}$/.test(v4.access_key_id) || !/^[a-z0-9-]{1,32}$/.test(v4.region) || !/^[a-z0-9-]{1,32}$/.test(v4.service))) throw new Error(`${k.name}: bad sigv4 site`)
@@ -434,6 +437,7 @@ export class Gate {
       if (req.headers.some(([x]) => x.toLowerCase() === 'x-amz-security-token')) return this.#refuse('site-shape', 'no session token: the swap point signs with its own key', ctx)
       if (req.headers.some(([x, v]) => x.toLowerCase() === 'x-amz-content-sha256' && /^streaming-/i.test(v.trim()))) return this.#refuse('encoded-body', 'a chunk-signed body cannot be signed again; send the body whole', ctx)
       if (!canonicalTarget(req.path)) return this.#refuse('site-shape', 'a SigV4 target is URI-encoded as AWS reads it: letters, digits and -._~ plain, every other byte %XX in upper case', ctx)
+      if ((req.path.split(/\?(.*)/s)[1] ?? '').split('&').some(x => QUERY_AUTH.test(x.split('=')[0]))) return this.#refuse('site-shape', 'a SigV4 request is signed in Authorization only, never in the query (no presigned URL)', ctx)
     } else {
       if (p.query || p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
       if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)

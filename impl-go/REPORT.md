@@ -10,7 +10,7 @@ only ran the suites and read their output.
 | --- | --- |
 | HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 50/50, CONFORMS, leak check 0 hits, positive control found (suite of 50 cases with C37, after the third round, SPEC 16.8) |
 | Differential, `node diff.mjs` (reference against this) | 40,000 requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts, again after SPEC 16.8 |
-| MCP, `node mcp.mjs -- impl-go/standin-go --config {config}` | 5/5, CONFORMS (`--mcp` still works; without it the MCP suite's config selects MCP) |
+| MCP, `node mcp.mjs -- impl-go/standin-go --config {config}` | 7/7, CONFORMS (M6, M7 added in round 4) (`--mcp` still works; without it the MCP suite's config selects MCP) |
 
 All of it runs from `protocol/check.sh`.
 
@@ -195,3 +195,22 @@ that commit's binary. The suite is now 50 cases; this implementation passes all 
   `poc/test/sigv4-vectors.json` (a made-up key) and gets botocore's signature for each; the fuzzer compared 32
   signatures with the reference's and found them identical.
 - Credential shapes: 41 (from 13), in the reference's order, with set functions for the new runs.
+
+## Fourth round (2026-10-29, SPEC 16.9)
+
+- Stop: SIGTERM and SIGINT close the receipt file (synced) and exit 0 (`TestStopIsClean` runs `main` in a child).
+  With that, `go build -cover` measures the suites: 87.5% by unit tests, 83.9% by the HTTP and MCP suites.
+- Gaps the coverage showed, each now tested: the Sentry shape (C32 now mints one of each of the 41 shapes; a build
+  without `sntrys_` fails it), `secret` redaction through every `fmt` verb and `json.Marshal` (`coverage_test.go`),
+  JSON-RPC errors (M1), approval id pruning keeping every live id.
+- `TestDenyAndFieldsChecked` never loaded its config (the upstream had no scheme), so it passed without checking
+  anything. It now loads a good config first, as a positive control.
+- `fuzz_test.go`: `FuzzDenied`, `FuzzHandles`, `FuzzFieldCut` (in two pieces, and against the whole body),
+  `FuzzCanonicalTarget`. Each input goes to the reference through `conformance/oracle.mjs` and the answers must be
+  equal. The one difference found: a raw byte above 0x7E in a path that is not UTF-8, which this implementation treats as not
+  decoding (matches any deny segment) and the reference reads as Latin-1. The exact-target rule refuses such a
+  target before the deny check in both, so the target only fuzzes printable ASCII.
+- SigV4: a query parameter that is one of SigV4's own (`X-Amz-Signature` and the rest, any case) is refused with
+  `site-shape` (`queryAuth` in `sigv4.go`); a presigned URL with the handle in `X-Amz-Credential` was already
+  `handle-outside-site`. C37 failed on this build first.
+- The MCP suite is 7 cases; this implementation passes all 7.

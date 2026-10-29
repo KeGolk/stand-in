@@ -1,0 +1,166 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"reflect"
+	"sync"
+	"testing"
+)
+
+// The fuzz targets check this implementation against the reference, piece by piece: the reference answers through
+// conformance/oracle.mjs, started once per test process. Without node they are skipped.
+//
+//   go test -run '^$' -fuzz FuzzDenied -fuzztime 30s
+
+var oracle struct {
+	once sync.Once
+	mu   sync.Mutex
+	in   *json.Encoder
+	out  *bufio.Reader
+	err  error
+}
+
+func ask(t *testing.T, q map[string]any, into any) {
+	t.Helper()
+	oracle.once.Do(func() {
+		if _, err := exec.LookPath("node"); err != nil {
+			oracle.err = err
+			return
+		}
+		cmd := exec.Command("node", "../conformance/oracle.mjs")
+		cmd.Stderr = os.Stderr
+		w, _ := cmd.StdinPipe()
+		r, _ := cmd.StdoutPipe()
+		if oracle.err = cmd.Start(); oracle.err == nil {
+			oracle.in, oracle.out = json.NewEncoder(w), bufio.NewReaderSize(r, 1<<20)
+		}
+	})
+	if oracle.err != nil {
+		t.Skip("no node for the reference:", oracle.err)
+	}
+	oracle.mu.Lock()
+	defer oracle.mu.Unlock()
+	if err := oracle.in.Encode(q); err != nil {
+		t.Fatal(err)
+	}
+	line, err := oracle.out.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a struct {
+		OK    json.RawMessage `json:"ok"`
+		Error string          `json:"error"`
+	}
+	if err := json.Unmarshal(line, &a); err != nil || a.Error != "" {
+		t.Fatalf("the reference failed: %v %s", err, a.Error)
+	}
+	if err := json.Unmarshal(a.OK, into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var b64 = base64.StdEncoding.EncodeToString
+
+func printable(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func FuzzDenied(f *testing.F) {
+	for _, s := range [][2]string{{"/v1/tokens", "/v1/tokens"}, {"/V1/%54okens;x/y", "/v1/tokens"}, {"/a/b/c?q=/v1/tokens", "/a/*/c"},
+		{"/v1/%zz", "/v1/tokens"}, {"/v1/%C0%80", "/v1/x"}, {"/v1/%E2%82%AC", "/v1/x"}, {"/v1/tokens-x", "/v1/tokens"}, {"//v1//tokens/", "/v1/tokens"}} {
+		f.Add(s[0], s[1])
+	}
+	f.Fuzz(func(t *testing.T, path, deny string) {
+		// Only a target of printable ASCII reaches the deny check: the exact-target rule (section 7.1) refuses the rest first.
+		if !denyPattern(deny) || !printable(path) {
+			return
+		}
+		var want bool
+		ask(t, map[string]any{"op": "denied", "path": b64([]byte(path)), "deny": []string{deny}}, &want)
+		if got := denied(path, []string{deny}); got != want {
+			t.Fatalf("denied(%q, %q): reference %v, this %v", path, deny, want, got)
+		}
+	})
+}
+
+func FuzzHandles(f *testing.F) {
+	h := mintHandle("GITHUB_TOKEN")
+	for _, s := range []string{h, "x" + h, " " + h + " ", h + "a", "sti1_A__" + h[len(h)-30:], "sti1_" + h, h[:len(h)-1] + "!", "sti1_" + "A_" + h[len(h)-30:] + "_" + h[len(h)-30:]} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, text []byte) {
+		var want [][3]any
+		ask(t, map[string]any{"op": "handles", "text": b64(text)}, &want)
+		got := [][3]any{}
+		for _, m := range findHandles(text) {
+			got = append(got, [3]any{float64(m.start), float64(m.end), handleCheckOK(string(text[m.start:m.end]))})
+		}
+		if len(want) == 0 {
+			want = [][3]any{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("handles in %q: reference %v, this %v", text, want, got)
+		}
+	})
+}
+
+func FuzzFieldCut(f *testing.F) {
+	for _, s := range []string{`{"value":"s3cr3t","k":1}`, `{"Value" : "a\"b\\","x":{"secret":"q"}}`, `{"value":"x"}`, `["value","x"]`, `{"value":12}`, `{"value":"x`, `{"value":"x\`} {
+		f.Add([]byte(s), uint8(3), uint8(5))
+	}
+	f.Fuzz(func(t *testing.T, body []byte, c1, c2 uint8) {
+		fields := []string{"value", "secret"}
+		chunks := []int{}
+		for _, n := range []int{int(c1), int(c2)} {
+			if n > 0 {
+				chunks = append(chunks, n)
+			}
+		}
+		var want struct {
+			Out   string `json:"out"`
+			Found bool   `json:"found"`
+		}
+		ask(t, map[string]any{"op": "cut", "body": b64(body), "fields": fields, "chunks": chunks}, &want)
+		fc := newFieldCut(fields)
+		var out []byte
+		at := 0
+		for _, n := range chunks {
+			e := min(at+n, len(body))
+			out = append(out, fc.push(body[at:e])...)
+			at = e
+		}
+		out = append(append(out, fc.push(body[at:])...), fc.end()...)
+		if b64(out) != want.Out || fc.found != want.Found {
+			w, _ := base64.StdEncoding.DecodeString(want.Out)
+			t.Fatalf("cut %q in chunks %v: reference %q %v, this %q %v", body, chunks, w, want.Found, out, fc.found)
+		}
+		// However the body arrives, the cut is the same.
+		whole, _ := cutFields(body, fields)
+		if !bytes.Equal(whole, out) {
+			t.Fatalf("cut %q: whole %q, in chunks %v %q", body, whole, chunks, out)
+		}
+	})
+}
+
+func FuzzCanonicalTarget(f *testing.F) {
+	for _, s := range []string{"/bucket/key", "/b/a%20b", "/b/a%2fb", "/b/a b", "/b/k?x=1&y=", "/b/k?", "/b/k?=1", "/b/%E2%82%AC", "/b/%e2%82%ac", "/b/%C0%80", "/b/~-._"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, target string) {
+		var want bool
+		ask(t, map[string]any{"op": "canonical", "target": b64([]byte(target))}, &want)
+		if got := canonicalTarget(target); got != want {
+			t.Fatalf("canonicalTarget(%q): reference %v, this %v", target, want, got)
+		}
+	})
+}

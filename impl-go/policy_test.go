@@ -75,19 +75,25 @@ func TestDenyAndFieldsChecked(t *testing.T) {
 		many[i] = "/a"
 	}
 	bads = append(bads, map[string]any{"deny_paths": many})
-	for _, bad := range bads {
+	// The positive control: the same key with good members loads, so each
+	// refusal below is for the member it changes (until round 4 the upstream
+	// in this config was invalid and every case failed for that).
+	good := map[string]any{"deny_paths": []string{"/v1/tokens", "/a/*/b"}, "withhold_fields": []string{"value", "secret_key"}}
+	for _, bad := range append([]map[string]any{good}, bads...) {
 		k := keyCfg{"name": "K", "value": plantVal(32), "locations": []string{"https://k.example.com"}}
 		for n, v := range bad {
 			k[n] = v
 		}
 		dir := t.TempDir()
-		b, _ := json.Marshal(map[string]any{"standin_harness": 1, "audience": "https://a.gate.example", "upstream": "127.0.0.1:1",
+		b, _ := json.Marshal(map[string]any{"standin_harness": 1, "audience": "https://a.gate.example", "upstream": "http://127.0.0.1:1",
 			"receipts": map[string]any{"path": filepath.Join(dir, "r.jsonl"), "key_hex": strings.Repeat("00", 32)}, "keys": []keyCfg{k}})
 		p := filepath.Join(dir, "cfg.json")
 		os.WriteFile(p, b, 0600)
-		if _, err := loadConfig(p); err == nil {
-			j, _ := json.Marshal(bad)
-			t.Errorf("loaded with %.60s", j)
+		_, err := loadConfig(p)
+		if isGood := mustJSON(bad) == mustJSON(good); isGood && err != nil {
+			t.Fatalf("the good key did not load: %v", err)
+		} else if !isGood && err == nil {
+			t.Errorf("loaded with %.60s", mustJSON(bad))
 		}
 	}
 	if _, err := parseDetail(map[string]any{"type": "secret_use", "identifier": "K", "locations": []any{"https://a.example"}, "withhold_fields": []any{"value"}}, false); err == nil {
@@ -211,3 +217,5 @@ func toStrings(v any) []string {
 	}
 	return out
 }
+
+func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }

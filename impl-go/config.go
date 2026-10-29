@@ -43,7 +43,7 @@ type Site struct {
 	Header   string // set for a header site
 	Template string
 	Prefix   string
-	SigV4    *SigV4Site // set for a SigV4 site (1.1)
+	SigV4    *SigV4Site // set for a SigV4 site
 }
 
 func (s Site) isQuery() bool { return s.Query != "" }

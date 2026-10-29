@@ -627,6 +627,14 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		if !canonicalTarget(d.rest) {
 			return 0, refuse("site-shape", "a SigV4 target is URI-encoded as AWS reads it")
 		}
+		if _, q, ok := strings.Cut(d.rest, "?"); ok {
+			for _, p := range strings.Split(q, "&") {
+				name, _, _ := strings.Cut(p, "=")
+				if queryAuth[asciiLower(name)] {
+					return 0, refuse("site-shape", "a SigV4 request is signed in Authorization only, never in the query (no presigned URL)")
+				}
+			}
+		}
 	} else if k.Site.isQuery() {
 		if f.hdr != -1 {
 			return 0, refuse("handle-outside-site", "a query-site handle is in a header")

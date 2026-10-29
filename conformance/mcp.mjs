@@ -10,7 +10,8 @@ import { writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
-import { Upstream, scratch, leaks, plant } from './harness.mjs'
+import { Upstream, scratch, leaks, plant, sha } from './harness.mjs'
+import { signV4 } from '../poc/sigv4.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dash = process.argv.indexOf('--')
@@ -19,6 +20,8 @@ const work = scratch(), up = await new Upstream().start()
 const keys = [
   { name: 'GITHUB_TOKEN', value: plant(), locations: ['https://api.github.com'], actions: ['GET'], paths: ['/repos/'] },
   { name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } },
+  { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
+  { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0002', region: 'eu-central-1', service: 's3' } } },
 ]
 const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, receipts: { path: join(work.dir, 'receipts.jsonl'), key_hex: randomBytes(32).toString('hex') }, keys }
 const cfgPath = join(work.dir, 'config.json')
@@ -45,17 +48,29 @@ class Failed extends Error {}
 let controlSeen = false   // the positive control: the upstream really got the value
 const check = (c, msg) => { if (!c) throw new Failed(msg) }
 const cases = [
-  ['M1', 'initialize and tools/list name list_keys and http_request, with input schemas', async () => {
+  ['M1', 'initialize and tools/list name list_keys and http_request, with input schemas; JSON-RPC errors leave it answering', async () => {
     const init = await rpc('initialize', { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'stand-in-conformance', version: '1' } })
     check(init.result?.capabilities?.tools, 'no tools capability')
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
     const tools = (await rpc('tools/list', {})).result?.tools ?? []
     for (const n of ['list_keys', 'http_request']) check(tools.some(t => t.name === n && t.inputSchema?.type === 'object'), `${n} missing or without a schema`)
+    // JSON-RPC errors, and the server still answers after each.
+    check((await rpc('no/such/method', {})).error?.code === -32601, 'an unknown method is not -32601')
+    const unknownTool = await rpc('tools/call', { name: 'read_value', arguments: {} })
+    check(unknownTool.error?.code === -32602 || unknownTool.result?.isError === true, 'an unknown tool was not refused')
+    const before = seen.length
+    child.stdin.write('{"jsonrpc":"2.0","id":\n')
+    await new Promise(r => setTimeout(r, 300))
+    check(seen.slice(before).some(l => { try { const m = JSON.parse(l); return m.id === null && m.error?.code === -32700 } catch { return false } }), 'a line that is not JSON did not get a -32700 parse error')
+    check((await rpc('tools/list', {})).result?.tools?.length >= 2, 'the server stopped answering after an error')
   }],
   ['M2', 'list_keys gives every key with its handle, site and locations, and no value', async () => {
     const r = await call('list_keys', {})
     const ks = r.structuredContent?.keys ?? []
-    check(ks.length === 2 && ks.every(k => k.handle && k.site && k.locations), 'keys missing or incomplete')
+    check(ks.length === keys.length && ks.every(k => k.handle && k.site && k.locations), 'keys missing or incomplete')
+    const d = ks.find(k => k.name === 'DENY_KEY'), a = ks.find(k => k.name === 'AWS_S3')
+    check(JSON.stringify(d?.deny_paths) === JSON.stringify(keys[2].deny_paths) && JSON.stringify(d?.withhold_fields) === JSON.stringify(keys[2].withhold_fields), 'list_keys does not show deny_paths and withhold_fields')
+    check(a?.site?.sigv4?.region === 'eu-central-1' && !JSON.stringify(a).includes('AKIDCONFORMANCE0002'), 'list_keys does not show the SigV4 site, or shows its access key id')
   }],
   ['M3', 'http_request puts the value only in the key\'s site upstream, and the result holds none', async () => {
     up.clear()
@@ -89,6 +104,42 @@ const cases = [
       const r = await call('http_request', { key: 'GITHUB_TOKEN', url: `https://api.github.com/repos/kegolk/reflect?form=${form}` })
       check(!leaks(JSON.stringify(r), [keys[0].value]), `${form}: the tool result held the value`)
     }
+  }],
+  ['M6', 'deny_paths and withhold_fields hold through http_request (sections 5.3 and 7.5)', async () => {
+    for (const path of ['/v1/tokens', '/v1/Tokens/abc', '/v1/%74okens', '/accounts/x/keys?page=2']) {
+      up.clear()
+      const r = await call('http_request', { key: 'DENY_KEY', url: `https://deny.example.com${path}` })
+      check(r.isError && r.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:out-of-scope', `${path}: expected out-of-scope, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
+      check(up.seen.length === 0, `${path}: something reached the upstream`)
+    }
+    for (const form of ['json', 'stream']) {
+      const r = await call('http_request', { key: 'DENY_KEY', url: `https://deny.example.com/v1/fields?form=${form}` })
+      const body = String(r.structuredContent?.body ?? '')
+      check(!r.isError && r.structuredContent?.status === 200, `${form}: got ${r.isError ? r.structuredContent?.type : r.structuredContent?.status}`)
+      check(!up.minted.some(t => JSON.stringify(r).includes(t)), `${form}: a withheld field came back in the tool result`)
+      check(body.split('[credential]').length - 1 === 3 && body.includes('"valued":"keep"') && body.includes('"x":"value"'), `${form}: the cut changed what it must keep`)
+    }
+  }],
+  ['M7', 'a SigV4 key: http_request goes out signed with the real key; the handle and the value stay out', async () => {
+    up.clear()
+    const body = '{"hello":"mcp"}'
+    const r = await call('http_request', { key: 'AWS_S3', url: 'https://s3.eu-central-1.amazonaws.com/my-bucket/m.json', method: 'PUT', headers: { 'content-type': 'application/json' }, body })
+    check(!r.isError && r.structuredContent?.status === 200, `got ${r.isError ? r.structuredContent?.type : r.structuredContent?.status}`)
+    const rec = up.seen[0], hs = []
+    check(rec, 'nothing reached the upstream')
+    for (let i = 0; i < rec.headers.length; i += 2) hs.push([rec.headers[i], rec.headers[i + 1]])
+    const get = n => hs.filter(([x]) => x.toLowerCase() === n).map(([, v]) => v)
+    const [got] = get('authorization'), [date] = get('x-amz-date')
+    check(get('authorization').length === 1 && /^AWS4-HMAC-SHA256 Credential=AKIDCONFORMANCE0002\//.test(got ?? ''), 'the upstream Authorization is not a SigV4 one with the real access key id')
+    check(get('x-amz-content-sha256')[0] === sha(Buffer.from(body)), 'x-amz-content-sha256 is not the body\'s hash')
+    const sign = got.match(/SignedHeaders=([^,]+)/)?.[1].split(';') ?? []
+    const want = signV4({ method: 'PUT', host: rec.host, target: rec.target, headers: hs, body: rec.body, accessKeyId: 'AKIDCONFORMANCE0002', secret: keys[3].value, region: 'eu-central-1', service: 's3', amzDate: date, sign })
+    check(got === want, 'the signature does not verify with the key\'s value')
+    const handle = (await call('list_keys', {})).structuredContent.keys.find(k => k.name === 'AWS_S3').handle
+    check(!hs.some(([, v]) => v.includes(keys[3].value) || v.includes(handle)) && !rec.target.includes(handle), 'the value or the handle went upstream')
+    up.clear()
+    const t = await call('http_request', { key: 'AWS_S3', url: 'https://s3.eu-central-1.amazonaws.com/my-bucket/m.json', headers: { 'x-amz-security-token': 'x' } })
+    check(t.isError && t.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:site-shape' && up.seen.length === 0, 'a session token was not refused')
   }],
 ]
 

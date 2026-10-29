@@ -98,6 +98,17 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 	return sp, nil
 }
 
+// closeReceipts syncs and closes the receipt log; later writes find it
+// closed and fail, as a full disk would.
+func (sp *SwapPoint) closeReceipts() {
+	sp.rmu.Lock()
+	defer sp.rmu.Unlock()
+	if sp.rf != nil {
+		sp.rf.Sync()
+		sp.rf.Close()
+	}
+}
+
 // openReceipts opens the receipt log for appending and reads the lines it
 // already holds, for the count, the last link and the line offsets. Every
 // line must hold its chain (its prev and n), and the head, when the config

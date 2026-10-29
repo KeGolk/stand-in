@@ -1,6 +1,6 @@
 package main
 
-// SigV4 sites (section 5.2, 1.1): the agent signs with its handle as the
+// SigV4 sites (section 5.2): the agent signs with its handle as the
 // access key id and any secret; the swap point checks the shape and signs the
 // request again with the key's real access key id and value.
 
@@ -47,6 +47,12 @@ func uriEncode(s string, slash bool) string {
 	}
 	return b.String()
 }
+
+// queryAuth: SigV4 query signing parameters, lowercased. A request with any of
+// them is refused: one way of signing per request, and a query signature could
+// be echoed back by the upstream.
+var queryAuth = map[string]bool{"x-amz-algorithm": true, "x-amz-credential": true, "x-amz-date": true, "x-amz-expires": true,
+	"x-amz-signedheaders": true, "x-amz-signature": true, "x-amz-security-token": true}
 
 func canonicalPiece(s string) bool {
 	d, err := url.PathUnescape(s)

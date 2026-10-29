@@ -638,10 +638,12 @@ export function cases(ctx) {
     }],
     ['C32', 'a credential the upstream mints comes back as [credential]: in a body, streamed, as a cookie or token header; a private key withholds the body', async () => {
       const h = { headers: bearer(await A.handle('GITHUB_TOKEN')) }
-      for (const form of ['json', 'stream']) {
+      // all: one of every shape section 7.5 lists, made fresh from the pattern each run.
+      for (const form of ['json', 'stream', 'all', 'all-stream']) {
         const r = await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
         const kept = up.minted.filter(t => r.view.includes(t)).length
-        check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status})`)
+        const missed = up.minted.filter(t => r.view.includes(t)).map(t => t.slice(0, 8)).slice(0, 5).join(', ')
+        check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status}): ${missed}`)
         check(r.text.split('[credential]').length - 1 === up.minted.length, `${form}: the [credential] marks do not match what was minted`)
       }
       const hd = await A.call('POST', '/api.github.com/repos/kegolk/mint?form=headers', h)
@@ -746,7 +748,10 @@ export function cases(ctx) {
       for (const [what, headers, target] of [['another region', { authorization: auth('us-east-1') }], ['another service', { authorization: auth('eu-central-1', 'sqs') }],
         ['a bearer header', { authorization: `Bearer ${h}` }], ['a session token', { authorization: auth(), 'x-amz-security-token': 'x' }],
         ['a chunk-signed body', { authorization: auth(), 'x-amz-content-sha256': 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD' }],
-        ['a target AWS reads another way', { authorization: auth() }, '/my-bucket/a*b'], ['a lowercase escape', { authorization: auth() }, '/my-bucket/a%2a']]) {
+        ['a target AWS reads another way', { authorization: auth() }, '/my-bucket/a*b'], ['a lowercase escape', { authorization: auth() }, '/my-bucket/a%2a'],
+        // Query signing (a presigned URL): the signature would ride in a URL an upstream may echo back (section 5.2).
+        ['a presigned URL', {}, `/my-bucket/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${h}%2F${day}%2Feu-central-1%2Fs3%2Faws4_request&X-Amz-Date=${day}T000000Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host&X-Amz-Signature=${'0'.repeat(64)}`],
+        ...['X-Amz-Signature', 'X-Amz-Credential', 'X-Amz-Security-Token', 'x-amz-algorithm', 'X-Amz-Date', 'X-Amz-Expires', 'X-Amz-SignedHeaders'].map(q => [`${q} in the query beside Authorization`, { authorization: auth() }, `/my-bucket/k?${q}=a`])]) {
         up.clear()
         const x = await A.call('GET', `/s3.eu-central-1.amazonaws.com${target ?? '/my-bucket/k'}`, { headers })
         check(x.status >= 400 && up.seen.length === 0, `${what}: got ${x.status} ${x.refusal ?? ''}`)

@@ -1,6 +1,6 @@
 package main
 
-// SigV4 sites (section 5.2, 1.1), against the botocore vectors in
+// SigV4 sites (section 5.2), against the botocore vectors in
 // poc/test/sigv4-vectors.json (a made-up key, a fixed time).
 
 import (

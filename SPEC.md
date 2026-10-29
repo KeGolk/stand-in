@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 50/50, MCP 5/5 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 50/50, MCP 5/5 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 50/50, MCP 7/7 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 50/50, MCP 7/7 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 49 of 49 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 51 of 51 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -197,7 +197,7 @@ since which one the upstream reads is up to the upstream.
 shape (`sk-proj-`, `ghp_`) accepts the handle. A query parameter name is 1 to 64 characters `[A-Za-z0-9_.-]`.
 
 Signers and minters are site processors: the request names the handle in a site and the swap point computes what
-goes upstream. One is specified (1.1), the SigV4 site; the rest (HMAC, OAuth refresh, GitHub App, Cloudflare child
+goes upstream. One is specified, the SigV4 site; the rest (HMAC, OAuth refresh, GitHub App, Cloudflare child
 tokens) are outside this version and are described in Hushporter's grant fields.
 
 A SigV4 site (AWS Signature Version 4) is the whole site: `{"sigv4": {"access_key_id": "AKIA...", "region":
@@ -212,7 +212,11 @@ key's region and service (`handle-outside-site` when the handle is elsewhere, `s
 `X-Amz-Security-Token` (`site-shape`); when `X-Amz-Content-SHA256` starts with `STREAMING-` in any case, a
 chunk-signed body that cannot be signed again (`encoded-body`); and unless every path segment and every query name
 and value is already encoded the way AWS canonicalises it, unreserved characters plain and every other byte `%XX`
-in upper case, so that what is signed is what AWS reads (`site-shape`; the path must also be plain, step 6). At
+in upper case, so that what is signed is what AWS reads (`site-shape`; the path must also be plain, step 6); and
+when a query parameter is one of SigV4's own (`X-Amz-Algorithm`, `-Credential`, `-Date`, `-Expires`,
+`-SignedHeaders`, `-Signature`, `-Security-Token`, in any case): a request is signed one way, in `Authorization`, and
+a presigned URL would put the swap point's signature in a URL the upstream may echo back, good for a replay at AWS
+until it expires (`site-shape`; with the handle in `X-Amz-Credential` it is `handle-outside-site`). At
 step 11 the swap point drops the agent's `Authorization`, `X-Amz-Date`, `X-Amz-Content-SHA256` and
 `X-Amz-Security-Token`; adds `X-Amz-Content-SHA256` with the hex SHA-256 of the body for `s3`, or when the agent
 sent one; adds `X-Amz-Date` with the decision's time (`yyyymmddThhmmssZ`, UTC); and adds `Authorization` signed
@@ -854,18 +858,19 @@ a response header name; C27 a value in padded entities (60,000 and 600,000 zeros
 a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
 `#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
-change (Belgrade); C32 credentials the upstream mints (ten shapes, in a body, streamed in 5-byte pieces, as cookies
-and token headers, and a PEM private key) never reach the agent; C33 WebSocket and h2c upgrades refused, never
+change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 41 in 7.5 made from the pattern each run, in
+a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key) never reach the agent; C33 WebSocket and h2c upgrades refused, never
 forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; C35 a path
 under `deny_paths` in twelve spellings (case, escapes, `;`, a wildcard segment, an undecodable escape) and four with
 dot segments, never forwarded, and four near misses forwarded; C36 `withhold_fields` cut buffered and in 3-byte
 pieces (nested, spaced, an escaped name), another key's response untouched, a notice line; C37 a SigV4 key: the
 upstream request signed with the real access key id and value (checked with the reference signer, which botocore
-agrees with), a fresh `X-Amz-Date`, the body's hash, no value or handle on the wire, and seven other shapes
-refused; R4 targets
+agrees with), a fresh `X-Amz-Date`, the body's hash, no value or handle on the wire, and fifteen other shapes
+refused (a presigned URL, and each SigV4 query parameter beside `Authorization`); R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
-judged at the upstream. MCP: M1 to M5.
+judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
+not JSON, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed again.
 
 The reference also has unit cases for what HTTP cannot reach (the Kelvin-sign host never gets past Node's HTTP
 parser), and seeded property tests: P1 20000 generated requests, P2 3000 derived grants, P3 1500 one-byte changes to
@@ -1190,6 +1195,26 @@ nested parsers for a rare case; 4.4 names it, and `deny_paths` covers such endpo
 (re-signing each chunk means reading the stream; `encoded-body`, as OpenShell does); export to the
 draft-izmaylov receipt format (it needs ML-DSA-87, which Node 22 lacks, and a passkey signature from the
 principal on each slip). Prior art added to section 2: OpenShell's SigV4 provider and draft-fane-opena2a-aap-01.
+
+### 16.9 Fourth round: what was left (2026-10-29)
+
+Asked whether anything was left, the answer was a list, built here. Each new check was shown failing first.
+
+| Item | Where | Test |
+| --- | --- | --- |
+| The MCP suite did not cover the round-3 rules | M6 (deny paths, withheld fields in a body and a stream), M7 (SigV4 signed again, a session token refused) | Both 7/7; each fails on a copy without the rule |
+| JSON-RPC errors untested (Go's error path at 0% coverage) | M1 | Both pass |
+| SigV4 was labelled 1.1 in code comments | 5.2 is 1.0 | |
+| Go stopped by a signal without closing its receipts (and coverage could not be measured) | `main.go`, `TestStopIsClean` | Failed first, then exit 0 on SIGTERM and SIGINT |
+| Go coverage: 87.5% by unit tests, 83.9% by the suites; the Sentry shape and secret redaction had no test | C32 all 41 shapes; `coverage_test.go` | C32 fails on a Go build and a reference copy (`shape-dropped`) without the Sentry shape; the redaction test fails with a printing `Format` |
+| A Go policy test passed for the wrong reason (its config never loaded) | `policy_test.go`, with a positive control | The control fails when the config is broken |
+| No fuzzing below the suite | Go fuzz targets for deny matching, the field cut (in pieces), handles and the SigV4 target, each answered by the reference through `conformance/oracle.mjs` | 4 minutes, no difference on inputs that can reach each check (a raw byte above 0x7E in a path differed, and the exact-target rule refuses it first) |
+| SigV4 query parameters went out beside the swap point's `Authorization` | 5.2, both implementations | C37 failed on both first; mutant `sigv4-query` |
+
+Declined: presigned SigV4 requests. They are refused, not signed again: AWS reads one signature per request, an
+S3 presigned URL leaves the body unsigned, and the swap point's signature in a URL can come back in a redirect or an
+error page and be replayed at AWS without the swap point until it expires. Header signing does everything an SDK
+needs. 51 of 51 mutants caught.
 
 ## Appendix A. Wire examples
 

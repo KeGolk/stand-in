@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SHAPES } from '../poc/scrub.mjs'
 import { randomBytes, createHash } from 'node:crypto'
 import { forms, decodedView } from '../poc/scrub.mjs'
 
@@ -86,6 +87,9 @@ export class Upstream {
         'gh' + 'p_' + run(36), 'github' + '_pat_' + run(22) + '_' + run(59), 'gl' + 'pat-' + run(20), 'xo' + 'xb-' + run(12) + '-' + run(24),
         'sk' + '-proj-' + run(60), 'sk' + '-ant-api03-' + run(60), 'sk' + '_live_' + run(24), 'AI' + 'za' + run(35), 'ya' + '29.' + run(40), 'h' + 'f_' + run(34),
       ]
+      // `form` all: one credential of each shape the spec lists (7.5), made here from the pattern, so a shape that
+      // one implementation lacks or spells differently shows.
+      if (form === 'all' || form === 'all-stream') this.minted = SHAPES.map(sample)
       if (form === 'headers') {
         const t = run(40)
         this.minted = [t]
@@ -100,7 +104,7 @@ export class Upstream {
       }
       s.writeHead(200, { 'content-type': 'application/json' })
       const text = JSON.stringify({ created: this.minted.map((token, i) => ({ id: i, token })) })
-      if (form !== 'stream') return s.end(text)
+      if (!String(form).endsWith('stream')) return s.end(text)
       for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
@@ -134,6 +138,26 @@ export class Upstream {
 // How a careless or hostile API might hand the credential back.
 export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities', 'nul-runs']
 const padded = (v, d) => [...v].map(c => `&#${String(c.codePointAt(0)).padStart(d, '0')};`).join('')
+// A random string a credential shape (7.5) matches, of its shortest length: literals as they are, the first word of
+// a group, a class's characters at random. Only the pattern syntax SHAPES uses.
+export function sample(pattern) {
+  let out = '', i = 0
+  const pick = cs => cs[randomBytes(1)[0] % cs.length]
+  const klass = body => { const cs = []; for (let j = 0; j < body.length; j++) { if (body[j + 1] === '-' && j + 2 < body.length) { for (let c = body.charCodeAt(j); c <= body.charCodeAt(j + 2); c++) cs.push(String.fromCharCode(c)); j += 2 } else cs.push(body[j]) } return cs }
+  while (i < pattern.length) {
+    let atom
+    if (pattern[i] === '\\') { atom = [pattern[i + 1]]; i += 2 }
+    else if (pattern.startsWith('(?:', i)) { const e = pattern.indexOf(')', i); atom = [pick(pattern.slice(i + 3, e).split('|'))]; i = e + 1 }
+    else if (pattern[i] === '[') { const e = pattern.indexOf(']', i + 1); atom = klass(pattern.slice(i + 1, e)); i = e + 1 }
+    else { atom = [pattern[i]]; i++ }
+    const q = pattern.slice(i).match(/^\{(\d+)(?:,\d+)?\}/)
+    const n = q ? Number(q[1]) : 1
+    if (q) i += q[0].length
+    for (let k = 0; k < n; k++) out += pick(atom)
+  }
+  return out
+}
+
 function reflect(v, form) {
   const half = (f) => [...v].map((c, i) => i % 2 ? f(c) : c).join('')
   switch (form) {

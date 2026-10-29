@@ -1,4 +1,4 @@
-// SigV4 sites (Stand-in section 5.2, 1.1): an AWS secret access key never goes on the wire, so there is nothing to
+// SigV4 sites (Stand-in section 5.2): an AWS secret access key never goes on the wire, so there is nothing to
 // swap. The agent signs with its handle as the access key id and any secret; the swap point checks the shape, then
 // signs the request itself with the key's real access key id and value (AWS Signature Version 4, HMAC-SHA256).
 import { createHash, createHmac } from 'node:crypto'
