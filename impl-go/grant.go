@@ -213,7 +213,7 @@ func narrower(c, p *Detail) bool {
 	if p.Quota >= 0 && (c.Quota < 0 || c.Quota > p.Quota) {
 		return false
 	}
-	if p.Hours != "" && c.Hours != p.Hours {
+	if p.Hours != "" && (c.Hours != p.Hours || c.Tz != p.Tz) {
 		return false
 	}
 	if c.Approval < p.Approval {

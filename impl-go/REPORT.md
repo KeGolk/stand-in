@@ -8,7 +8,7 @@ only ran the suites and read their output.
 
 | Suite | Result |
 | --- | --- |
-| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 42/42, CONFORMS, leak check 0 hits, positive control found (suite of 42 cases with C29, after the gap review and differential fuzzing fixes below) |
+| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 44/44, CONFORMS, leak check 0 hits, positive control found (suite of 44 cases with C31, after the gap review, differential fuzzing and SPEC 16.6 changes below) |
 | Differential, `node diff.mjs` (reference against this) | 40,000 requests over eight seeds, the same decision, upstream bytes, response and receipts |
 | MCP, `node mcp.mjs -- impl-go/standin-go --config {config}` | 5/5, CONFORMS (`--mcp` still works; without it the MCP suite's config selects MCP) |
 
@@ -148,3 +148,15 @@ everything observable. Fixed here, each with a failing-first test in `difffix_te
 - The NUL timing test allows ten times longer under `-race` (`race_on_test.go`); it failed there before these
   changes too.
 
+## Decisions of 2026-10-29 (SPEC 16.6)
+
+Each with a test that fails without it, in `rules_test.go`:
+
+- A relay syncs every receipt (`File.Sync`) before the request leaves; a failed sync is `audit-failed`
+  (`TestRelaySyncsReceipts`).
+- At start the receipt log is checked line by line (`prev` and `n`) and against `receipts.head` when the config gives
+  one; a log that does not verify stops the start. Each `forward` receipt counts one against its key's quota
+  (`TestQuotaSurvivesRestart`).
+- `limits.tz`: an IANA name, only with `hours`, loaded from the embedded `time/tzdata` so every machine reads it the
+  same; `Local` is refused; a child keeps its parent's (`TestHoursTZ`). On a case-insensitive file system Go may
+  load a name in the wrong case, which the spec only says it SHOULD refuse (it names the same zone).

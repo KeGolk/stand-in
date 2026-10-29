@@ -6,27 +6,41 @@
 // Hushporter), each link is an HMAC under it, every line carries its number `n`, and `head()` gives the count and
 // last link to keep outside the file (the keychain again, or sent to the custodian). `verify` with the key and a
 // head catches a rewrite and a cut.
-import { openSync, writeSync, readFileSync, existsSync } from 'node:fs'
+import { openSync, writeSync, fdatasyncSync, readFileSync, existsSync } from 'node:fs'
 import { createHash, createHmac } from 'node:crypto'
 import { signJWS, verifyJWS, sha256u } from './jose.mjs'
 
 const link = (key, s) => key ? createHmac('sha256', key).update(s).digest('hex') : createHash('sha256').update(s).digest('hex')
 
+// The log is read once, when it opens: a log that does not verify (an edited, removed or reordered line, or with
+// `head`, a cut at the end) stops the swap point from starting, since the quotas it rebuilds from the log could
+// otherwise be reset by deleting lines. `sync`: every line reaches the disk (fdatasync) before the request leaves,
+// which a relay MUST do (section 9); a failed write or sync is `audit-failed`.
 export class Receipts {
-  constructor(path, { key = null } = {}) { this.path = path; this.key = key; this.last = null; this.n = 0 }
+  constructor(path, { key = null, head = null, sync = false } = {}) {
+    Object.assign(this, { path, key, sync })
+    const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+    const bad = verify(text, { key, head })
+    if (bad >= 0) throw new Error(`the receipt log does not verify at line ${bad}`)
+    const lines = text.split('\n').filter(Boolean)
+    this.#lines = lines
+    this.last = lines.length ? link(key, lines.at(-1)) : 'start'
+    this.n = lines.length
+  }
+
+  #lines
+
+  // The entries the log held when it opened, for the quotas to count (once; the lines are dropped after).
+  entries() { const out = this.#lines.map(l => JSON.parse(l)); this.#lines = []; return out }
 
   write(entry) {
-    if (this.last === null) {
-      const lines = existsSync(this.path) ? readFileSync(this.path, 'utf8').split('\n').filter(Boolean) : []
-      this.last = lines.length ? link(this.key, lines.at(-1)) : 'start'
-      this.n = lines.length
-    }
     // Strings an agent controls lose CR and LF so one entry is always one line.
     const clean = Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, typeof v === 'string' ? v.replace(/[\r\n]/g, ' ') : v]))
     const line = JSON.stringify({ v: 'sti1', n: this.n, ts: new Date().toISOString(), ...clean, prev: this.last })
     // One descriptor for the life of the log: opening the file for every line cost a fifth of a decision.
     this.fd ??= openSync(this.path, 'a', 0o600)
     writeSync(this.fd, line + '\n')
+    if (this.sync) fdatasyncSync(this.fd)
     this.last = link(this.key, line)
     this.n++
   }

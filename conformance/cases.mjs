@@ -3,7 +3,7 @@
 // the spec. Failure messages never hold a value.
 import { randomBytes } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { issue, derive } from '../poc/grant.mjs'
 import { prove } from '../poc/dpop.mjs'
 import { newKey, signJWS, peekJWS } from '../poc/jose.mjs'
@@ -28,6 +28,8 @@ export function keysA() {
     { name: 'RATE_KEY', value: plant(), locations: ['https://rate.example.com'], limits: { per_minute: 3 } },
     { name: 'QUOTA_KEY', value: plant(), locations: ['https://quota.example.com'], limits: { quota: 2 } },
     { name: 'HOURS_KEY', value: plant(), locations: ['https://hours.example.com'], limits: { hours: '09-17' } },
+    { name: 'TZ_KEY', value: plant(), locations: ['https://tz.example.com'], limits: { hours: '09-17', tz: 'Pacific/Auckland' } },
+    { name: 'DST_KEY', value: plant(), locations: ['https://dst.example.com'], limits: { hours: '02-03', tz: 'Europe/Belgrade' } },
     { name: 'EXP_KEY', value: plant(), locations: ['https://exp.example.com'], exp: Math.floor(Date.now() / 1000) + 86400 },
     { name: 'DOLLAR_KEY', value: plant("$&$`$'$$$1"), locations: ['https://dollar.example.com'] },
     { name: 'GRANT_KEY', value: plant(), locations: ['https://grant.example.com'], actions: ['GET', 'POST'], paths: ['/v1/'] },
@@ -423,9 +425,53 @@ export function cases(ctx) {
     ['C21', 'a key policy with an unknown member, a typo or a zero limit stops the IUT from starting', async () => {
       const base = { name: 'K', value: plant(), locations: ['https://k.example.com'] }
       check(await ctx.starts([base]), 'a good policy did not start')
-      for (const bad of [{ aproval: 'each' }, { approval: 'write' }, { limits: { quota: 0 } }, { limits: { per_hour: 1 } }]) {
+      for (const bad of [{ aproval: 'each' }, { approval: 'write' }, { limits: { quota: 0 } }, { limits: { per_hour: 1 } }, { limits: { hours: '9-17' } },
+        { limits: { tz: 'Europe/Belgrade' } }, { limits: { hours: '09-17', tz: 'Mars/Olympus_Mons' } }, { limits: { hours: '09-17', tz: 'Local' } }, { limits: { hours: '09-17', tz: '+01:00' } }]) {
         check(!(await ctx.starts([{ ...base, ...bad }])), `started with ${JSON.stringify(Object.keys(bad.limits ?? bad))}`)
       }
+    }],
+    ['C30', 'a key\'s quota counts what was sent before a restart; a receipt log that does not verify stops the start', async () => {
+      const key = { name: 'RESTART_KEY', value: plant(), locations: ['https://restart.example.com'], limits: { quota: 3 } }
+      const send = async inst => (await inst.call('GET', '/restart.example.com/x', { headers: bearer(await inst.handle('RESTART_KEY')) }))
+      let R = await ctx.fresh('R', { keys: [key] })
+      const first = [await send(R), await send(R)]
+      check(first.every(r => r.status === 200), `before the restart: ${first.map(r => r.status).join(',')}`)
+      const head = await R.control('receipts-head')
+      R = await ctx.again(R, { head })
+      check(R, 'did not start again on its own log and head')
+      const third = await send(R), fourth = await send(R)
+      check(third.status === 200, `the third request after the restart: ${third.status} ${third.refusal ?? ''}`)
+      check(fourth.refusal === 'quota', `the fourth, past a quota of 3 across the restart: ${fourth.status} ${fourth.refusal ?? ''}`)
+      // The custodian's head is ahead of a log cut at the end; an edited line breaks the chain with or without a head.
+      const head2 = await R.control('receipts-head'), path = R.config.receipts.path
+      R.stop()
+      const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
+      writeFileSync(path, lines.slice(0, -1).join('\n') + '\n')
+      const cut = await ctx.again(R, { head: head2 })
+      check(!cut, 'started on a log with its last line cut away')
+      cut?.stop()
+      writeFileSync(path, lines.map((l, i) => (i === 0 ? l.replace('"forward"', '"refuse"') : l)).join('\n') + '\n')
+      const edited = await ctx.again(R, { head: undefined })
+      check(!edited, 'started on a log with an edited line')
+      edited?.stop()
+    }],
+    ['C31', 'hours read in the key\'s tz when it has one, and across a DST change as the clock shows', async () => {
+      const at = async (iso, name, host) => { await A.control('clock', { now: Date.parse(iso) / 1000 }); return A.call('GET', `/${host}/x`, { headers: bearer(await A.handle(name)) }) }
+      try {
+        // Auckland is UTC+13 in January: 21:00 UTC is 10:00 there, inside 09-17; 05:00 UTC is 18:00, outside.
+        const open = await at('2026-01-15T21:00:00Z', 'TZ_KEY', 'tz.example.com')
+        check(open.status === 200, `10:00 in Auckland (21:00 UTC): ${open.status} ${open.refusal ?? ''}`)
+        const shut = await at('2026-01-15T05:00:00Z', 'TZ_KEY', 'tz.example.com')
+        check(shut.refusal === 'outside-hours', `18:00 in Auckland (05:00 UTC, inside 09-17 UTC): ${shut.status} ${shut.refusal ?? ''}`)
+        // Belgrade on 2026-10-25: 03:00 summer time goes back to 02:00, so 02:30 happens twice; both are in 02-03.
+        for (const iso of ['2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z']) {
+          const r = await at(iso, 'DST_KEY', 'dst.example.com')
+          check(r.status === 200, `${iso}, 02:30 in Belgrade: ${r.status} ${r.refusal ?? ''}`)
+        }
+        // On 2026-03-29 the clock skips from 02:00 to 03:00: 01:30 UTC is 03:30 there, outside 02-03.
+        const skipped = await at('2026-03-29T01:30:00Z', 'DST_KEY', 'dst.example.com')
+        check(skipped.refusal === 'outside-hours', `03:30 in Belgrade after the skipped hour: ${skipped.status} ${skipped.refusal ?? ''}`)
+      } finally { await A.control('clock', { now: Date.now() / 1000 }) }
     }],
     ['C22', 'a binary response comes back byte for byte; a value inside one is scrubbed and the bytes around it kept', async () => {
       const h = await A.handle('GITHUB_TOKEN'), blob = up.blob

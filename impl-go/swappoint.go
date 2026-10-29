@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -98,7 +99,11 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 }
 
 // openReceipts opens the receipt log for appending and reads the lines it
-// already holds, for the count, the last link and the line offsets.
+// already holds, for the count, the last link and the line offsets. Every
+// line must hold its chain (its prev and n), and the head, when the config
+// gives one, must match: a log that does not verify stops the start, since
+// the key quotas rebuilt from it here could otherwise be reset by deleting
+// lines. Each forward receipt counts one against its key's quota.
 func (sp *SwapPoint) openReceipts() error {
 	f, err := os.OpenFile(sp.cfg.ReceiptsPath, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0600)
 	if err != nil {
@@ -116,6 +121,19 @@ func (sp *SwapPoint) openReceipts() error {
 		if len(line) > 0 {
 			l := bytes.TrimSuffix(line, []byte("\n"))
 			if len(l) > 0 {
+				var e struct {
+					N        *int64 `json:"n"`
+					Prev     string `json:"prev"`
+					Decision string `json:"decision"`
+					Name     string `json:"name"`
+				}
+				if json.Unmarshal(l, &e) != nil || e.Prev != sp.rprev || (e.N != nil && *e.N != sp.rn) {
+					f.Close()
+					return fmt.Errorf("the receipt log does not verify at line %d", sp.rn)
+				}
+				if k := sp.keys[e.Name]; e.Decision == "forward" && k != nil && k.Policy.Quota >= 0 {
+					sp.budget("key:"+e.Name, 0).used++
+				}
 				sp.roffs = append(sp.roffs, off)
 				sp.rprev = hmacHex(sp.cfg.ReceiptKey, l)
 				sp.rn++
@@ -125,6 +143,10 @@ func (sp *SwapPoint) openReceipts() error {
 		if err != nil {
 			break
 		}
+	}
+	if h := sp.cfg.ReceiptsHead; h != nil && (h.count != sp.rn || h.last != sp.rprev) {
+		f.Close()
+		return fmt.Errorf("the receipt log does not verify at line %d", min(h.count, sp.rn))
 	}
 	sp.rf, sp.rfi, sp.rsize = f, fi, off
 	return nil
@@ -580,6 +602,12 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 	}
 	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
 		return err
+	}
+	// A relay's receipts reach the disk before the request leaves (section 9).
+	if sp.cfg.Relay {
+		if err := sp.rf.Sync(); err != nil {
+			return err
+		}
 	}
 	sp.roffs = append(sp.roffs, sp.rsize)
 	sp.rsize += int64(len(line)) + 1

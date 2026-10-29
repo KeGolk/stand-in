@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 42/42, MCP 5/5 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 42/42, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 44/44, MCP 5/5 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 44/44, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests, the same decision, upstream bytes, response and receipts (16.5) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 32 of 32 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 35 of 35 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -199,7 +199,8 @@ described in Hushporter's grant fields.
 | `paths` | Path scopes, matched by whole segments: `/user` covers `/user` and `/user/repos`, never `/users/x`; a scope ending in `/` covers what is below it; empty or absent means any |
 | `limits.per_minute` | At most this many requests in any rolling 60 seconds |
 | `limits.quota` | At most this many requests in the life of the key or the grant link that sets it |
-| `limits.hours` | `"HH-HH"`, integers 0 to 24, start not equal to end, in the swap point's local time; a start above the end wraps midnight |
+| `limits.hours` | `"HH-HH"`, two digits each, 0 to 24, start not equal to end, in `tz` or else the swap point's local time; a start above the end wraps midnight |
+| `limits.tz` | Only with `hours`: an IANA time zone name as the database spells it, letter case included (`UTC`, `Europe/Belgrade`). `hours` compares the hour the clock shows there: across a DST change a skipped hour never matches and a repeated one matches both times. A swap point SHOULD refuse another spelling (`europe/belgrade`), and MAY refuse an alias (`US/Eastern`) |
 | `approval` | `none` (default), `writes` (every method but GET, HEAD and OPTIONS) or `each` |
 
 `per_minute` and `quota` are positive integers; there is no zero limit (one implementation would read 0 as "none
@@ -235,7 +236,7 @@ The root is signed by the custodian's key, the trust anchor the swap point is co
 by the private key of its parent's `cnf.jwk`. A child detail is narrower when it has the same `identifier`; its
 `locations` are a subset; its `actions` are a subset (any non-empty set when the parent's is empty); each of its
 `paths` is covered by one of the parent's (any non-empty set when the parent's is empty); every limit the parent sets
-is set and not larger; `hours` is unchanged when set; and `approval` is at least as strict. The swap point MUST
+is set and not larger; `hours` and `tz` are unchanged when `hours` is set; and `approval` is at least as strict. The swap point MUST
 verify every link against its one anchor and MUST also apply the custodian's own policy for the key: a grant only
 ever narrows. Claims and header members not named here are ignored, as in any JWT; inside `authorization_details`
 nothing unknown is ignored (section 5.3). Only ES256 is accepted; the signing key comes from the anchor or the parent link, never from a JWS
@@ -598,6 +599,17 @@ or on a relay) whenever they are known; `name` once the handle was looked up; `c
 receipt key, of the previous line's bytes without its newline (`start` for the first line). Strings lose CR and LF.
 A receipt MUST NOT hold a value.
 
+Durability: a relay MUST have each line on stable storage (`fsync` or `fdatasync`; on macOS `F_FULLFSYNC`, since
+its `fsync` can leave the line in the drive's cache) before the request leaves; a write
+or sync that fails is `audit-failed`, and nothing is sent. A local swap point need not wait for the disk: a crash
+can then lose the last lines, which the head shows as a cut. The sync cost about 0.23 ms a receipt on the test machine, against about 1 us for the write alone.
+
+Restarts: when the swap point starts, it reads the log it will append to and checks it, with the receipt key and,
+when it has one, the head. A log that does not verify MUST stop the start: the next step rebuilds quotas from it, and
+deleting lines would otherwise give a quota back. Each `forward` receipt then counts one against the quota of the key
+it names. Rate windows and the budgets of grant links are not rebuilt: a window is a minute and a link lives at most
+an hour, and a consumer cannot cause a restart.
+
 The receipt key is at least 32 random bytes held where the values are held. The swap point keeps the head, the line
 count and the last link (the HMAC over the last line, `start` when there is none), outside the log: in the custodian's store, or sent to the custodian. Verifying with the key
 and the head catches a rewritten line, a removed or reordered line, and a cut at the end. This is the design of
@@ -654,7 +666,7 @@ value anywhere.
 | `upstream` | `http://127.0.0.1:PORT`. Send what would go to `https://H` to `{upstream}/H{target}` instead, over plain HTTP; the `Host` header sent there is not judged |
 | `custodian` | `{ id, jwk }`, the trust anchor; absent in the MCP suite |
 | `approver` | `{ url, device_keys }`, `device_keys` a list of public JWKs. POST each card as JSON to `url`; a 200 JSON body is the answer, anything else a timeout. Absent in the MCP suite |
-| `receipts` | `{ path, key_hex }`: where to write receipts and the receipt key |
+| `receipts` | `{ path, key_hex, head }`: where to write receipts, the receipt key, and (when present) the head `{count, last}` the log must match at start (section 9) |
 | `handle_ttl` | Seconds a handle lives; 0 for no limit |
 | `keys` | Key policies (section 5.3) with `name`, `value` (at least 8 characters), `site`, `exp`, `note`; refuse to start on a bad one |
 | `test_control` | true: serve the test routes below. A production build MUST NOT have them |
@@ -671,7 +683,8 @@ Test routes, each `POST {url}/.sti-test/NAME` with a JSON body, each answering 2
 - `export {from, to}` answers `{lines, jws}`: `lines` an array of the lines whose `n` runs from `from` to `to`, both
   included, each a string exactly as written, and `jws` their `sti-export+jwt`.
 
-The suite starts the implementation with `TZ=UTC`.
+The suite starts the implementation with `TZ=UTC`. C30 stops an instance and starts it again with the same config
+on the same log, so state that must survive a restart (key quotas) has to come from the log.
 
 ### 11.2 Cases
 
@@ -688,12 +701,15 @@ fields, `agent_says`, writes once, denial, timeout, remembered reads used up, an
 (chain under the key, head, value-free, export, an edited export refused); C13 manifest; C14 handle syntax, checksum,
 rotation; C16 signed approvals and device lists; C17 shared and unresettable budgets; C18 revocation lists; C19
 handle expiry; C20 the agent named on the card and in receipts; C21 a key policy with an unknown
-member, a typo or a zero limit stops the implementation from starting; C22 a binary body byte for byte, a value inside
+member, a typo, a zero limit, one-digit hours or a bad `tz` (none without `hours`, unknown, `Local`, an offset) stops the
+implementation from starting; C22 a binary body byte for byte, a value inside
 one scrubbed, a mostly-NUL body without a stall; C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
 a response header name; C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a value in padded or half-escaped entities, sent 7 bytes at
 a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
-`#`, a default port and an empty query never go out; R4 targets that are not exact, sent byte for byte;
+`#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
+the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
+change (Belgrade); R4 targets that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.
 
@@ -886,8 +902,8 @@ leak and the NUL stall, and both were in the reference too.
 | Go review: link budgets were named by `jti`, which a holder chooses for its child, so a sub-agent could copy a sibling's `jti` and spend its budget | Medium | Named by the SHA-256 of the link's signing input (7.4 step 8) | G13 |
 | Third review: an RFC 2231 multipart name (`name*=utf-8''%5Fmethod`), which Go reads as `_method`, passed the override check | Medium | Decoded and checked; continuations refused (7.4) | G12, C6e |
 
-Open, for 1.x: receipt durability (fsync) and whether a quota survives a restart are unstated; `Upgrade` is
-refused only by accident (`CONNECT` is now explicit, 16.5); `hours` has no time zone. Worst case for the streamed scrub is a body of
+Open, for 1.x: `Upgrade` is refused only by accident (`CONNECT` is now explicit, 16.5). Receipt durability, quotas
+across a restart and a time zone for `hours` were decided after this review (16.6). Worst case for the streamed scrub is a body of
 nothing but backslashes, about 9 MB/s; random bytes run at about 150 MB/s.
 
 ### 16.5 Differential fuzzing (1.0 candidate 3)
@@ -926,6 +942,20 @@ recorded. Once the stream tail counted what the decoded view reads, `selftest.sh
 padded-entity rule at 60,000 zeros a character, so C27 now also sends 600,000, where only that rule stops it, and
 reads what arrived before the cut off the socket. Not fixed: the reference's stream check decodes its whole window again per chunk, so 8 MiB of `%00`
 (which the decoded view drops, so the window grows to 1 MiB) takes about 42 s in the reference and 0.8 s in Go.
+
+### 16.6 Decisions after the review (2026-10-29)
+
+Ivan decided the three open questions of the gap review on 2026-10-29, each as recommended. Both implementations
+follow them, each with a test that failed first (`poc/test/gaps.mjs` D8 to D10, `impl-go/rules_test.go`), and C21,
+C30 and C31 check them over HTTP.
+
+| Question | Decision | Where |
+| --- | --- | --- |
+| Must a receipt reach the disk before the request leaves? | On a relay, yes (fsync or fdatasync); a local swap point need not wait | 9 |
+| Does a key's quota survive a restart? | Yes: rebuilt from the `forward` receipts in the log, which must verify (chain, and head when kept) or the swap point does not start. Rate windows and link budgets are not rebuilt | 9 |
+| Does `hours` have a time zone? | An optional `tz`, an IANA name; the hour the clock shows there, so DST needs no rule of its own. A child keeps its parent's `tz` | 5.3 |
+
+Also fixed here: the reference took one-digit hours (`9-17`); `HH-HH` means two digits, as Go read it.
 
 ## Appendix A. Wire examples
 

@@ -18,7 +18,8 @@ export function fromConfig(path) {
     } catch { return { decision: 'timeout' } }
   } : null
 
-  const receipts = new Receipts(cfg.receipts.path, { key: cfg.receipts.key_hex ? Buffer.from(cfg.receipts.key_hex, 'hex') : null })
+  // A relay syncs every receipt to disk (section 9). `head`: what the custodian kept of the log, checked at start.
+  const receipts = new Receipts(cfg.receipts.path, { key: cfg.receipts.key_hex ? Buffer.from(cfg.receipts.key_hex, 'hex') : null, head: cfg.receipts.head ?? null, sync: !!cfg.relay })
   const gate = new Gate({
     audience: cfg.audience, publicURL: cfg.public_url ?? cfg.audience, keys: cfg.keys, anchor: cfg.custodian ?? null,
     approver, approverKeys: cfg.approver?.device_keys ?? [], handleTTL: cfg.handle_ttl ?? 0, receipts, clock,

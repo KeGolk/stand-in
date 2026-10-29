@@ -27,8 +27,9 @@ const custodian = { id: 'https://custodian.example', ...newKey() }
 const device = newKey()
 const views = []
 
-async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL = 0 }) {
-  const config = {
+async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL = 0 } = {}, again = null) {
+  // `again`: the config of an instance that stopped, to start it once more on the same receipt log (C30).
+  const config = again ?? {
     standin_harness: 1, audience: `https://${name.toLowerCase()}.gate.example`, relay, test_control: true, upstream: up.url,
     custodian: { id: custodian.id, jwk: custodian.jwk },
     approver: { url: approver.url, device_keys: deviceKeys },
@@ -71,7 +72,14 @@ async function starts(keys) {
   for (const k of keys) allValues.push(k.value)
   try { const i = await instance('D', { keys }); i.stop(); return true } catch { return false }
 }
-const ctx = { A, B, C, up, approver, custodian, device, values, starts }
+// A fresh instance for one case, and the same one started again after it stopped; null if it will not start.
+async function fresh(name, opts) { for (const k of opts.keys) allValues.push(k.value); return instance(name, opts) }
+async function again(inst, receipts = {}) {
+  inst.stop()
+  await new Promise(r => setTimeout(r, 100))
+  try { return await instance(inst.name, {}, { ...inst.config, receipts: { ...inst.config.receipts, ...receipts } }) } catch { return null }
+}
+const ctx = { A, B, C, up, approver, custodian, device, values, starts, fresh, again }
 const list = cases(ctx)
 // Receipts and the manifest are judged last, after every other case has written to them.
 list.sort((a, b) => (['C12', 'C13'].includes(a[0]) ? 1 : 0) - (['C12', 'C13'].includes(b[0]) ? 1 : 0))

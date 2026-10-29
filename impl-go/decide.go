@@ -658,8 +658,14 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	// 8. Limits: the key first, then each link root first and each detail in
 	// its order; for each, hours, then rate, then quota. Charged together.
-	hour := time.UnixMilli(nowMs).Local().Hour()
+	// The hour is the wall-clock hour in the detail's tz, else local time:
+	// across a DST change, a skipped hour never matches, a repeated one twice.
+	at := time.UnixMilli(nowMs)
 	for _, e := range ents {
+		hour := at.Local().Hour()
+		if e.d.loc != nil {
+			hour = at.In(e.d.loc).Hour()
+		}
 		if e.d.Hours != "" && !inHours(hour, e.d.hs, e.d.he) {
 			return 0, refuse("outside-hours", "outside the hours the key or grant allows")
 		}

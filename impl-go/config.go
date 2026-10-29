@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata" // tz names resolve the same on every machine
 )
 
 // Detail is a secret_use authorization detail, or the policy part of a key.
@@ -20,7 +22,15 @@ type Detail struct {
 	Quota      int64    // -1: not set
 	Hours      string   // "": not set
 	hs, he     int
-	Approval   int // 0 none, 1 writes, 2 each
+	Tz         string         // "": the swap point's local time
+	loc        *time.Location // Tz loaded
+	Approval   int            // 0 none, 1 writes, 2 each
+}
+
+// receiptsHead is the line count and the link over the last line.
+type receiptsHead struct {
+	count int64
+	last  string
 }
 
 var approvalNames = []string{"none", "writes", "each"}
@@ -66,6 +76,7 @@ type Config struct {
 	DeviceKeys   []*pubKey
 	ReceiptsPath string
 	ReceiptKey   []byte
+	ReceiptsHead *receiptsHead // what the custodian kept of the log; checked at start
 	HandleTTL    int64
 	MaxBody      int64
 	Keys         []*Key
@@ -78,6 +89,7 @@ var (
 	prefixRe = regexp.MustCompile(`^[A-Za-z0-9-]{0,16}[_-]?$`)
 	queryRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	hoursRe  = regexp.MustCompile(`^([0-9]{2})-([0-9]{2})$`)
+	zoneRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$`)
 )
 
 // validOrigin checks an https origin: lowercase host, no path, no default port.
@@ -249,6 +261,16 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 						return nil, errors.New("limits.hours")
 					}
 					d.Hours, d.hs, d.he = s, a, b
+				case "tz":
+					s, ok := asStr(lv)
+					if !ok || !zoneRe.MatchString(s) || s == "Local" {
+						return nil, errors.New("limits.tz")
+					}
+					loc, err := time.LoadLocation(s)
+					if err != nil {
+						return nil, errors.New("limits.tz")
+					}
+					d.Tz, d.loc = s, loc
 				default:
 					return nil, fmt.Errorf("unknown limit %q", lk)
 				}
@@ -268,6 +290,9 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 		default:
 			return nil, fmt.Errorf("unknown member %q", k)
 		}
+	}
+	if d.Tz != "" && d.Hours == "" {
+		return nil, errors.New("limits.tz needs limits.hours")
 	}
 	if !isKey {
 		if _, ok := m["type"]; !ok {
@@ -293,6 +318,9 @@ func (d *Detail) limitsJSON() []byte {
 	}
 	if d.Hours != "" {
 		o.str("hours", d.Hours)
+	}
+	if d.Tz != "" {
+		o.str("tz", d.Tz)
 	}
 	return o.bytes()
 }
@@ -429,6 +457,14 @@ func loadConfig(path string) (*Config, error) {
 	c.ReceiptKey, err = hex.DecodeString(kh)
 	if err != nil || len(c.ReceiptKey) < 32 || c.ReceiptsPath == "" {
 		return nil, errors.New("receipts.path or receipts.key_hex (at least 32 bytes)")
+	}
+	if h, ok := rc["head"].(map[string]any); ok {
+		n, ok1 := asInt(h["count"])
+		last, ok2 := asStr(h["last"])
+		if !ok1 || !ok2 || n < 0 {
+			return nil, errors.New("receipts.head is {count, last}")
+		}
+		c.ReceiptsHead = &receiptsHead{n, last}
 	}
 	if t, has := m["handle_ttl"]; has {
 		n, ok := asInt(t)

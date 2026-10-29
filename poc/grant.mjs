@@ -10,7 +10,7 @@ const APPROVAL = ['none', 'writes', 'each']
 const tpURI = jwk => `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${thumbprint(jwk)}`
 
 const KNOWN = new Set(['type', 'identifier', 'locations', 'actions', 'paths', 'limits', 'approval'])
-const LIMITS = new Set(['per_minute', 'quota', 'hours'])
+const LIMITS = new Set(['per_minute', 'quota', 'hours', 'tz'])
 
 // Closed world: a member this version does not know is refused, never ignored, so nobody can smuggle in a widening.
 export function detail(d) {
@@ -25,11 +25,29 @@ export function detail(d) {
   // A limit is a positive integer: 0 would read as "no limit" in one implementation and "nothing" in another.
   for (const m of ['per_minute', 'quota']) if (m in out.limits && !(Number.isInteger(out.limits[m]) && out.limits[m] > 0)) throw new Error(`${m} is a positive integer`)
   if ('hours' in out.limits) {
-    const h = String(out.limits.hours).match(/^(\d{1,2})-(\d{1,2})$/)
+    const h = String(out.limits.hours).match(/^(\d{2})-(\d{2})$/)
     if (typeof out.limits.hours !== 'string' || !h || +h[1] > 24 || +h[2] > 24 || +h[1] === +h[2]) throw new Error('hours is "HH-HH", 0 to 24, start and end different')
   }
+  if ('tz' in out.limits && !('hours' in out.limits && zone(out.limits.tz))) throw new Error('tz is an IANA time zone name, and only with hours')
   if (!out.actions.every(a => /^[A-Z]+$/.test(a)) || !out.paths.every(x => typeof x === 'string' && x.startsWith('/'))) throw new Error('actions are methods and paths start with /')
   return out
+}
+
+// A time zone for `hours` (section 5.3): an IANA name as the database spells it, letter case included ("UTC",
+// "Europe/Belgrade"). Intl takes any case and some aliases, so a name counts only if Intl gives it back unchanged or
+// lists it. The formatter is kept: it is what `hours` reads the hour with.
+const zones = new Map()
+export function zone(tz) {
+  if (typeof tz !== 'string' || !/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return null
+  if (!zones.has(tz)) {
+    let f = null
+    try {
+      const g = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' })
+      if (g.resolvedOptions().timeZone === tz || Intl.supportedValuesOf('timeZone').includes(tz)) f = g
+    } catch { /* not a zone */ }
+    zones.set(tz, f)
+  }
+  return zones.get(tz)
 }
 
 // Path scopes match whole segments: "/user" covers "/user" and "/user/repos", never "/users/someone". A scope that
@@ -48,7 +66,7 @@ export function narrower(p, c) {
   if (p.actions.length && (!c.actions.length || !c.actions.every(a => p.actions.includes(a)))) return false
   if (p.paths.length && (!c.paths.length || !c.paths.every(x => p.paths.some(q => under(x, q))))) return false
   if (!limitOK(p.limits.per_minute, c.limits.per_minute) || !limitOK(p.limits.quota, c.limits.quota)) return false
-  if (p.limits.hours && c.limits.hours !== p.limits.hours) return false
+  if (p.limits.hours && (c.limits.hours !== p.limits.hours || c.limits.tz !== p.limits.tz)) return false
   return APPROVAL.indexOf(c.approval) >= APPROVAL.indexOf(p.approval)
 }
 

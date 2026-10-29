@@ -2,7 +2,7 @@
 // writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are Stand-in's.
 import { createHash } from 'node:crypto'
 import { find, mint } from './handle.mjs'
-import { verifyChain, allowing, under, detail } from './grant.mjs'
+import { verifyChain, allowing, under, detail, zone } from './grant.mjs'
 import { ProofChecker } from './dpop.mjs'
 import { verifyJWS, newKey, thumbprint } from './jose.mjs'
 import { Scrubber } from './scrub.mjs'
@@ -124,10 +124,12 @@ function keyPolicy(k) {
 // What the approval card shows the user as the agent's words: no control, zero-width or bidi characters, 500 at most.
 const plainWords = s => [...String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ')].slice(0, 500).join('')
 
-function withinHours(hours, at) {
+// The hour is the wall-clock hour at `at` in `tz` (section 5.3), or in the swap point's local time without one. Across
+// a DST change that is simply the hour the clock shows: a skipped hour never matches, a repeated one matches twice.
+function withinHours(hours, at, tz) {
   const p = String(hours).split('-').map(Number)
   if (p.length !== 2 || p.some(n => !Number.isInteger(n) || n < 0 || n > 24) || p[0] === p[1]) return false
-  const h = at.getHours()
+  const h = tz ? Number(zone(tz)?.formatToParts(at).find(x => x.type === 'hour')?.value ?? NaN) : at.getHours()
   return p[0] < p[1] ? h >= p[0] && h < p[1] : h >= p[0] || h < p[1]
 }
 
@@ -175,6 +177,12 @@ export class Gate {
       const key = { approval: 'none', actions: [], paths: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()) }
       this.#keys.set(k.name, key)
       this.rotate(k.name)
+    }
+    // A key's quota counts what was sent before a restart (section 9): one for each `forward` receipt with its name in
+    // the log, which the receipts checked against their chain (and head) when they opened it.
+    for (const e of receipts?.entries?.() ?? []) {
+      const k = e.decision === 'forward' && this.#keys.get(e.name)
+      if (k?.limits?.quota > 0) this.#sent.set(e.name, { n: (this.#sent.get(e.name)?.n ?? 0) + 1, until: Infinity })
     }
     this.scrubber = new Scrubber(this.secrets())
     // Signs receipt exports (section 9.1). On a Mac this key would live in the keychain next to the values.
@@ -428,7 +436,7 @@ export class Gate {
     // All counters are checked first and charged together, so a request refused by one link spends no other budget.
     const budgets = [[k.limits, name, Infinity], ...linked.map(([ld, jti, until]) => [ld.limits, `${jti}:${name}`, until])]
     for (const [lim, id] of budgets) {
-      if (lim.hours && !withinHours(lim.hours, at)) return this.#refuse('outside-hours', `${name} only between ${lim.hours} local time`, ctx)
+      if (lim.hours && !withinHours(lim.hours, at, lim.tz)) return this.#refuse('outside-hours', `${name} only between ${lim.hours} ${lim.tz ?? 'local time'}`, ctx)
       if (!this.#roomThisMinute(id, lim.per_minute, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx)
       if (lim.quota > 0 && (this.#sent.get(id)?.n ?? 0) >= lim.quota) return this.#refuse('quota', `${name} used its quota`, ctx)
     }

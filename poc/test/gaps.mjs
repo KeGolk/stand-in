@@ -313,3 +313,57 @@ test('D6 a value readable before any of the body went out withholds the body wit
     assert.equal(r.body.length, 0)
   } finally { up.close() }
 })
+
+test('D8 a relay syncs every receipt to disk before the request leaves; a local swap point does not wait', async () => {
+  const { openSync, mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { Receipts } = await import('../receipts.mjs')
+  for (const sync of [false, true]) {
+    const r = new Receipts(join(mkdtempSync(join(tmpdir(), 'sti-sync-')), 'r.jsonl'), { sync })
+    r.fd = openSync('/dev/null', 'a') // fdatasync fails on /dev/null, so a write that syncs throws
+    if (sync) assert.throws(() => r.write({ decision: 'forward' }), /EINVAL/)
+    else r.write({ decision: 'forward' })
+  }
+  const { fromConfig } = await import('../config.mjs')
+  const { writeFileSync } = await import('node:fs')
+  const d = mkdtempSync(join(tmpdir(), 'sti-cfg-')), p = join(d, 'c.json')
+  for (const relay of [false, true]) {
+    writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://r.example', relay, receipts: { path: join(d, `r-${relay}.jsonl`) }, keys: [] }))
+    assert.equal(fromConfig(p).receipts.sync, relay)
+  }
+})
+
+test('D9 a key quota counts the forward receipts already in the log; a log that does not verify stops the start', async () => {
+  const { mkdtempSync, readFileSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { Receipts } = await import('../receipts.mjs')
+  const path = join(mkdtempSync(join(tmpdir(), 'sti-quota-')), 'r.jsonl'), key = randomBytes(32)
+  const v = plant(), keys = [{ name: 'Q', value: v, locations: ['https://q.example.com'], limits: { quota: 3 } }]
+  const gate = new Gate({ audience: 'https://g.example', receipts: new Receipts(path, { key }), keys })
+  const send = g => g.decide({ method: 'GET', host: 'q.example.com', path: '/x', headers: [['authorization', `Bearer ${g.manifest().keys[0].handle}`]], body: Buffer.alloc(0) })
+  for (let i = 0; i < 2; i++) assert.equal((await send(gate)).forward !== undefined, true)
+  const again = new Receipts(path, { key })
+  const g2 = new Gate({ audience: 'https://g.example', receipts: again, keys })
+  assert.ok((await send(g2)).forward, 'the third request was refused')
+  assert.equal((await send(g2)).refuse?.code, 'quota', 'the fourth was not refused as quota')
+  const head = again.head()
+  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
+  writeFileSync(path, lines.slice(0, 2).join('\n') + '\n')
+  assert.throws(() => new Receipts(path, { key, head }), /does not verify/)
+  writeFileSync(path, lines.map((l, i) => (i ? l : l.replace('"forward"', '"refuse"'))).join('\n') + '\n')
+  assert.throws(() => new Receipts(path, { key }), /does not verify/)
+})
+
+test('D10 tz needs hours, names a zone as the database spells it, and a child keeps the parent\'s', async () => {
+  const { detail, narrower } = await import('../grant.mjs')
+  const d = limits => ({ type: 'secret_use', identifier: 'K', locations: ['https://k.example.com'], limits })
+  for (const bad of [{ tz: 'UTC' }, { hours: '09-17', tz: 'Local' }, { hours: '09-17', tz: 'Mars/Base' }, { hours: '09-17', tz: '+01:00' }, { hours: '09-17', tz: 'europe/belgrade' }, { hours: '9-17' }]) {
+    assert.throws(() => detail(d(bad)), undefined, JSON.stringify(bad))
+  }
+  const p = detail(d({ hours: '09-17', tz: 'Europe/Belgrade' }))
+  assert.ok(narrower(p, detail(d({ hours: '09-17', tz: 'Europe/Belgrade' }))))
+  assert.ok(!narrower(p, detail(d({ hours: '09-17', tz: 'Pacific/Auckland' }))))
+  assert.ok(!narrower(p, detail(d({ hours: '09-17' }))))
+})
