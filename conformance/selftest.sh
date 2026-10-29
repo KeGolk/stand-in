@@ -52,6 +52,11 @@ mutate cred-headers   server.mjs 's/if \(CREDENTIAL_HEADER\.test\(h\)\)/if (fals
 mutate private-key    scrub.mjs 's/PRIVATE_KEY\.test\(seen \+ held\) \|\| PRIVATE_KEY\.test\(d\) \|\| //; s/if \(PRIVATE_KEY\.test\(out\) \|\| PRIVATE_KEY\.test\(decodedView\(out, this\.bytes\)\)\)/if (false)/'
 mutate upgrade        gate.mjs  's/if \(req\.upgrade\) return/if (false) return/'
 mutate no-notice      server.mjs 's/if \(notices\.length\) \{ try \{ gate\.notice/if (false) { try { gate.notice/'
+mutate deny-paths     gate.mjs  's/if \(denied\(pathOnly, k\.deny_paths\)\)/if (false)/'
+mutate deny-bytes     grant.mjs 's/function readSegment\(s\) \{ try \{ return lower\(decodeURIComponent\(s\.split\(\x27;\x27\)\[0\]\)\) \} catch \{ return null \} \}/function readSegment(s) { return s }/'
+mutate deny-narrow    grant.mjs 's/if \(!p\.deny_paths\.every\(/if (false \&\& !p.deny_paths.every(/'
+mutate fields         server.mjs 's/const pass = t => fields \? fields\.push\(t\) : t/const pass = t => t/'
+mutate field-escapes  scrub.mjs 's/if \(e === \x27u\x27\) \{/if (false) {/'
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.
 exit $bad

@@ -139,7 +139,15 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	// every way out of here.
 	var fd found
 	st := sp.scrub.newStream()
+	// A key's withheld fields are cut after the scrub, from what it releases.
+	var fc *fieldCut
+	if d.key != nil {
+		fc = newFieldCut(d.key.Fields)
+	}
 	defer func() {
+		if fc != nil && fc.found {
+			fd.credential = true
+		}
 		st.found.value = st.found.value || fd.value
 		st.found.credential = st.found.credential || fd.credential
 		st.found.withheld = st.found.withheld || fd.withheld
@@ -227,6 +235,12 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		// then the stream stops without its last chunk.
 		truncated := rerr != nil && rerr != io.EOF
 		chunk, cut := st.feed(buf[:n], final)
+		if !cut && fc != nil {
+			chunk = fc.push(chunk)
+			if final {
+				chunk = append(chunk, fc.end()...)
+			}
+		}
 		if cut {
 			if !sent {
 				hdrs = append(notice("body-withheld"), Header{"Content-Length", "0"})

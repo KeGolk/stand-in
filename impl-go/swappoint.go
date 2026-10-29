@@ -293,6 +293,12 @@ func (sp *SwapPoint) keyObject(k *Key) []byte {
 		raw("site", k.Site.json())
 	o.raw("actions", strArrayJSON(k.Policy.Actions))
 	o.raw("paths", strArrayJSON(k.Policy.Paths))
+	if len(k.Policy.DenyPaths) > 0 {
+		o.raw("deny_paths", strArrayJSON(k.Policy.DenyPaths))
+	}
+	if len(k.Fields) > 0 {
+		o.raw("withhold_fields", strArrayJSON(k.Fields))
+	}
 	o.raw("limits", k.Policy.limitsJSON())
 	o.str("approval", approvalNames[k.Policy.Approval]).str("exposure", "E0")
 	if k.HasExp {

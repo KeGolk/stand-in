@@ -125,9 +125,11 @@ the value, and side channels in response timing or size.
 - Exposure classes E2 and E3 (section 10): a child process or a minted token is outside the swap point's reach.
 - A credential the upstream hands back with no prefix to know it by: a Cloudflare API token's `value`, an AWS
   secret access key, a password an API sets. G9 cuts the listed shapes, cookies, token headers and private keys only.
-  A key that can make keys of another kind should get `paths` that leave those endpoints out.
+  A key that can make keys of another kind should get `deny_paths` for those endpoints, and `withhold_fields` for
+  the fields its upstream puts them in (5.3, 7.5).
 - A server-side proxy or webhook at a bound host that sends requests on, headers and all, to a URL the agent names.
-  The value then leaves for a host the policy never named, from the upstream's side. `paths` is the answer.
+  The value then leaves for a host the policy never named, from the upstream's side. `paths` or `deny_paths` is the
+  answer.
 - A guess confirmed. If the agent can make the upstream echo text it chose and that text is the whole value, the
   scrub marks it, and the agent learns its guess was right. That needs a whole value to guess (a value leaked
   before, say); the notice line (section 9) puts every such echo on record.
@@ -211,6 +213,7 @@ described in Hushporter's grant fields.
 | `locations` | `https://` origins, lowercase host, no path, no default port; at least one (RFC 9396 common field) |
 | `actions` | HTTP methods, uppercase; empty or absent means any |
 | `paths` | Path scopes, matched by whole segments: `/user` covers `/user` and `/user/repos`, never `/users/x`; a scope ending in `/` covers what is below it; empty or absent means any |
+| `deny_paths` | Up to 64 path scopes the key may never be used on, whatever `paths` allows. Each starts with `/`, is printable ASCII, has no `%`, `;`, `?`, `#`, `//` or dot segment, and uses `*` only as a whole segment, which stands for any one segment. Matched by whole segments like `paths`, but compared the way an upstream might read the path: each request segment percent-decoded as UTF-8, cut at its first `;`, with A to Z lowered (ASCII only), so `/User/%54okens;x` is under `/user/tokens`. A request segment that does not decode matches any segment of a deny path. Empty or absent means none |
 | `limits.per_minute` | At most this many requests in any rolling 60 seconds |
 | `limits.quota` | At most this many requests in the life of the key or the grant link that sets it |
 | `limits.hours` | `"HH-HH"`, two digits each, 0 to 24, start not equal to end, in `tz` or else the swap point's local time; a start above the end wraps midnight |
@@ -219,7 +222,7 @@ described in Hushporter's grant fields.
 
 `per_minute` and `quota` are positive integers; there is no zero limit (one implementation would read 0 as "none
 allowed", another as "no limit"). The same members describe a key's own policy in the custodian (a key adds `name`,
-`site`, `exp` and `note`). Unknown members, unknown members of `limits` or `site`, and values outside these rules
+`site`, `exp`, `note` and `withhold_fields`, section 7.5; a grant detail with `withhold_fields` is refused). Unknown members, unknown members of `limits` or `site`, and values outside these rules
 MUST be refused, never ignored, in a grant and in a key policy alike: a misspelt `approval` must never turn an
 approval off.
 
@@ -249,7 +252,9 @@ A grant is a chain of ES256 compact JWS, root first, joined by `~`, at most 5 li
 The root is signed by the custodian's key, the trust anchor the swap point is configured with. Each child is signed
 by the private key of its parent's `cnf.jwk`. A child detail is narrower when it has the same `identifier`; its
 `locations` are a subset; its `actions` are a subset (any non-empty set when the parent's is empty); each of its
-`paths` is covered by one of the parent's (any non-empty set when the parent's is empty); every limit the parent sets
+`paths` is covered by one of the parent's (any non-empty set when the parent's is empty); each of the parent's
+`deny_paths` is covered by one of its own (a deny path covers another when it has no more segments and each of its
+segments is `*` or the same name, A to Z in either case; a name never covers `*`); every limit the parent sets
 is set and not larger; `hours` and `tz` are unchanged when `hours` is set; and `approval` is at least as strict. The swap point MUST
 verify every link against its one anchor and MUST also apply the custodian's own policy for the key: a grant only
 ever narrows. Claims and header members not named here are ignored, as in any JWT; inside `authorization_details`
@@ -309,7 +314,7 @@ anything else gets 401 `consumer-proof`. So the names, hosts and limits of a rel
 
 Every key object always holds `name`, `handle`, `locations`, `site` (with every member, defaults filled in),
 `actions` and `paths` (arrays, empty for any), `limits` (an object, empty for none), `approval`, `exposure` and
-`base_url`; `exp`, `handle_exp` and `note` only when set. `base_url` is the audience, `/`, and the host of the first location. `exp` is when the key stops working
+`base_url`; `deny_paths`, `withhold_fields`, `exp`, `handle_exp` and `note` only when set. `base_url` is the audience, `/`, and the host of the first location. `exp` is when the key stops working
 (`expired`); `handle_exp` is when this handle stops working. Reading the manifest after `handle_exp` gives a new
 handle. A rotated handle stops at once. `receipt_jwk` checks receipt exports (section 9.1). `max_body` is the
 largest request body the swap point takes, in bytes: at least 1048576 (1 MiB) and at most 67108864 (64 MiB). A body
@@ -445,7 +450,7 @@ writes a receipt (section 9).
    (`site-shape`: for a header site the whole header value is the template with `prefix` and the handle in it; for a
    query site one `&`-separated parameter of the query is exactly `{query}={prefix}{handle}`); refuse a host not in
    the key's locations (`not-bound-here`); refuse an expired key (`expired`).
-6. Scope. When the key has paths or the request is remote, the path must be plain: no dot segment in any spelling
+6. Scope. When the key has paths or deny paths, or the request is remote, the path must be plain: no dot segment in any spelling
    (`.`, `..`, and `..;`, which Tomcat and Spring read as `..`), no `%2e`, `%2f`, `%5c` or `%25` in any case, no `//`
    (`path-not-plain`). Then the key's methods (`out-of-scope`).
 7. Body encoding, on every request that carries a handle: refuse a `Content-Encoding` other than `identity`, and a
@@ -458,8 +463,9 @@ writes a receipt (section 9).
    unescaping; a body nested deeper than 64 levels counts as an override). Field names are compared the way PHP reads them: percent-decoded, leading spaces dropped, a `[...]`
    suffix dropped, then space, `.` and `[` read as `_`, any case, so `.method` and `+.method` are `_method`. The body
    is searched as UTF-8 and again with NUL bytes removed, which is how UTF-16 text with ASCII names reads.
-   Then the key's paths (`out-of-scope`), and every link of the grant: each link must have a detail for this key that
-   allows the origin, method and path (`out-of-grant`). Every detail of a link that allows the request applies, not
+   Then the key's paths and deny paths (`out-of-scope`), and every link of the grant: each link must have a detail
+   for this key that allows the origin, method and path, the path under none of that detail's deny paths
+   (`out-of-grant`). Every detail of a link that allows the request applies, not
    the first one: each one's limits count in step 8 and the strictest approval of all of them applies in step 9, so
    the order of details never changes a decision.
 8. Limits of the key and of every applying detail of every link, charged together (section 5.3). Take the key
@@ -552,6 +558,19 @@ writes a receipt (section 9).
   `X-Subject-Token`, say). When a header is dropped this way or a header value held a shape, add `STI-Notice:
   credential-withheld`. Several notices go in one `STI-Notice`, comma-separated, in the order `key-rejected`,
   `credential-withheld`, `body-withheld`. Implementations MAY cut more shapes; the list grows in minor versions.
+- Withheld fields. A key's `withhold_fields` (1 to 64 names, each 1 to 64 of `A-Z a-z 0-9 _ -`) names JSON members
+  whose string values its responses never show: the credentials an upstream hands out with no prefix (Cloudflare's
+  token `value`, an AWS `SecretAccessKey`). In the body of every response to a request that carried that key, after
+  the scrub, the string value of each such member is replaced by `[credential]`, the quotes kept. The body is not
+  parsed, so text that is not quite JSON (an event stream, JSON in a log line) is cut too: every `"` may open a
+  member, which is a name of 1 to 400 characters or two-character escapes (`\uXXXX` counts as one), its closing
+  quote, up to 256 of space, tab, CR or LF, a colon, up to 256 more, and the quote that opens the value. The name
+  matches with its escapes undone and A to Z in either case (`"\u0076alue"` and `"Value"` are `value`); a name with
+  any other escape or character does not match. The value runs to its first unescaped quote, which goes out; one
+  that never closes is cut to the end of the body. A value that is not a string (a number, an object) is left as it
+  is. Only the plain level: a member inside a JSON string that is itself JSON is not seen. A stream holds back from
+  any `"` that could still open such a member until it is known, and drops a withheld value as it arrives. The
+  response's notice line (section 9) records `credential-withheld`; the header cannot, since it went first.
 
 ### 7.6 Refusals
 
@@ -586,7 +605,9 @@ with dashes as spaces. `detail` is for people and never holds a value.
 ### 7.7 Egress
 
 A swap point MUST send a value only over TLS to the host the decision named, and MUST verify the upstream's
-certificate for that host against the system's trust roots. It MUST NOT take a proxy, a trust root, a client
+certificate for that host against the system's built-in trust roots: on macOS the system anchors, not trust
+settings a user-level process can change (`security add-trusted-cert` without admin rights writes to the user
+domain, which an agent running as the user reaches). It MUST NOT take a proxy, a trust root, a client
 certificate or a TLS setting from its environment or from any file the agent can write (`HTTPS_PROXY`,
 `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `~/.curlrc`, a config in the agent's home): an agent that can point the swap
 point's connection at a proxy it controls, or make it trust a CA it made, reads the value off the wire. A system-wide
@@ -766,7 +787,8 @@ fields, `agent_says`, writes once, denial, timeout, remembered reads used up, an
 (chain under the key, head, value-free, export, an edited export refused); C13 manifest; C14 handle syntax, checksum,
 rotation; C16 signed approvals and device lists; C17 shared and unresettable budgets; C18 revocation lists; C19
 handle expiry; C20 the agent named on the card and in receipts; C21 a key policy with an unknown
-member, a typo, a zero limit, one-digit hours or a bad `tz` (none without `hours`, unknown, `Local`, an offset) stops the
+member, a typo, a zero limit, one-digit hours, a bad `tz` (none without `hours`, unknown, `Local`, an offset), a bad
+deny path or a bad `withhold_fields` stops the
 implementation from starting; C22 a binary body byte for byte, a value inside
 one scrubbed, a mostly-NUL body without a stall; C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
@@ -776,7 +798,10 @@ a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), doe
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
 change (Belgrade); C32 credentials the upstream mints (ten shapes, in a body, streamed in 5-byte pieces, as cookies
 and token headers, and a PEM private key) never reach the agent; C33 WebSocket and h2c upgrades refused, never
-forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; R4 targets
+forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; C35 a path
+under `deny_paths` in twelve spellings (case, escapes, `;`, a wildcard segment, an undecodable escape) and four with
+dot segments, never forwarded, and four near misses forwarded; C36 `withhold_fields` cut buffered and in 3-byte
+pieces (nested, spaced, an escaped name), another key's response untouched, a notice line; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.

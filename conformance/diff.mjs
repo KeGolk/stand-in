@@ -100,7 +100,8 @@ const hostsOf = Object.fromEntries(keys.map(k => [k.name, k.locations[0].slice(8
 const trickyHosts = h => [h, h.toUpperCase(), `${h}.`, `${h}:443`, `${h}:8443`, `user@${h}`, `${h}.evil.example`, `evil.example`, `%61${h.slice(1)}`, `${h}%2f`, '', '127.0.0.1', `[::1]`, `${h};x`]
 const targets = ['/', '/user', '/users/x', '/repos/kegolk/x', '/repos/../orgs', '/repos/%2e%2e/orgs', '/repos/%2E%2E%2Forgs', '/repos/kegolk/x/..', '/repos;x/y', '/repos/..;/orgs',
   '//repos/kegolk/x', '/repos//kegolk', '/v1/items', '/v1/models', '/v1/../admin', '/v1%2fitems', '/v1/items?_method=DELETE', '/v1/items?x=1&_method=put', '/v1/items?key=1', '/v1/items#frag',
-  '/a\\b', '/%00', '/%zz', '/repos/kegolk/x?q=%E2%80%A8', '/repos/kégolk', '/repos/kegolk/x?' + 'a'.repeat(3000), '/v1/items?METHOD=delete', '/user?', '/repos/', '/repos']
+  '/a\\b', '/%00', '/%zz', '/repos/kegolk/x?q=%E2%80%A8', '/repos/kégolk', '/repos/kegolk/x?' + 'a'.repeat(3000), '/v1/items?METHOD=delete', '/user?', '/repos/', '/repos',
+  '/v1/tokens', '/V1/Tokens;x', '/v1/%54okens', '/v1/%ff/tokens', '/v1/tokens%3bx', '/accounts/a/KEYS', '/accounts/a/keys/1', '/v1/tokens/..', '/v1/%E2%84%AAeys']
 const methods = ['GET', 'GET', 'POST', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'get', 'Post', 'PROPFIND', 'CONNECT', 'TRACE']
 const overrides = ['x-http-method-override', 'x-method-override', 'x-http-method', 'X-HTTP-Method-Override']
 
@@ -116,6 +117,9 @@ function grantDetail(name, parent) {
   if (rnd() < 0.5 || parent?.actions?.length) d.actions = acts.filter(() => rnd() < 0.6).concat(rnd() < 0.1 ? ['PATCH'] : [])
   if (d.actions && !d.actions.length) d.actions = [acts[0]]
   if (rnd() < 0.4 || parent?.paths?.length) d.paths = [parent?.paths?.length ? pick(parent.paths) + (rnd() < 0.3 ? 'x/' : '') : pick(scopes)]
+  // Deny paths: a child keeps its parent's and may add one (section 5.3).
+  if (parent?.deny_paths?.length || rnd() < 0.2) d.deny_paths = [...(parent?.deny_paths ?? []), ...(rnd() < 0.6 ? [pick(['/v1/items/7', '/v1/*/x', '/repos/kegolk', '/user', '/V1/Models'])] : [])]
+  if (d.deny_paths && !d.deny_paths.length) delete d.deny_paths
   if (rnd() < 0.3) d.limits = rnd() < 0.5 ? { quota: 1 + Math.floor(rnd() * 3) } : { per_minute: 1 + Math.floor(rnd() * 4) }
   if (parent?.limits?.hours) d.limits = { ...d.limits, hours: parent.limits.hours }
   if (rnd() < 0.25) d.approval = pick(['writes', 'each'])
@@ -147,7 +151,8 @@ const proofFaults = ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'method', 'url', 'body'
 // Some of them reach upstream routes that hand the credential back (harness.mjs), so the scrubbed responses are
 // compared too.
 const cleanTargets = ['/user', '/repos/kegolk/x', '/v1/items', '/v1/models', '/v1/items/7', '/', '/repos/kegolk/x?page=2',
-  ...REFLECT_FORMS.map(f => `/v1/reflect?form=${f}`), '/v1/binary-echo', '/v1/header-name', '/v1/redirect', '/v1/status/401', '/v1/stream']
+  ...REFLECT_FORMS.map(f => `/v1/reflect?form=${f}`), '/v1/binary-echo', '/v1/header-name', '/v1/redirect', '/v1/status/401', '/v1/stream',
+  '/v1/fields?form=fixed', '/v1/fields?form=fixed-stream', '/v1/tokens', '/accounts/a/keys', '/v1/tokens-list']
 function generate() {
   const name = pick(names), clean = rnd() < 0.5, near = rnd() < 0.6
   const host = clean || (near && rnd() < 0.7) ? hostsOf[name] : pick(trickyHosts(near ? hostsOf[name] : hostsOf[pick(names)]))

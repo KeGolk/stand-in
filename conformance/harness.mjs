@@ -104,6 +104,19 @@ export class Upstream {
       for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
+    if (path.endsWith('/fields')) {
+      // An API that hands out credentials with no prefix (section 7.5, withhold_fields), as Cloudflare does in
+      // `value`: an unprefixed token in `value` and `secret`, nested, spaced and with an escaped name, beside fields
+      // that must stay. `form` stream: 3-byte pieces that arrive apart; fixed, fixed-stream: the same tokens every
+      // time, for the differential fuzzer. `minted` lists the tokens.
+      const t = i => String(form).startsWith('fixed') ? `fixedTok${i}`.padEnd(40, 'x') : randomBytes(30).toString('base64url')
+      this.minted = [t(0), t(1), t(2)]
+      const text = `{"result":{"id":"tok1","value":"${this.minted[0]}","name":"ci"},"list":[{"secret" :  "${this.minted[1]}"},{"\\u0076alue":"${this.minted[2]}"}],"valued":"keep","x":"value"}`
+      s.writeHead(200, { 'content-type': 'application/json' })
+      if (!String(form).endsWith('stream')) return s.end(text)
+      for (let i = 0; i < text.length; i += 3) { s.write(text.slice(i, i + 3)); await new Promise(r => setTimeout(r, 1)) }
+      return s.end()
+    }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
     if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
     if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }

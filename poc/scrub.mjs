@@ -49,7 +49,10 @@ const cpBytes = n => asBytes(cp(n))
 const ESCAPE = /&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
 // One regex, one pass: seven separate replaces cost seven scans of a large response. NUL bytes go first, in a native
 // replaceAll: as a regex match each one would cost a callback, and a binary body can be mostly NUL.
-const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
+// A `%00` the regex would read as a percent escape (any not right after a backslash, which `\\(.)` would take) is
+// turned into the NUL it decodes to by a native replace first: a body of `%00` would otherwise cost one callback each.
+const PCT_NUL = /(?<!\\)%00/g
+const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(PCT_NUL, '\0').replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
   hx ? c(parseInt(hx, 16)) : dec ? c(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
     : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? any : String.fromCharCode(parseInt(pct, 16)))
 // A numeric entity padded with 32 or more zeros, plainly or after one round of decoding, is how a value is spread over
@@ -244,10 +247,105 @@ export class StreamScrub {
 
   // A large held tail (a body of mostly NUL, say) is checked again only once the pending text has grown by an eighth,
   // so a body that arrives a byte at a time costs a few passes over the tail, not one per byte.
+  // A large window (text that decodes to little, such as a run of `%00`) costs a decode of up to a megabyte per check,
+  // so the check then waits until the pending text is half the window's size: more held back, never less.
   push(chunk) {
     this.pending += chunk
     const p = this.pending.length
-    return p > this.keep && (this.#held < 4096 || p - this.#held >= this.#held >> 3) ? this.#release(false) : ''
+    if (p <= this.keep || (this.window.length > 65536 && p < this.window.length >> 1)) return ''
+    return this.#held < 4096 || p - this.#held >= this.#held >> 3 ? this.#release(false) : ''
   }
   end() { return this.#release(true) }
+}
+
+// Fields a key's responses never show (section 7.5, `withhold_fields`): an upstream that hands out credentials
+// without a prefix to find them by (Cloudflare's token `value`, an AWS secret key) names them in its JSON. The string
+// value of any member so named is replaced by CREDENTIAL, wherever the member stands and whatever is around it: the
+// text is not parsed, so a body that is not quite JSON (an event stream, JSON in text) is cut too. Every `"` may open
+// a member: a name of 1 to 400 characters or escapes, its closing quote, up to 256 of space, tab, CR or LF, a colon,
+// up to 256 more, and the quote that opens the value. The name matches with its JSON escapes undone (`"\u0076alue"` is
+// `value`) and A to Z in either case. A value that never closes is cut to the end of the body. Only the plain level: a
+// field inside a JSON string that is itself JSON (`"{\"value\":...}"`) is not seen.
+export const FIELD_NAME = /^[A-Za-z0-9_-]{1,64}$/
+const FIELD_CHAR = /^[A-Za-z0-9_-]$/
+const JSON_WS = c => c === ' ' || c === '\t' || c === '\n' || c === '\r'
+// The member name a quote at `i` opens, with where its value starts: { at, name } (name null when it cannot be a
+// field name), 'no' when no opening starts here, 'more' when the text ends before that is known.
+function opening(s, i) {
+  let j = i + 1, units = 0, name = ''
+  for (;; units++) {
+    if (j >= s.length) return 'more'
+    const c = s[j]
+    if (c === '"') break
+    if (units === 400) return 'no'
+    if (c === '\\') {
+      if (j + 1 >= s.length) return 'more'
+      const e = s[j + 1]
+      if (e === 'u') {
+        if (j + 6 > s.length) return 'more'
+        const h = s.slice(j + 2, j + 6)
+        const ch = /^[0-9A-Fa-f]{4}$/.test(h) ? String.fromCharCode(parseInt(h, 16)) : ''
+        name = name !== null && FIELD_CHAR.test(ch) ? name + ch : null
+        j += /^[0-9A-Fa-f]{4}$/.test(h) ? 6 : 2
+      } else { name = null; j += 2 }
+    } else { name = name !== null && FIELD_CHAR.test(c) ? name + c : null; j++ }
+  }
+  if (units === 0) return 'no'
+  j++
+  for (const want of [':', '"']) {
+    let ws = 0
+    while (j < s.length && JSON_WS(s[j]) && ws < 256) { j++; ws++ }
+    if (j >= s.length) return 'more'
+    if (s[j] !== want) return 'no'
+    j++
+  }
+  return { at: j, name: name !== null && name.length <= 64 ? name.replace(/[A-Z]+/g, m => m.toLowerCase()) : null }
+}
+// Where the JSON string body that starts at `i` ends: the index of its closing quote, -1 if the text ends first, -2
+// if it ends inside an escape.
+function closing(s, i) {
+  for (; i < s.length; i++) { if (s[i] === '\\') { if (++i === s.length) return -2 } else if (s[i] === '"') return i }
+  return -1
+}
+export class FieldCut {
+  constructor(fields) {
+    this.fields = new Set(fields.map(f => f.replace(/[A-Z]+/g, m => m.toLowerCase())))
+    this.pending = ''
+    this.inValue = false   // inside a withheld value: what arrives is dropped until it closes
+    this.seen = {}
+  }
+  #run(final) {
+    const p = this.pending
+    let out = '', at = 0
+    if (this.inValue) {
+      const c = closing(p, 0)
+      if (c < 0) { this.pending = c === -2 && !final ? '\\' : ''; this.inValue = !final; return '' }
+      this.inValue = false; at = c   // the closing quote goes out with the rest
+    }
+    for (let i = p.indexOf('"', at); i >= 0; i = p.indexOf('"', i + 1)) {
+      const o = opening(p, i)
+      if (o === 'more') {
+        if (final) continue
+        this.pending = p.slice(i)
+        return out + p.slice(at, i)
+      }
+      if (o === 'no' || !this.fields.has(o.name)) continue
+      this.seen.credential = true
+      out += p.slice(at, o.at) + CREDENTIAL
+      const c = closing(p, o.at)
+      if (c < 0) { this.inValue = !final; this.pending = c === -2 && !final ? '\\' : ''; return out }
+      at = c; i = c - 1
+    }
+    this.pending = ''
+    return out + p.slice(at)
+  }
+  push(chunk) { if (!chunk) return ''; this.pending += chunk; return this.#run(false) }
+  end() { return this.#run(true) }
+}
+export function cutFields(text, fields, seen = null) {
+  if (!fields?.length) return String(text)
+  const f = new FieldCut(fields)
+  const out = f.push(String(text)) + f.end()
+  if (seen && f.seen.credential) seen.credential = true
+  return out
 }

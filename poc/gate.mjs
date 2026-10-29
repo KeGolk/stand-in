@@ -2,10 +2,10 @@
 // writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are Stand-in's.
 import { createHash } from 'node:crypto'
 import { find, mint } from './handle.mjs'
-import { verifyChain, allowing, under, detail, zone } from './grant.mjs'
+import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
 import { ProofChecker } from './dpop.mjs'
 import { verifyJWS, newKey, thumbprint } from './jose.mjs'
-import { Scrubber } from './scrub.mjs'
+import { Scrubber, FIELD_NAME } from './scrub.mjs'
 
 export const REFUSALS = {
   'bad-host': 400, 'host-not-bound': 403, 'handle-outside-site': 403, 'unknown-handle': 403, 'site-shape': 403,
@@ -109,7 +109,7 @@ function encodedBody(headers) {
 
 // Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
 // not know stops it from starting, so a typo can never turn an approval or a limit off.
-const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'limits', 'approval', 'exp', 'note'])
+const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'limits', 'approval', 'exp', 'note'])
 const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query'])
 function keyPolicy(k) {
   const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
@@ -117,8 +117,10 @@ function keyPolicy(k) {
   if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined)))) throw new Error(`${k.name}: bad site`)
   if (k.exp !== undefined && !Number.isInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
   if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
+  // `withhold_fields` (section 7.5) is the key's own: names of JSON fields whose values its responses never show.
+  if (k.withhold_fields !== undefined && !(Array.isArray(k.withhold_fields) && k.withhold_fields.length >= 1 && k.withhold_fields.length <= 64 && k.withhold_fields.every(f => typeof f === 'string' && FIELD_NAME.test(f)))) throw new Error(`${k.name}: withhold_fields is 1 to 64 field names`)
   // The rest is exactly a secret_use detail's rules.
-  detail({ identifier: k.name, locations: k.locations, actions: k.actions, paths: k.paths, limits: k.limits, approval: k.approval })
+  detail({ identifier: k.name, locations: k.locations, actions: k.actions, paths: k.paths, deny_paths: k.deny_paths, limits: k.limits, approval: k.approval })
 }
 
 // What the approval card shows the user as the agent's words: no control, zero-width or bidi characters, 500 at most.
@@ -174,7 +176,7 @@ export class Gate {
       // would fail the request only after its receipt was written. A query site percent-encodes the value instead.
       if (site.query === undefined && /[\x00-\x1f\x7f]/.test(k.value + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
       if (!/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
-      const key = { approval: 'none', actions: [], paths: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()) }
+      const key = { approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
       this.#keys.set(k.name, key)
       this.rotate(k.name)
     }
@@ -237,6 +239,7 @@ export class Gate {
       stand_in: '1.0', audience: this.audience, receipt_jwk: this.receiptSigner.jwk, max_body: this.maxBody,
       keys: [...this.#keys.values()].map(k => ({
         name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
+        ...(k.deny_paths.length ? { deny_paths: k.deny_paths } : {}), ...(k.withhold_fields.length ? { withhold_fields: k.withhold_fields } : {}),
         limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
         ...(k.note ? { note: k.note } : {}),
         base_url: `${this.audience}/${k.locations[0].slice('https://'.length)}`,
@@ -420,11 +423,12 @@ export class Gate {
     if (!k.locations.includes(origin)) return this.#refuse('not-bound-here', `${name} is not bound to ${host}`, ctx)
     if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
     const pathOnly = req.path.split('?')[0]
-    if ((k.paths.length || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
+    if ((k.paths.length || k.deny_paths.length || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
     if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
     if (encodedBody(req.headers)) return this.#refuse('encoded-body', 'a request with a handle sends its body uncompressed, in UTF-8', ctx)
     if (overridesMethod(req.headers, req.path, body)) return this.#refuse('method-override', 'method override headers or fields', ctx)
     if (k.paths.length && !k.paths.some(q => under(pathOnly, q))) return this.#refuse('out-of-scope', `${name} does not allow this path`, ctx)
+    if (denied(pathOnly, k.deny_paths)) return this.#refuse('out-of-scope', `${name} may never be used on this path`, ctx)
 
     // The grant only narrows what the custodian's own policy for the key already allows.
     // Every link must allow the request, and every link's limits count it: children share their parents' budget,
@@ -483,11 +487,11 @@ export class Gate {
     if (p.query) {
       const params = [...p.params]
       params[p.at] = `${k.site.query}=${encodeURIComponent(k.value)}`
-      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: kept, name, receipt: this.receipts.n - 1 } }
+      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: kept, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
     }
     const headers = kept.filter(([h]) => h.toLowerCase() !== p.header.toLowerCase())
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
     headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
-    return { forward: { url: origin + req.path, headers, name, receipt: this.receipts.n - 1 } }
+    return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
   }
 }

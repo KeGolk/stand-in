@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type Link struct {
@@ -178,6 +180,102 @@ func pathCovers(p, x string) bool {
 	return x == p || strings.HasPrefix(x, p+"/")
 }
 
+// Deny paths (section 5.3) are compared the way an upstream might read the
+// path: each segment percent-decoded (as UTF-8), cut at its first ';', with A
+// to Z lowered. A '*' segment stands for any one segment. A segment that does
+// not decode matches any segment of a deny path.
+func denyPattern(p string) bool {
+	if len(p) == 0 || len(p) > 1024 || p[0] != '/' || strings.Contains(p, "//") || strings.ContainsAny(p, "%;?#") {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x21 || p[i] > 0x7e {
+			return false
+		}
+	}
+	for _, s := range strings.Split(p, "/") {
+		if s == "." || s == ".." || (s != "*" && strings.Contains(s, "*")) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return string(b)
+}
+
+func segments(p string) []string {
+	p, _, _ = strings.Cut(p, "?")
+	var out []string
+	for _, s := range strings.Split(p, "/") {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// readSegment is a request segment as a deny path compares it; ok false when
+// it does not decode.
+func readSegment(s string) (string, bool) {
+	base, _, _ := strings.Cut(s, ";")
+	d, err := url.PathUnescape(base)
+	if err != nil || !utf8.ValidString(d) {
+		return "", false
+	}
+	return asciiLower(d), true
+}
+
+func denied(path string, deny []string) bool {
+	if len(deny) == 0 {
+		return false
+	}
+	raw := segments(path)
+	segs := make([]string, len(raw))
+	ok := make([]bool, len(raw))
+	for i, r := range raw {
+		segs[i], ok[i] = readSegment(r)
+	}
+	for _, x := range deny {
+		pat := segments(asciiLower(x))
+		if len(pat) > len(segs) {
+			continue
+		}
+		hit := true
+		for i, q := range pat {
+			if q != "*" && ok[i] && segs[i] != q {
+				hit = false
+				break
+			}
+		}
+		if hit {
+			return true
+		}
+	}
+	return false
+}
+
+// denyCovers says whether deny path c denies at least what p denies.
+func denyCovers(c, p string) bool {
+	a, b := segments(asciiLower(c)), segments(asciiLower(p))
+	if len(a) > len(b) {
+		return false
+	}
+	for i, x := range a {
+		if x != "*" && x != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func narrower(c, p *Detail) bool {
 	if c.Identifier != p.Identifier {
 		return false
@@ -207,6 +305,12 @@ func narrower(c, p *Detail) bool {
 			}
 		}
 	}
+	// A child denies at least what its parent denies; it may deny more.
+	for _, pd := range p.DenyPaths {
+		if !slices.ContainsFunc(c.DenyPaths, func(cd string) bool { return denyCovers(cd, pd) }) {
+			return false
+		}
+	}
 	if p.PerMinute >= 0 && (c.PerMinute < 0 || c.PerMinute > p.PerMinute) {
 		return false
 	}
@@ -225,7 +329,7 @@ func narrower(c, p *Detail) bool {
 // allows says whether a detail allows this origin, method and path.
 func (d *Detail) allows(origin, method, path string) bool {
 	return slices.Contains(d.Locations, origin) && (len(d.Actions) == 0 || slices.Contains(d.Actions, method)) &&
-		(len(d.Paths) == 0 || d.coversPath(path))
+		(len(d.Paths) == 0 || d.coversPath(path)) && !denied(path, d.DenyPaths)
 }
 
 // coversPath says whether one of the detail's path scopes covers path.

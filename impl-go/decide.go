@@ -645,7 +645,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	// 6. Scope.
 	pol := k.Policy
-	if len(pol.Paths) > 0 || d.remote {
+	if len(pol.Paths) > 0 || len(pol.DenyPaths) > 0 || d.remote {
 		if !plainPath(d.pathPart) {
 			return 0, refuse("path-not-plain", "the path is not plain")
 		}
@@ -662,6 +662,9 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	if len(pol.Paths) > 0 && !pol.coversPath(d.pathPart) {
 		return 0, refuse("out-of-scope", "the key does not allow this path")
+	}
+	if denied(d.pathPart, pol.DenyPaths) {
+		return 0, refuse("out-of-scope", "the key may never be used on this path")
 	}
 	type ent struct {
 		id  string

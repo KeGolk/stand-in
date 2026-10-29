@@ -9,7 +9,7 @@ const MAX_LINKS = 5, MAX_BYTES = 16384
 const APPROVAL = ['none', 'writes', 'each']
 const tpURI = jwk => `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${thumbprint(jwk)}`
 
-const KNOWN = new Set(['type', 'identifier', 'locations', 'actions', 'paths', 'limits', 'approval'])
+const KNOWN = new Set(['type', 'identifier', 'locations', 'actions', 'paths', 'deny_paths', 'limits', 'approval'])
 const LIMITS = new Set(['per_minute', 'quota', 'hours', 'tz'])
 
 // Closed world: a member this version does not know is refused, never ignored, so nobody can smuggle in a widening.
@@ -18,8 +18,10 @@ export function detail(d) {
   if ((d.type ?? 'secret_use') !== 'secret_use') throw new Error('not a secret_use detail')
   const out = {
     type: 'secret_use', identifier: d.identifier, locations: [...(d.locations ?? [])], actions: (d.actions ?? []).map(a => a.toUpperCase()),
-    paths: [...(d.paths ?? [])], limits: { ...(d.limits ?? {}) }, approval: d.approval ?? 'none',
+    paths: [...(d.paths ?? [])], deny_paths: d.deny_paths ?? [], limits: { ...(d.limits ?? {}) }, approval: d.approval ?? 'none',
   }
+  if (!Array.isArray(out.deny_paths) || out.deny_paths.length > 64 || !out.deny_paths.every(denyPattern)) throw new Error('deny_paths is a list of up to 64 plain paths, * only as a whole segment')
+  out.deny_paths = [...out.deny_paths]
   if (!out.identifier || !out.locations.length) throw new Error('a secret_use detail needs an identifier and at least one location')
   if (!APPROVAL.includes(out.approval)) throw new Error('approval is none, writes or each')
   // A limit is a positive integer: 0 would read as "no limit" in one implementation and "nothing" in another.
@@ -54,6 +56,27 @@ export function zone(tz) {
 // ends in "/" covers what is below it.
 export const under = (path, scope) => path === scope || path.startsWith(scope.endsWith('/') ? scope : scope + '/')
 
+// Deny paths (section 5.3) are compared the way an upstream might read the path, not byte for byte: each segment
+// percent-decoded as UTF-8, cut at its first `;` (a matrix parameter), with A to Z in lower case (ASCII only, so every
+// implementation lowers the same way). So `/User/%54okens;x` is under the deny path `/user/tokens`. A `*` segment
+// stands for any one segment. A segment that does not decode matches any segment of a deny path: how the upstream
+// reads it is anyone's guess. Callers check the path is plain first (no dot segment, no encoded dot, slash or percent,
+// no `//`).
+const denyPattern = x => typeof x === 'string' && x.length <= 1024 && /^[\x21-\x7e]+$/.test(x) && x.startsWith('/') && plainPathShape(x) && !/[%;?#]/.test(x) &&
+  x.split('/').every(s => s === '*' || !s.includes('*'))
+const plainPathShape = x => !x.includes('//') && !x.split('/').some(s => s === '.' || s === '..')
+const segments = p => p.split('?')[0].split('/').filter(Boolean)
+const lower = s => s.replace(/[A-Z]+/g, m => m.toLowerCase())
+function readSegment(s) { try { return lower(decodeURIComponent(s.split(';')[0])) } catch { return null } }
+const matches = (pat, segs) => pat.length <= segs.length && pat.every((x, i) => x === '*' || segs[i] === null || segs[i] === x)
+export const denied = (path, deny) => {
+  if (!deny.length) return false
+  const segs = segments(path).map(readSegment)
+  return deny.some(x => matches(segments(lower(x)), segs))
+}
+// Does deny path `c` deny at least what `p` denies? A `*` in `c` covers anything in `p`; a name covers only itself.
+const denyCovers = (c, p) => { const a = segments(lower(c)), b = segments(lower(p)); return a.length <= b.length && a.every((x, i) => x === '*' || x === b[i]) }
+
 function limitOK(p, c) {
   if (!(p > 0)) return true
   return c > 0 && c <= p
@@ -65,6 +88,8 @@ export function narrower(p, c) {
   if (!c.locations.length || !c.locations.every(l => p.locations.includes(l))) return false
   if (p.actions.length && (!c.actions.length || !c.actions.every(a => p.actions.includes(a)))) return false
   if (p.paths.length && (!c.paths.length || !c.paths.every(x => p.paths.some(q => under(x, q))))) return false
+  // A child denies at least what its parent denies; it may deny more.
+  if (!p.deny_paths.every(x => c.deny_paths.some(y => denyCovers(y, x)))) return false
   if (!limitOK(p.limits.per_minute, c.limits.per_minute) || !limitOK(p.limits.quota, c.limits.quota)) return false
   if (p.limits.hours && (c.limits.hours !== p.limits.hours || c.limits.tz !== p.limits.tz)) return false
   return APPROVAL.indexOf(c.approval) >= APPROVAL.indexOf(p.approval)
@@ -144,7 +169,7 @@ export function allowing(leaf, { name, origin, method, path }) {
   return (leaf.authorization_details ?? []).map(detail).map((d, i) => [d, i]).filter(([d]) =>
     d.identifier === name && d.locations.includes(origin) &&
     (!d.actions.length || d.actions.includes(method.toUpperCase())) &&
-    (!d.paths.length || d.paths.some(q => under(p, q))))
+    (!d.paths.length || d.paths.some(q => under(p, q))) && !denied(p, d.deny_paths))
 }
 
 // The first detail that allows the request, or null.

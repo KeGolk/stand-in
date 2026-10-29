@@ -18,6 +18,7 @@ type Detail struct {
 	Locations  []string
 	Actions    []string // empty: any
 	Paths      []string // empty: any
+	DenyPaths  []string // never these, whatever Paths allows
 	PerMinute  int64    // -1: not set
 	Quota      int64    // -1: not set
 	Hours      string   // "": not set
@@ -62,6 +63,7 @@ type Key struct {
 	Note    string
 	HasNote bool
 	Policy  *Detail
+	Fields  []string // withhold_fields: JSON fields whose string values its responses never show
 }
 
 type Config struct {
@@ -85,11 +87,12 @@ type Config struct {
 }
 
 var (
-	nameRe   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	prefixRe = regexp.MustCompile(`^[A-Za-z0-9-]{0,16}[_-]?$`)
-	queryRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-	hoursRe  = regexp.MustCompile(`^([0-9]{2})-([0-9]{2})$`)
-	zoneRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$`)
+	nameRe      = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	fieldNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	prefixRe    = regexp.MustCompile(`^[A-Za-z0-9-]{0,16}[_-]?$`)
+	queryRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	hoursRe     = regexp.MustCompile(`^([0-9]{2})-([0-9]{2})$`)
+	zoneRe      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$`)
 )
 
 // validOrigin checks an https origin: lowercase host, no path, no default port.
@@ -190,7 +193,7 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 				return nil, errors.New("identifier")
 			}
 			d.Identifier = s
-		case "name", "value", "site", "exp", "note":
+		case "name", "value", "site", "exp", "note", "withhold_fields":
 			if !isKey {
 				return nil, fmt.Errorf("unknown member %q", k)
 			}
@@ -232,6 +235,17 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 				}
 			}
 			d.Paths = l
+		case "deny_paths":
+			l, ok := asStrList(v)
+			if !ok || len(l) > 64 {
+				return nil, errors.New("deny_paths is a list of up to 64 paths")
+			}
+			for _, p := range l {
+				if !denyPattern(p) {
+					return nil, errors.New("a deny path is not a plain path with * only as a whole segment")
+				}
+			}
+			d.DenyPaths = l
 		case "limits":
 			lm, ok := v.(map[string]any)
 			if !ok {
@@ -534,6 +548,18 @@ func parseKey(m map[string]any) (*Key, error) {
 			return nil, errors.New("note")
 		}
 		k.Note, k.HasNote = s, true
+	}
+	if f, has := m["withhold_fields"]; has {
+		l, ok := asStrList(f)
+		if !ok || len(l) < 1 || len(l) > 64 {
+			return nil, errors.New("withhold_fields is 1 to 64 field names")
+		}
+		for _, n := range l {
+			if !fieldNameRe.MatchString(n) {
+				return nil, errors.New("a withheld field name is 1 to 64 of A-Z a-z 0-9 _ -")
+			}
+		}
+		k.Fields = l
 	}
 	d, err := parseDetail(m, true)
 	if err != nil {

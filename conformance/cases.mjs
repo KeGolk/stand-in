@@ -35,6 +35,7 @@ export function keysA() {
     { name: 'GRANT_KEY', value: plant(), locations: ['https://grant.example.com'], actions: ['GET', 'POST'], paths: ['/v1/'] },
     { name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } },
     { name: 'PAY_KEY', value: plant(), locations: ['https://pay.example.com'], approval: 'each', limits: { quota: 1 } },
+    { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
   ]
 }
 
@@ -426,8 +427,10 @@ export function cases(ctx) {
       const base = { name: 'K', value: plant(), locations: ['https://k.example.com'] }
       check(await ctx.starts([base]), 'a good policy did not start')
       for (const bad of [{ aproval: 'each' }, { approval: 'write' }, { limits: { quota: 0 } }, { limits: { per_hour: 1 } }, { limits: { hours: '9-17' } },
-        { limits: { tz: 'Europe/Belgrade' } }, { limits: { hours: '09-17', tz: 'Mars/Olympus_Mons' } }, { limits: { hours: '09-17', tz: 'Local' } }, { limits: { hours: '09-17', tz: '+01:00' } }]) {
-        check(!(await ctx.starts([{ ...base, ...bad }])), `started with ${JSON.stringify(Object.keys(bad.limits ?? bad))}`)
+        { limits: { tz: 'Europe/Belgrade' } }, { limits: { hours: '09-17', tz: 'Mars/Olympus_Mons' } }, { limits: { hours: '09-17', tz: 'Local' } }, { limits: { hours: '09-17', tz: '+01:00' } },
+        { deny_paths: 'v1' }, { deny_paths: ['v1'] }, { deny_paths: ['/a/../b'] }, { deny_paths: ['/a/t*'] }, { deny_paths: ['/a%2fb'] }, { deny_paths: ['/a;b'] },
+        { withhold_fields: [] }, { withhold_fields: 'value' }, { withhold_fields: ['a b'] }, { withhold_fields: ['x'.repeat(65)] }]) {
+        check(!(await ctx.starts([{ ...base, ...bad }])), `started with ${JSON.stringify(bad.limits ? Object.keys(bad.limits) : bad).slice(0, 80)}`)
       }
     }],
     ['C30', 'a key\'s quota counts what was sent before a restart; a receipt log that does not verify stops the start', async () => {
@@ -662,6 +665,56 @@ export function cases(ctx) {
       check(kinds.join(' ') === 'forward notice:value-reflected forward notice:credential-withheld forward',
         `the lines after these three requests were: ${kinds.join(' ')}`)
       check(lines[1].of === lines[0].n && lines[3].of === lines[2].n && lines[1].name === 'GITHUB_TOKEN', 'a notice does not name the forward it answers')
+    }],
+    ['C35', 'a key is never used on a path under its deny_paths, in any spelling the upstream might read the same way', async () => {
+      const h = { headers: bearer(await A.handle('DENY_KEY')) }
+      for (const t of ['/v1/tokens', '/v1/tokens/', '/v1/tokens/abc', '/v1/tokens?x=1', '/V1/Tokens', '/v1/%74okens', '/v1/%54OKENS', '/v1/tokens;a=b', '/v1;x/tokens', '/accounts/abc/keys', '/accounts/ABC/KEYS/1', '/v1/%zz/x']) {
+        up.clear()
+        const r = await A.call('GET', `/deny.example.com${t}`, h)
+        check(r.refusal === 'out-of-scope', `${t}: got ${r.status} ${r.refusal ?? ''}`)
+        check(up.seen.length === 0, `${t}: something reached the upstream`)
+      }
+      for (const t of ['/v1/tokens/../x', '/v1/./tokens', '/v1//tokens', '/v1/%2e%2e/v1/tokens']) {
+        up.clear()
+        // Sent as written: fetch would resolve the dot segments first.
+        const r = await raw(A.url, `GET /deny.example.com${t} HTTP/1.1`, [`Authorization: ${h.headers.authorization}`])
+        check(r.status === 403 && up.seen.length === 0, `${t}: got ${r.status} ${r.refusal ?? ''}`)
+      }
+      for (const t of ['/v1/tokens-list', '/v1/models', '/accounts/abc', '/accounts/abc/keysets']) {
+        const r = await A.call('GET', `/deny.example.com${t}`, h)
+        check(r.status === 200, `${t}, not under a deny path, got ${r.status} ${r.refusal ?? ''}`)
+      }
+      // In a grant: the root's deny path refuses (out-of-grant); a child that drops it is wider (consumer-proof); one
+      // that keeps it and adds another is fine.
+      const g = root({ detail: { deny_paths: ['/v1/items/7'] } }), sub = newKey()
+      check((await remote(A, { chain: g.chain, key: g.key, target: '/v1/items/7' })).refusal === 'out-of-grant', 'a grant\'s deny path went through')
+      check((await remote(A, { chain: g.chain, key: g.key, target: '/v1/ITEMS/%37' })).refusal === 'out-of-grant', 'a grant\'s deny path went through, spelt another way')
+      check((await remote(A, { chain: g.chain, key: g.key })).status === 200, 'a grant with a deny path refused another path')
+      const dropped = derive({ chain: g.chain, holderKey: g.key.privateKey, child: sub.jwk, agent: 'sub', details: [GRANT] })
+      check((await remote(A, { chain: dropped, key: sub })).refusal === 'consumer-proof', 'a child that dropped its parent\'s deny path was accepted')
+      const kept = derive({ chain: g.chain, holderKey: g.key.privateKey, child: sub.jwk, agent: 'sub', details: [{ ...GRANT, deny_paths: ['/v1/*/7', '/v1/models'] }] })
+      check((await remote(A, { chain: kept, key: sub })).status === 200, 'a child that denies more was refused')
+      const m = await A.manifest()
+      check(JSON.stringify(m.keys.find(k => k.name === 'DENY_KEY')?.deny_paths) === JSON.stringify(['/v1/tokens', '/accounts/*/keys']), 'the manifest does not show deny_paths')
+    }],
+    ['C36', 'the string value of a withheld field never comes back for that key, buffered or streamed; other keys are untouched; it is written down', async () => {
+      for (const form of ['json', 'stream']) {
+        const before = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').length
+        const r = await A.call('GET', `/deny.example.com/v1/fields?form=${form}`, { headers: bearer(await A.handle('DENY_KEY')) })
+        const kept = up.minted.filter(t => r.view.includes(t)).length
+        check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} withheld values came back (status ${r.status})`)
+        check(r.text.split('[credential]').length - 1 === 3, `${form}: expected 3 [credential] marks`)
+        let j = null
+        try { j = JSON.parse(r.text) } catch { /* judged below */ }
+        check(j?.result?.value === '[credential]' && j.result.id === 'tok1' && j.valued === 'keep' && j.x === 'value', `${form}: the body is not the same JSON with the fields cut`)
+        await new Promise(r => setTimeout(r, 100))
+        const lines = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').slice(before).map(JSON.parse)
+        check(lines.at(-1)?.decision === 'notice' && (lines.at(-1).notices ?? []).includes('credential-withheld'), `${form}: no notice line with credential-withheld`)
+      }
+      const other = await A.call('GET', '/api.github.com/repos/kegolk/fields', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      check(up.minted.every(t => other.text.includes(t)), 'a key without withhold_fields had its response changed')
+      const m = await A.manifest()
+      check(JSON.stringify(m.keys.find(k => k.name === 'DENY_KEY')?.withhold_fields) === JSON.stringify(['value', 'secret']), 'the manifest does not show withhold_fields')
     }],
     ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {
       const bare = await C.call('GET', '/.well-known/stand-in')

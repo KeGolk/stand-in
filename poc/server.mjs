@@ -1,7 +1,7 @@
 // HTTP binding for the reference swap point: GET /.well-known/stand-in is the manifest, /<host>/<path> is the
 // transparent route an unmodified SDK reaches through its base-URL setting (Stand-in section 7.1).
 import { createServer, STATUS_CODES } from 'node:http'
-import { StreamScrub } from './scrub.mjs'
+import { StreamScrub, FieldCut } from './scrub.mjs'
 import { refusal } from './gate.mjs'
 
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'host', 'content-length'])
@@ -118,10 +118,13 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
     // stands, and nothing that went out held a form.
     // Read as bytes (section 7.5): one character per byte, so the body leaves exactly as it came, apart from the forms.
     const stream = new StreamScrub(gate.scrubber.forBytes())
+    // A key's withheld fields are cut after the scrub, from what it releases (section 7.5).
+    const fields = d.forward.fields?.length ? new FieldCut(d.forward.fields) : null
+    const pass = t => fields ? fields.push(t) : t
     const write = t => { if (!res.headersSent) res.writeHead(up.status, out); if (t) res.write(Buffer.from(t, 'latin1')) }
     try {
-      if (up.body) for await (const chunk of up.body) { const t = stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1')); if (t) write(t) }
-      const last = stream.end()
+      if (up.body) for await (const chunk of up.body) { const t = pass(stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1'))); if (t) write(t) }
+      const last = pass(stream.end()) + (fields ? fields.end() : '')
       write(last)
       res.end()
     } catch {
@@ -131,7 +134,7 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
         res.end()
       }
     } finally {
-      noticeOf(gate, d.forward, { ...seen, ...stream.seen })
+      noticeOf(gate, d.forward, { ...seen, ...stream.seen, ...(fields?.seen.credential ? { credential: true } : {}) })
     }
   })
   // An upgrade (WebSocket, h2c) would turn the connection into a stream no rule or scrub sees into: decided like any
