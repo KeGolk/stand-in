@@ -9,13 +9,15 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 47/47, MCP 5/5 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 47/47, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
-| The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests, the same decision, upstream bytes, response and receipts (16.5) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 40 of 40 |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 50/50, MCP 5/5 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 50/50, MCP 5/5 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 49 of 49 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
+
+`protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
 Reference implementation: `protocol/poc/` (Node 22, no dependencies, no keychain). Second implementation: `protocol/impl-go/` (Go, written from this text alone, section 16.3). Hushporter's gate is the product
 implementation; section 12 says where it stands. Changes since 0.2: the name, query sites, Content-Type in `rqh`,
@@ -66,6 +68,8 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | draft-asor-wimse-agent-delegation-chain-03, draft-chen-oauth-agent-intent-token-00 | Individual, 27 and 19 Oct 2026 | Hash-linked RAR delegation tokens with offline attenuation; a signed intent exchanged for narrow tokens | Both need the resource to accept the new token; no legacy keys |
 | Google Cloud Agent Compute Engine | Announced 23 Oct 2026 | The microVM never holds backend credentials; the Agent Gateway swaps a token in flight | One cloud, no published format, scrub not described |
 | nono (open source sandbox), Vercel v0's Snowflake proxy | 2026 | "Phantom" or fixed public placeholders swapped by a proxy outside the sandbox; v0 refuses a placeholder outside its field | v0's first proxy swapped blindly and the token came back in a query result, the case Stand-in's refusal rule and scrub exist for; neither publishes a format |
+| NVIDIA OpenShell AWS provider ([docs](https://docs.nvidia.com/openshell/providers/aws-sigv4)) | Docs, checked 2026-10-29 | The sandbox holds placeholder AWS keys; the proxy drops its Authorization and signs again with the real ones; `credential_signing` picks how the payload is hashed | The closest prior art for Stand-in's SigV4 site (5.2). Chunk-signed uploads are not supported there either; the agent's signature is not described as checked; one sandbox product, no published format |
+| draft-fane-opena2a-aap-01 (OpenA2A Agent Authorization Protocol) | Individual, Standards Track, checked 2026-10-29 | Agent identity tokens, capability grants with tiered lifetimes, delegation with `act` chains, behavioural attestation; "no secret should reach the agent" | The broker that keeps a static key from the agent is left to a separate profile; no receipt format, no placeholder, no response scrub |
 
 The gap is narrow and real: **using a secret that the upstream will never stop asking for, from a client that will
 never change, without the client holding it.** That is what Stand-in specifies. Everything else it borrows.
@@ -130,6 +134,9 @@ the value, and side channels in response timing or size.
 - A server-side proxy or webhook at a bound host that sends requests on, headers and all, to a URL the agent names.
   The value then leaves for a host the policy never named, from the upstream's side. `paths` or `deny_paths` is the
   answer.
+- A withheld field (7.5) the cut cannot read: a body in UTF-16 or another encoding that is not ASCII-compatible, a
+  member inside a JSON document carried as a string (JSON in JSON), or a credential that is not a string value.
+  The key's `deny_paths` is the answer for an endpoint that returns such a body.
 - A guess confirmed. If the agent can make the upstream echo text it chose and that text is the whole value, the
   scrub marks it, and the agent learns its guess was right. That needs a whole value to guess (a value leaked
   before, say); the notice line (section 9) puts every such echo on record.
@@ -841,7 +848,7 @@ handle expiry; C20 the agent named on the card and in receipts; C21 a key policy
 member, a typo, a zero limit, one-digit hours, a bad `tz` (none without `hours`, unknown, `Local`, an offset), a bad
 deny path or a bad `withhold_fields` stops the
 implementation from starting; C22 a binary body byte for byte, a value inside
-one scrubbed, a mostly-NUL body without a stall; C23 a body over `max_body` refused with 413 `too-large`, never
+one scrubbed, a mostly-NUL body and a body of `%00` without a stall (16 MiB and 6 MiB, 4 s each); C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
 a response header name; C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a value in padded or half-escaped entities, sent 7 bytes at
 a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
@@ -882,6 +889,10 @@ grants and proofs, P4 3000 random values in random surroundings.
 | Notice lines | None | Write them after the response, in the gate's chained log |
 | Upgrade | Not checked | `bad-request` (7.4 step 2) |
 | Egress (7.7) | URLSession with default trust | Check that no system or environment proxy applies (`connectionProxyDictionary` empty) and no extra trust root is read |
+| `deny_paths` (5.3) | None | Segment match after percent-decoding, `;` cut and ASCII lowering, `*` as a whole segment; a plain path required; narrowing by coverage (5.4) |
+| `withhold_fields` (7.5) | None | The hand scanner of 7.5 over each body, after the scrub, held back across chunks; `credential-withheld` in the notice line |
+| SigV4 site (5.2) | Keys sent as headers only | Check the agent's Authorization shape and target, drop its date, payload hash and token, sign again with the real key (the botocore vectors in `poc/test/sigv4-vectors.json`) |
+| Credential shapes (7.5) | Not cut | All 41, in the order of `poc/scrub.mjs`, none longer than 256 |
 
 ## 13. Versioning
 
@@ -934,6 +945,22 @@ bytes, one receipt file descriptor, and the method-override parse skipped for bo
 The scrub does not grow with keys times forms: about 150 to 290 MB/s on plain text, 55 to 95 MB/s on JSON with an
 escape every 16 bytes. Hushporter's Swift `Scrubber.replaceAll` loops every needle over the text, the 0.1 shape, so
 a single-pass multi-pattern matcher (Aho-Corasick) is the same win there.
+
+Round 3 (16.8), same machine, `node bench.mjs`. The credential shapes (7.5, 13 in round 2, 41 now) are the main
+cost on the scrub: every place a shape can start is tried. Grouping them by first character and splitting the
+combined pattern under V8's 20 KB limit keep it flat in the number of keys.
+
+| Operation | rc2 | Round 2 (13 shapes) | Round 3 (41 shapes) |
+| --- | --- | --- | --- |
+| Local decision, allowed, 10 keys | 14 us | | 15 us |
+| Local decision, a key with 2 deny paths | | | 16 us |
+| Local decision, SigV4 signed again, 4 KB PUT | | | 203 us (two SHA-256 and five HMAC) |
+| Scrub 1 MB of base64, 1 key | 3.3 ms | 9.8 ms | 11.5 ms |
+| Scrub 1 MB of base64, 50 keys | 6.8 ms | 117 ms (one pattern over 20 KB) | 13.7 ms |
+| Scrub 1 MB of escape-dense JSON, 50 keys | 19.1 ms | 91 ms | 33.4 ms |
+| Withheld fields, 1 MB of JSON, every object has one | | | 5.9 ms |
+| Stream 8 MiB of `%00` | | 47 s | 1.3 s |
+| Added latency end to end, loopback, 2 KB JSON | 343 us | | 414 us |
 
 ## 16. Review log
 
@@ -1127,6 +1154,42 @@ upstream) and the suite cannot test, and three limits in 4.4: unprefixed credent
 bound host, and a guess confirmed by the scrub. The shapes cost the Go stream nothing measurable once a first-byte
 table skips the bytes no shape starts with (8 MiB of NUL: 151 ms before, 189 ms after; without the table it was
 1.2 s).
+
+### 16.8 Third round: review, research and gaps (2026-10-29)
+
+Ivan asked for a full review (gaps, tech debt, performance, research) with every must, should and nice item built.
+Each new rule was shown against commit 68156a7 first (`poc/test/policy.mjs` P1 to P3, 8 of 9 failed; `sigv4.mjs`
+and the Go tests did not build), and C35 to C37 failed on both implementations. Both pass all 50 cases now.
+
+| Item | Tier | Where | Test |
+| --- | --- | --- | --- |
+| A key that can mint keys of another kind (Cloudflare's token endpoints) needs paths it may never reach | Must | `deny_paths`, 5.3, 5.4 | P1, P2, C35 |
+| An upstream that hands back a credential with no prefix (Cloudflare's token `value`) | Must | `withhold_fields`, 7.5 | P3, C36 |
+| AWS keys could not be used at all: SigV4 signs the request with the secret | Should | SigV4 site, 5.2 | S1 to S4 (botocore 1.35.0 vectors), C37 |
+| 28 more credential shapes, 41 in all | Should | 7.5 | E1, E2, mutant `shapes` |
+| A body of `%00` escapes took 47 s for 8 MiB in the reference's decoded view | Should | native NUL step, batched stream window | bench: 1.3 s |
+| A mutant whose run crashed counted as caught | Should | `selftest.sh` | 49 of 49 caught, 4 at a time |
+| No one command ran every check | Should | `check.sh`, a log per run | |
+| Field cut: most quotes cannot open a named field | Nice | first-character table in both | bench |
+| Duplicate upgrade and CONNECT handlers in the reference | Nice | one handler | C33, E4 |
+
+The first full `check.sh` run found four more, all fixed: the shapes pushed the reference's combined scrub pattern
+over the size at which V8 drops its fast scans (16 MiB of NUL took 6 s against C22's 4 s; now split into groups
+under 12 KB with the same matches, E6); a failed suite run left IUT processes running (128 after one selftest;
+now stopped when the harness exits); the fuzzer could set a clock within milliseconds of a whole second, so a
+SigV4 date differed in 1 of 5,000 requests (ticks now stay 30 ms clear); `leakcheck.sh --mutant` failed when run
+from another folder. And the `nul-window` mutant (NULs kept in the stream window) stopped being caught: once the
+window is read again only when the waiting text reaches half its size, it costs twice the time, not a stall. It is
+retired; `stream-batch` (that halving taken out) replaces it, caught by a 6 MiB `%00` body now in C22 (5.9 s
+against 4 s). 49 of 49 caught. The benchmarks then showed the shapes had tripled the scrub's cost on plain text; grouping them
+by first character took 1 MB of base64 from 18 ms to 11.5 ms with the same matches (E6 checks both against the
+flat list).
+
+Declined, with the reason: the field cut inside JSON carried as a string, and in UTF-16 bodies (two byte-identical
+nested parsers for a rare case; 4.4 names it, and `deny_paths` covers such endpoints); chunk-signed S3 uploads
+(re-signing each chunk means reading the stream; `encoded-body`, as OpenShell does); export to the
+draft-izmaylov receipt format (it needs ML-DSA-87, which Node 22 lacks, and a passkey signature from the
+principal on each slip). Prior art added to section 2: OpenShell's SigV4 provider and draft-fane-opena2a-aap-01.
 
 ## Appendix A. Wire examples
 

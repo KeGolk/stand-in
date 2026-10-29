@@ -4,13 +4,14 @@
 # positive control: it must hold the value, or the check proves nothing. `--mutant` runs the same check on a copy
 # whose scrub does nothing, and passes only if the check catches it. Prints counts and file names only.
 set -euo pipefail
-cd "$(dirname "$0")"
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$self")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 src=.
 if [ "${1:-}" = "--mutant" ]; then
   # Two mutants, run one at a time by `--mutant whole` and `--mutant stream`; plain `--mutant` runs both.
-  if [ -z "${2:-}" ]; then "$0" --mutant whole && "$0" --mutant stream; exit $?; fi
+  if [ -z "${2:-}" ]; then "$self" --mutant whole && "$self" --mutant stream; exit $?; fi
   mkdir "$work/src" && cp -R ./*.mjs test "$work/src/"
   case "$2" in
     whole) perl -pi -e 's/^  scrub\(text, seen = null\) \{$/  scrub(text, seen = null) { return String(text) }\n  unused(text, seen) {/' "$work/src/scrub.mjs"

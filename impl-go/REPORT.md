@@ -8,9 +8,11 @@ only ran the suites and read their output.
 
 | Suite | Result |
 | --- | --- |
-| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 47/47, CONFORMS, leak check 0 hits, positive control found (suite of 47 cases with C34, after the gap review, differential fuzzing, SPEC 16.6 and 16.7 changes below) |
-| Differential, `node diff.mjs` (reference against this) | 40,000 requests over eight seeds, the same decision, upstream bytes, response and receipts; 3,000 more (seed 401) after the 16.7 changes |
+| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 50/50, CONFORMS, leak check 0 hits, positive control found (suite of 50 cases with C37, after the third round, SPEC 16.8) |
+| Differential, `node diff.mjs` (reference against this) | 40,000 requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts, again after SPEC 16.8 |
 | MCP, `node mcp.mjs -- impl-go/standin-go --config {config}` | 5/5, CONFORMS (`--mcp` still works; without it the MCP suite's config selects MCP) |
+
+All of it runs from `protocol/check.sh`.
 
 First run 18/28 on the original suite, then 28/28; 29/33 on the updated suite until the second review's rules were
 built, then 33/33. Built from the first text: everything but `encoded-body`, PHP field names, the NUL-dropped body
@@ -176,3 +178,20 @@ failed against that commit's binary.
 - `wantsUpgrade` refuses `Upgrade`, `Connection: upgrade` and `HTTP2-Settings` at step 2.
 - `writeNotice` adds the notice line after the response, on every way out of `forward` (a `defer`), with `of` from
   the forward receipt's `n` and `name: null` for a request without a handle.
+
+## Third round (2026-10-29, SPEC 16.8)
+
+Each failed first: `policy_test.go` and `sigv4_test.go` did not build against 68156a7, and C35 to C37 failed against
+that commit's binary. The suite is now 50 cases; this implementation passes all 50 and the MCP suite's 5.
+
+- `deny_paths` (SPEC 5.3, 5.4): `denied` and `denyCovers` in `grant.go`. A request segment is read with
+  `url.PathUnescape`, checked as UTF-8, cut at the first `;` and lowered A to Z only; one that does not decode
+  matches any pattern segment. A key with deny paths needs a plain path. `narrower` asks that each parent deny path
+  be covered by one of the child's.
+- `withhold_fields` (SPEC 7.5): `fields.go`, a hand scanner rather than a regexp, since Go's RE2 and the
+  reference's JS patterns differ on `\s` and `.`; the two now agree byte for byte under the fuzzer. A `[256]bool`
+  of the bytes a field name starts with skips most quotes.
+- SigV4 sites (SPEC 5.2): `sigv4.go`. `TestSigV4Vectors` signs the five botocore 1.35.0 vectors in
+  `poc/test/sigv4-vectors.json` (a made-up key) and gets botocore's signature for each; the fuzzer compared 32
+  signatures with the reference's and found them identical.
+- Credential shapes: 41 (from 13), in the reference's order, with set functions for the new runs.

@@ -118,6 +118,7 @@ export class Upstream {
       return s.end()
     }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
+    if (path.endsWith('/pct-zeros')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('%00'.repeat((8 << 20) / 4)) }
     if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
     if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }
     if (path.endsWith('/reflect')) {
@@ -177,6 +178,11 @@ export class Approver {
 // The card digest, computed here independently of the IUT (section 8).
 export const digestOf = c => sha(JSON.stringify([c.name, c.consumer, c.method, c.origin, c.path, c.body_sha256]))
 
+// Every IUT still running when the harness exits is stopped: a case that fails between starting an instance and
+// stopping it, or an IUT that never says it is listening, would otherwise be left behind.
+const children = new Set()
+process.on('exit', () => { for (const c of children) c.kill() })
+
 // Launch the IUT. `command` is an argv array in which "{config}" is replaced by the config path. Its output goes to
 // a 0600 file that the leak check reads too; the IUT may log, but never a value.
 export async function launch(command, config, work) {
@@ -184,9 +190,11 @@ export async function launch(command, config, work) {
   writeFileSync(path, JSON.stringify(config), { mode: 0o600 })
   const logPath = path.replace(/\.json$/, '.log')
   const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', path)), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' } })
+  children.add(child)
+  child.on('exit', () => children.delete(child))
   let log = ''
   const done = new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('the IUT did not print "listening URL" within 15 s')), 15000)
+    const t = setTimeout(() => { child.kill(); reject(new Error('the IUT did not print "listening URL" within 15 s')) }, 15000)
     child.stdout.on('data', d => { log += d; const m = log.match(/listening (http:\/\/127\.0\.0\.1:\d+)/); if (m) { clearTimeout(t); resolve(m[1]) } })
     child.stderr.on('data', d => { log += d })
     child.on('exit', code => { clearTimeout(t); reject(new Error(`the IUT exited with ${code}`)) })

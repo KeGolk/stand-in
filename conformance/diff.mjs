@@ -86,7 +86,7 @@ function send(base, head, body) {
 
 // Both clocks are set before every request to the same instant, 51.7 ms apart: no two requests are within 20 ms of
 // a whole minute apart, so the few milliseconds each clock runs on before deciding never end a rate window on one
-// side only.
+// side only. Nor is any request within 30 ms before a whole second, where a SigV4 date (to the second) could differ.
 const T0 = Date.now() / 1000
 let tick = T0
 const clock = (base, now) => fetch(`${base}/.sti-test/clock`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ now }) }).then(r => r.text())
@@ -235,7 +235,7 @@ function newReceipts(side) {
 const groups = new Map(), views = [], outcomes = new Map()
 let same = 0, forwarded = 0, httpLayer = 0
 for (let i = 0; i < N; i++) {
-  tick += 0.0517
+  do tick += 0.0517; while (tick % 1 > 0.97)
   const g = generate()
   const out = {}
   for (const [side, base] of [['R', R.url], ['O', O.url]]) {

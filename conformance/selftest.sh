@@ -45,7 +45,7 @@ mutate text-body      server.mjs "s/chunk\.byteLength\)\.toString\(\x27latin1\x2
 mutate body-limit     server.mjs 's/if \(size > gate\.maxBody\) \{/if (false) {/'
 mutate relay-manifest server.mjs 's/if \(!relay\) return send\(200/if (true) return send(200/'
 mutate header-name    server.mjs 's/if \(gate\.scrubber\.holdsAnyCase\(h\)\) \{ seen\.value = true; return \}//'
-mutate nul-window     scrub.mjs 's/this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.#tail(seen)/'
+mutate stream-batch   scrub.mjs 's/ \|\| \(this\.window\.length > 65536 && p < this\.window\.length >> 1\)//'
 mutate padded-stream  scrub.mjs 's/ \|\| view\.padded \|\| PRIVATE_KEY/ || PRIVATE_KEY/'
 mutate rfc2231        gate.mjs  's/\|name\\s\*\\\*\/i\.test\(bare\)/\/i.test(bare)/; s/if \(m\[1\] !== \x27\x27\) return true/if (false) return true/; s/if \(isOverride\(v\)\) return true/if (false) return true/'
 mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.window = seen.slice(-(this.keep + 1))/'
@@ -57,7 +57,7 @@ mutate no-tz          gate.mjs  's/if \(lim\.hours \&\& !withinHours\(lim\.hours
 mutate decoded-hold   scrub.mjs 's/boundary = final \? p\.length : p\.length - this\.#hold\(p\)/boundary = final ? p.length : p.length - this.keep/'
 mutate bad-request    gate.mjs  's/if \(method === \x27TRACE\x27 \|\| method === \x27CONNECT\x27\) return/if (false) return/; s/if \(\(method === \x27GET\x27 \|\| method === \x27HEAD\x27\) \&\& body\.length\) return/if (false) return/'
 mutate default-port   gate.mjs  's/return u\.origin === new URL\(origin\)\.origin \&\&/return u.origin === origin \&\&/'
-mutate shapes         scrub.mjs 's/\[\.\.\.list\.map\(escapeRe\), \.\.\.SHAPES\]/[...list.map(escapeRe)]/'
+mutate shapes         scrub.mjs 's/\[\.\.\.list\.map\(escapeRe\), \.\.\.SHAPE_GROUPS\]/[...list.map(escapeRe)]/'
 mutate cred-headers   server.mjs 's/if \(CREDENTIAL_HEADER\.test\(h\)\)/if (false)/'
 mutate private-key    scrub.mjs 's/PRIVATE_KEY\.test\(seen \+ held\) \|\| PRIVATE_KEY\.test\(d\) \|\| //; s/if \(PRIVATE_KEY\.test\(out\) \|\| PRIVATE_KEY\.test\(decodedView\(out, this\.bytes\)\)\)/if (false)/'
 mutate upgrade        gate.mjs  's/if \(req\.upgrade\) return/if (false) return/'
@@ -75,6 +75,9 @@ wait
 cat "$work"/r* 
 grep -qv ': caught (' "$work"/r* && bad=1 || bad=0
 echo "$(grep -c ': caught (' "$work"/r* | awk -F: '{s+=$NF} END {print s}') of $n mutants caught"
+# Not here: nul-window (NULs kept in the stream window), retired 2026-10-29. Since the window is read again only
+# once the text waiting reaches half its size, keeping NULs costs twice the time, not a stall, and no fair limit
+# tells the two apart; stream-batch, the change that made it so, is here instead.
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.
 exit $bad

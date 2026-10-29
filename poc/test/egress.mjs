@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setup, truthy } from './helpers.mjs'
 import { serve } from '../server.mjs'
-import { Scrubber, StreamScrub } from '../scrub.mjs'
+import { Scrubber, StreamScrub, Union, SHAPES } from '../scrub.mjs'
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 const run = n => [...randomBytes(n)].map(b => ALNUM[b % 62]).join('')
@@ -179,4 +179,37 @@ test('E5 a minted credential and a withheld body are written down too; a clean r
       else assert.equal(last.decision, 'forward')
     } finally { up.close() }
   }
+})
+
+// Round 3 (2026-10-29): with the 41 shapes, a dozen keys whose values hold `$&'` and the like made one pattern of
+// over 20 KB, which V8 runs without its fast scans: 16 MiB of NUL took 6 s (C22's limit is 4). The pattern is now
+// split into groups; the matches must be exactly those of the one pattern.
+test('E6 the scrub pattern split into groups finds exactly the matches of the one pattern', () => {
+  const keys = Array.from({ length: 14 }, (_, i) => ({ name: `K${i}`, value: `pv_${randomBytes(18).toString('base64url')}$&'<"${i}` }))
+  const s = new Scrubber(keys, { bytes: true })
+  assert.ok(s.re.res.length > 1, 'the pattern was not split')
+  const one = new RegExp(s.re.res.map(r => r.source).join('|'), 'g')
+  const bits = [...s.mark.keys()].flatMap(f => [f, f.slice(0, 9), f.slice(5)]).concat(['ghp_' + 'a'.repeat(40), 'sk-proj-' + 'b'.repeat(30), 'xoxb-1-2', 'hvs.' + 'c'.repeat(30), '\0', '%00', ' '])
+  for (let round = 0; round < 200; round++) {
+    let t = ''
+    for (let j = 0; j < 30; j++) t += bits[randomBytes(2).readUInt16BE() % bits.length]
+    const want = []; one.lastIndex = 0
+    for (let m; (m = one.exec(t));) want.push([m.index, m[0]])
+    assert.deepEqual([...s.re.matches(t)].map(m => [m.index, m[0]]), want)
+  }
+  const t0 = performance.now()
+  new StreamScrub(s).push('\0'.repeat(4 << 20))
+  assert.ok(performance.now() - t0 < 1500, `4 MiB of NUL took ${Math.round(performance.now() - t0)} ms`)
+  assert.equal(new Union(['a', 'b'.repeat(13000), 'c']).res.length, 3)
+  // The shapes grouped by first character match exactly as the flat list does.
+  const flat = new RegExp(SHAPES.join('|'), 'g'), only = new Scrubber([], { bytes: true }).re
+  const pieces = ['ghp_', 'gho_', 'glpat-', 'gsk_', 'sk-', 'sk-proj-', 'sk-or-v1-', 'sk.eyJ', 'rk_live_', 'sk_test_', 'xoxb-', 'xapp-', 'hvs.', 'hvb.', 'dop_v1_', 'doo_v1_', 'dp.pt.', 'SG.', 'A', 'a1', 'f'.repeat(64), '-', '_', '.', '=']
+  for (let round = 0; round < 300; round++) {
+    let t = ''
+    for (let j = 0; j < 40; j++) t += pieces[randomBytes(1)[0] % pieces.length] + randomBytes(randomBytes(1)[0] % 40).toString('base64url')
+    const want = []; flat.lastIndex = 0
+    for (let m; (m = flat.exec(t));) want.push([m.index, m[0]])
+    assert.deepEqual([...only.matches(t)].map(m => [m.index, m[0]]), want)
+  }
+  assert.ok(SHAPES.length >= 41)
 })

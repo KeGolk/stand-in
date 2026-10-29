@@ -137,32 +137,22 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
       noticeOf(gate, d.forward, { ...seen, ...stream.seen, ...(fields?.seen.credential ? { credential: true } : {}) })
     }
   })
-  // An upgrade (WebSocket, h2c) would turn the connection into a stream no rule or scrub sees into: decided like any
-  // other request (a receipt, then bad-request), and the connection closes. node:http hands such a request here, not
-  // to the request handler; a bare `Upgrade` header without `Connection: upgrade` reaches the handler above.
-  server.on('upgrade', async (req, socket) => {
+  // An upgrade (WebSocket, h2c) would turn the connection into a stream no rule or scrub sees into, and CONNECT a
+  // tunnel. node:http hands both here, not to the request handler (a bare `Upgrade` header without `Connection:
+  // upgrade` reaches the handler above). Each is decided like any other request (a receipt, then bad-request), and
+  // the connection closes.
+  const refuseRaw = (what, upgrade) => async (req, socket) => {
     socket.on('error', () => {})
     if (!relay && !LOOPBACK.has(socket.remoteAddress)) return socket.destroy()
     const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
     if (!m) return socket.end('HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 23\r\nconnection: close\r\n\r\nroute is /<host>/<path>')
     const remote = req.headers['sti-grant'] ? { grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' } : relay ? { grant: '', proof: '' } : null
-    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote, upgrade: true })
-    const problem = JSON.stringify(d.refuse?.problem ?? refusal('bad-request', 'an upgrade is not forwarded').refuse.problem)
+    const d = await gate.decide({ method: upgrade ? req.method : 'CONNECT', host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote, ...(upgrade ? { upgrade } : {}) })
+    const problem = JSON.stringify(d.refuse?.problem ?? refusal('bad-request', `${what} is not forwarded`).refuse.problem)
     const status = d.refuse?.status ?? 400
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\ncontent-type: application/problem+json\r\nsti-refusal: ${d.refuse?.code ?? 'bad-request'}\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`)
-  })
-  // CONNECT never reaches the request handler in node:http. It is decided like any other request (a receipt, then
-  // bad-request), and the connection closes.
-  server.on('connect', async (req, socket) => {
-    socket.on('error', () => {})
-    if (!relay && !LOOPBACK.has(socket.remoteAddress)) return socket.destroy()
-    const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
-    if (!m) return socket.end('HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 23\r\nconnection: close\r\n\r\nroute is /<host>/<path>')
-    const remote = req.headers['sti-grant'] ? { grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' } : relay ? { grant: '', proof: '' } : null
-    const d = m ? await gate.decide({ method: 'CONNECT', host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote }) : null
-    const problem = JSON.stringify(d?.refuse?.problem ?? refusal('bad-request', 'CONNECT is not forwarded').refuse.problem)
-    const status = d?.refuse?.status ?? 400
-    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\ncontent-type: application/problem+json\r\nsti-refusal: ${d?.refuse?.code ?? 'bad-request'}\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`)
-  })
+  }
+  server.on('upgrade', refuseRaw('an upgrade', true))
+  server.on('connect', refuseRaw('CONNECT', false))
   return new Promise(r => server.listen(port, '127.0.0.1', () => r(server)))
 }

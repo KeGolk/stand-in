@@ -100,6 +100,53 @@ export const SHAPES = [
   'sq0(?:atp|csp)-[A-Za-z0-9_-]{22,60}', 'hv[sbr]\\.[A-Za-z0-9_-]{24,250}',
 ]
 export const SHAPE_MAX = 256
+// The shapes grouped by their first character (a leading class such as `[rs]` counts for each), in their order within
+// each group: at any place only one group can start, so the matches are the same, and V8 tries a few alternatives
+// there instead of 41 (1 MB of base64 text: 9.8 ms with the flat list, 6.0 ms grouped).
+const SHAPE_GROUPS = (() => {
+  const by = new Map()
+  for (const sh of SHAPES) {
+    const lead = sh[0] === '[' ? sh.slice(1, sh.indexOf(']')) : sh[0], rest = sh.slice(sh[0] === '[' ? sh.indexOf(']') + 1 : 1)
+    for (const c of lead) { if (!by.has(c)) by.set(c, []); by.get(c).push(rest) }
+  }
+  return [...by].map(([c, rs]) => escapeRe(c) + (rs.length > 1 ? `(?:${rs.join('|')})` : rs[0]))
+})()
+
+// V8 compiles a pattern longer than about 20 KB without its fast scans: a dozen keys whose values hold characters
+// with many escaped forms, plus the shapes, read 16 MiB of NUL in 6 s instead of 0.2. So the alternation is split
+// into groups under that size, and the leftmost match is taken, the earlier group's on a tie: at any place, the same
+// match the one pattern gives (alternatives in the same order, none empty, none looking behind).
+const GROUP = 12000
+export class Union {
+  constructor(parts, flags = '') {
+    this.res = []
+    let cur = [], size = 0
+    const close = () => { if (cur.length) this.res.push(new RegExp(cur.join('|'), 'g' + flags)); cur = []; size = 0 }
+    for (const x of parts) { if (size + x.length > GROUP) close(); cur.push(x); size += x.length + 1 }
+    close()
+  }
+  // Every match from the start, in order.
+  *matches(s) {
+    const next = this.res.map(() => undefined)
+    for (let pos = 0; ;) {
+      let best = -1
+      for (let i = 0; i < this.res.length; i++) {
+        if (next[i] === undefined || (next[i] !== null && next[i].index < pos)) { this.res[i].lastIndex = pos; next[i] = this.res[i].exec(s) }
+        if (next[i] !== null && (best < 0 || next[i].index < next[best].index)) best = i
+      }
+      if (best < 0) return
+      const m = next[best]
+      yield m
+      pos = m.index + Math.max(1, m[0].length)
+    }
+  }
+  test(s) { return this.res.some(re => { re.lastIndex = 0; const t = re.test(s); re.lastIndex = 0; return t }) }
+  replace(s, fn) {
+    let out = '', at = 0
+    for (const m of this.matches(s)) { out += s.slice(at, m.index) + fn(m[0]); at = m.index + m[0].length }
+    return at ? out + s.slice(at) : s
+  }
+}
 export const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/
 
 // A response body is scrubbed as bytes, not as text (`bytes: true`): each byte is one character, as latin1 reads it,
@@ -119,7 +166,7 @@ export class Scrubber {
     for (const { name, value } of secrets) for (const f of forms(value).map(view)) if (!this.mark.has(f)) { this.mark.set(f, `[secret ${name}]`); list.push(f) }
     list.sort((a, b) => b.length - a.length)
     // Forms first: at a place where a form and a shape both start, the value's own mark wins.
-    this.re = new RegExp([...list.map(escapeRe), ...SHAPES].join('|'), 'g')
+    this.re = new Union([...list.map(escapeRe), ...SHAPE_GROUPS])
     const raw = [...new Set(secrets.map(s => view(s.value)))]
     this.longestValue = Math.max(0, ...raw.map(v => v.length))
     this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : /(?!)/
@@ -155,10 +202,8 @@ export class Scrubber {
   // `seen`, when given, collects what was found: `value` (a form was marked), `credential` (a shape was).
   scrub(text, seen = null) {
     const s = String(text)
-    const out = s.replace(this.re, m => { const k = this.markOf(m); if (seen) seen[k === CREDENTIAL ? 'credential' : 'value'] = true; return k })
-    this.re.lastIndex = 0
+    const out = this.re.replace(s, m => { const k = this.markOf(m); if (seen) seen[k === CREDENTIAL ? 'credential' : 'value'] = true; return k })
     const left = this.re.test(out)
-    this.re.lastIndex = 0
     if (left || this.raw.test(decodedView(out, this.bytes))) { if (seen) seen.withheld = true; return WITHHELD }
     if (PRIVATE_KEY.test(out) || PRIVATE_KEY.test(decodedView(out, this.bytes))) { if (seen) seen.withheld = true; return WITHHELD_KEY }
     return out
@@ -194,24 +239,20 @@ export class StreamScrub {
     const re = this.s.re
     const p = this.pending, boundary = final ? p.length : p.length - this.#hold(p)
     let out = '', at = 0
-    re.lastIndex = 0
-    for (let m; (m = re.exec(p)) && m.index < boundary;) {
+    for (const m of re.matches(p)) {
+      if (m.index >= boundary) break
       const k = this.s.markOf(m[0])
       this.seen[k === CREDENTIAL ? 'credential' : 'value'] = true
       out += p.slice(at, m.index) + k; at = m.index + m[0].length
     }
-    re.lastIndex = 0
     const cut = Math.max(at, boundary, 0)
     out += p.slice(at, cut)
     this.pending = p.slice(cut)
     const seen = this.window + out
-    re.lastIndex = 0
     const left = re.test(seen)
-    re.lastIndex = 0
     // The held-back text is read too, with its forms marked as they will be: a value that has arrived whole in an
     // encoding only the decoded view reads is found before any of it goes out.
-    const held = this.pending.replace(re, m => this.s.markOf(m))
-    re.lastIndex = 0
+    const held = re.replace(this.pending, m => this.s.markOf(m))
     const view = { padded: false }, d = decodedView(seen + held, this.s.bytes, view)
     // A tail that reached 1 MiB before it held a value's worth of characters went out anyway; then 8 characters of
     // a value in a row are enough to cut, so no more than that goes out however thinly the value is spread.

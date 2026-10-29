@@ -11,7 +11,7 @@ import { Receipts } from './receipts.mjs'
 import { issue, derive } from './grant.mjs'
 import { prove } from './dpop.mjs'
 import { newKey } from './jose.mjs'
-import { Scrubber, forms } from './scrub.mjs'
+import { Scrubber, forms, cutFields } from './scrub.mjs'
 import { serve } from './server.mjs'
 
 const plant = () => 'pv_' + randomBytes(24).toString('base64url')
@@ -36,7 +36,9 @@ const gate = new Gate({
   audience: 'https://gate.example', anchor: { id: custodian.id, jwk: custodian.jwk },
   receipts: new Receipts(join(mkdtempSync(join(tmpdir(), 'standin-bench-')), 'r.jsonl')),
   keys: [{ name: 'GITHUB_TOKEN', value: plant(), locations: ['https://api.github.com'], actions: ['GET'], paths: ['/repos/'] },
-    ...Array.from({ length: 9 }, (_, i) => ({ name: `KEY_${i}`, value: plant(), locations: [`https://api${i}.example.com`] }))],
+    { name: 'CF_PARENT', value: plant(), locations: ['https://api.cloudflare.com'], deny_paths: ['/client/v4/user/tokens', '/client/v4/accounts/*/tokens'], withhold_fields: ['value'] },
+    { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDBENCH000000001', region: 'eu-central-1', service: 's3' } } },
+    ...Array.from({ length: 8 }, (_, i) => ({ name: `KEY_${i}`, value: plant(), locations: [`https://api${i}.example.com`] }))],
 })
 const h = gate.manifest().keys.find(k => k.name === 'GITHUB_TOKEN').handle
 const base = { method: 'GET', host: 'api.github.com', path: '/repos/kegolk/hushporter', body: Buffer.alloc(0) }
@@ -47,6 +49,18 @@ await time('local, allowed, 10 keys loaded', 20000, async () => {
   if (!d.forward) throw new Error(`benchmark request refused: ${d.refuse.code}`)
 })
 await time('local, refused (host not bound)', 20000, () => gate.decide({ ...base, host: 'evil.example', headers: [['Authorization', `Bearer ${h}`]] }))
+const hk = n => gate.manifest().keys.find(k => k.name === n).handle
+const cfh = hk('CF_PARENT'), s3h = hk('AWS_S3')
+await time('local, allowed, key with 2 deny paths', 20000, async () => {
+  const d = await gate.decide({ method: 'GET', host: 'api.cloudflare.com', path: '/client/v4/accounts/0123abcd/workers/scripts', body: Buffer.alloc(0), headers: [['Authorization', `Bearer ${cfh}`]] })
+  if (!d.forward) throw new Error(`benchmark request refused: ${d.refuse.code}`)
+})
+const s3auth = `AWS4-HMAC-SHA256 Credential=${s3h}/20261029/eu-central-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=${'0'.repeat(64)}`
+const s3body = randomBytes(4096)
+await time('local, allowed, SigV4 signed again, 4 KB PUT', 20000, async () => {
+  const d = await gate.decide({ method: 'PUT', host: 's3.eu-central-1.amazonaws.com', path: '/my-bucket/a/b.txt', body: s3body, headers: [['Authorization', s3auth], ['Content-Type', 'text/plain'], ['X-Amz-Date', '20261029T083000Z']] })
+  if (!d.forward) throw new Error(`benchmark request refused: ${d.refuse.code}`)
+})
 
 const GH = { identifier: 'GITHUB_TOKEN', locations: ['https://api.github.com'], actions: ['GET'], paths: ['/repos/kegolk/'] }
 const keys = Array.from({ length: 4 }, newKey)
@@ -97,6 +111,15 @@ for (const nKeys of [1, 10, 50]) {
     const c = await time(`${label}, base64 text, 0.1 sequential`, n, () => sequential(text, secrets))
     console.log(`${''.padEnd(52)} = ${(size / 1048576 / (a.p50 / 1e6)).toFixed(0)} / ${(size / 1048576 / (b.p50 / 1e6)).toFixed(0)} / ${(size / 1048576 / (c.p50 / 1e6)).toFixed(0)} MB/s`)
   }
+}
+
+console.log('\nWithheld fields (withhold_fields), buffered cut, 1 MB of JSON objects with one field named')
+{
+  const json = JSON.stringify(Array.from({ length: 1048576 / 80 }, (_, i) => ({ id: `tok_${i}`, name: 'deploy', value: plant(), status: 'active' }))).slice(0, 1048576)
+  const f = await time('1 MB, every object has the field', 30, () => cutFields(json, ['value']))
+  const none = json.replaceAll('"value"', '"vaxue"')
+  const g = await time('1 MB, no object has it', 30, () => cutFields(none, ['value']))
+  console.log(`${''.padEnd(52)} = ${(1 / (f.p50 / 1e6)).toFixed(0)} / ${(1 / (g.p50 / 1e6)).toFixed(0)} MB/s`)
 }
 
 console.log('\nEnd to end over loopback (fetch default, keep-alive on), 2000 sequential GETs, 2 KB JSON responses')
