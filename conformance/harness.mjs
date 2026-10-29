@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, constants as os } from 'node:os'
 import { join } from 'node:path'
 import { SHAPES } from '../poc/scrub.mjs'
 import { randomBytes, createHash } from 'node:crypto'
@@ -202,10 +202,31 @@ export class Approver {
 // The card digest, computed here independently of the IUT (section 8).
 export const digestOf = c => sha(JSON.stringify([c.name, c.consumer, c.method, c.origin, c.path, c.body_sha256]))
 
-// Every IUT still running when the harness exits is stopped: a case that fails between starting an instance and
-// stopping it, or an IUT that never says it is listening, would otherwise be left behind.
-const children = new Set()
-process.on('exit', () => { for (const c of children) c.kill() })
+// Every IUT the harness starts leads its own process group, and the group is stopped on every way out: a case that
+// fails between starting an instance and stopping it, an IUT that never says it is listening, a suite ended by a
+// thrown error or a signal, an IUT that ignores SIGTERM, and whatever the IUT started itself (a wrapper's gate). A
+// stop sends SIGTERM to the group and SIGKILL 2 s later; when the suite exits, every group still there gets SIGTERM,
+// up to a second to go, then SIGKILL.
+const groups = new Set()
+const gone = pid => { try { process.kill(-pid, 0); return false } catch { return true } }
+const signal = (pid, s) => { try { process.kill(-pid, s) } catch { /* already gone */ } }
+export function track(child) {
+  groups.add(child.pid)
+  return () => {
+    signal(child.pid, 'SIGTERM')
+    setTimeout(() => { signal(child.pid, 'SIGKILL'); groups.delete(child.pid) }, 2000).unref()
+  }
+}
+process.on('exit', () => {
+  const left = [...groups].filter(p => !gone(p))
+  for (const p of left) signal(p, 'SIGTERM')
+  // The event loop is over, so wait by blocking; a leader that exited but was not reaped still counts as there.
+  const tick = new Int32Array(new SharedArrayBuffer(4)), until = Date.now() + 1000
+  while (left.some(p => !gone(p)) && Date.now() < until) Atomics.wait(tick, 0, 0, 20)
+  for (const p of left) signal(p, 'SIGKILL')
+})
+// A signal ends the suite through `exit`, so the handler above runs (by default Node would skip it).
+for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(128 + os.signals[s]))
 
 // Launch the IUT. `command` is an argv array in which "{config}" is replaced by the config path. Its output goes to
 // a 0600 file that the leak check reads too; the IUT may log, but never a value.
@@ -213,18 +234,17 @@ export async function launch(command, config, work) {
   const path = join(work, `config-${randomBytes(4).toString('hex')}.json`)
   writeFileSync(path, JSON.stringify(config), { mode: 0o600 })
   const logPath = path.replace(/\.json$/, '.log')
-  const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', path)), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' } })
-  children.add(child)
-  child.on('exit', () => children.delete(child))
+  const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', path)), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' }, detached: true })
+  const kill = track(child)
   let log = ''
   const done = new Promise((resolve, reject) => {
-    const t = setTimeout(() => { child.kill(); reject(new Error('the IUT did not print "listening URL" within 15 s')) }, 15000)
+    const t = setTimeout(() => { kill(); reject(new Error('the IUT did not print "listening URL" within 15 s')) }, 15000)
     child.stdout.on('data', d => { log += d; const m = log.match(/listening (http:\/\/127\.0\.0\.1:\d+)/); if (m) { clearTimeout(t); resolve(m[1]) } })
     child.stderr.on('data', d => { log += d })
     child.on('exit', code => { clearTimeout(t); reject(new Error(`the IUT exited with ${code}`)) })
   })
   const url = await done
-  return { url, stop: () => { child.kill(); writeFileSync(logPath, log, { mode: 0o600 }) }, child }
+  return { url, stop: () => { kill(); writeFileSync(logPath, log, { mode: 0o600 }) }, child }
 }
 
 // A request with exactly the bytes given, for request targets fetch would clean up. Returns the status, or 0 if the

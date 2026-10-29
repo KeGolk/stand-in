@@ -10,7 +10,7 @@ import { writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
-import { Upstream, scratch, leaks, plant, sha } from './harness.mjs'
+import { Upstream, scratch, leaks, plant, sha, track } from './harness.mjs'
 import { signV4 } from '../poc/sigv4.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -30,13 +30,15 @@ const spawnWith = (keys, tag) => {
   const cfgPath = join(work.dir, `config-${tag}.json`)
   const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, receipts: { path: join(work.dir, `receipts-${tag}.jsonl`), key_hex: randomBytes(32).toString('hex') }, keys }
   writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
-  return spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'] })
+  const c = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+  c.stop = track(c)
+  return c
 }
 // Whether a server started with these keys is still running after a second (an MCP server prints nothing first).
 const stays = async (keys, tag) => {
   const c = spawnWith(keys, tag)
   const died = await new Promise(r => { const t = setTimeout(() => r(false), 1000); c.on('exit', () => { clearTimeout(t); r(true) }) })
-  c.kill()
+  c.stop()
   return !died
 }
 const dropped = new Map()
@@ -171,7 +173,7 @@ for (const [id, title, fn] of cases) {
   try { await fn(); pass++; console.log(`ok      ${id}  ${title}`) }
   catch (e) { fail++; console.log(`not ok  ${id}  ${title}\n        ${e instanceof Failed ? e.message : 'error: ' + String(e.message).slice(0, 200)}`) }
 }
-child.kill(); up.stop()
+child.stop(); up.stop()
 await new Promise(r => setTimeout(r, 100))
 const values = allKeys.map(k => k.value)
 const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks((() => { try { return work.read(config.receipts.path).toString() } catch { return '' } })(), values)
