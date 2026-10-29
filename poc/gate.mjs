@@ -6,6 +6,7 @@ import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
 import { ProofChecker } from './dpop.mjs'
 import { verifyJWS, newKey, thumbprint } from './jose.mjs'
 import { Scrubber, FIELD_NAME } from './scrub.mjs'
+import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
 
 export const REFUSALS = {
   'bad-host': 400, 'host-not-bound': 403, 'handle-outside-site': 403, 'unknown-handle': 403, 'site-shape': 403,
@@ -110,11 +111,16 @@ function encodedBody(headers) {
 // Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
 // not know stops it from starting, so a typo can never turn an approval or a limit off.
 const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'limits', 'approval', 'exp', 'note'])
-const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query'])
+const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query', 'sigv4'])
+const SIGV4_MEMBERS = ['access_key_id', 'region', 'service']
 function keyPolicy(k) {
   const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
   if (bad.length) throw new Error(`${k.name}: unknown member ${bad[0]}`)
   if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined)))) throw new Error(`${k.name}: bad site`)
+  // A SigV4 site (1.1) is the whole site: the access key id (not secret), the region and the service it signs for.
+  const v4 = k.site?.sigv4
+  if (v4 !== undefined && (Object.keys(k.site).length !== 1 || typeof v4 !== 'object' || Object.keys(v4).length !== 3 || !SIGV4_MEMBERS.every(m => typeof v4[m] === 'string') ||
+    !/^[A-Z0-9]{16,128}$/.test(v4.access_key_id) || !/^[a-z0-9-]{1,32}$/.test(v4.region) || !/^[a-z0-9-]{1,32}$/.test(v4.service))) throw new Error(`${k.name}: bad sigv4 site`)
   if (k.exp !== undefined && !Number.isInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
   if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
   // `withhold_fields` (section 7.5) is the key's own: names of JSON fields whose values its responses never show.
@@ -169,14 +175,16 @@ export class Gate {
         return `https://${h}`
       })
       // Two kinds of site (section 5.2): a header with a template, or one query parameter (Google's `key=`).
-      const site = k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site }
+      const site = k.site?.sigv4 ? { sigv4: { region: k.site.sigv4.region, service: k.site.sigv4.service } }
+        : k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site }
+      if (site.sigv4 && /[\x00-\x1f\x7f]/.test(k.value)) throw new Error(`${k.name}: a value holds a control character`)
       if (site.query !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(site.query)) throw new Error(`${k.name}: a query site names one plain parameter`)
-      if (site.query === undefined && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
+      if (site.query === undefined && !site.sigv4 && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
       // A header carries no control character: CR or LF would start another header, and HTTP stacks that refuse them
       // would fail the request only after its receipt was written. A query site percent-encodes the value instead.
-      if (site.query === undefined && /[\x00-\x1f\x7f]/.test(k.value + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
-      if (!/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
-      const key = { approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
+      if (site.query === undefined && !site.sigv4 && /[\x00-\x1f\x7f]/.test(k.value + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
+      if (!site.sigv4 && !/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
+      const key = { accessKeyId: k.site?.sigv4?.access_key_id, approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
       this.#keys.set(k.name, key)
       this.rotate(k.name)
     }
@@ -415,6 +423,17 @@ export class Gate {
       // One parameter of that name: with a second one, which the upstream reads is up to the upstream.
       const named = q => { try { return [...new URLSearchParams(q).keys()][0] } catch { return null } }
       if (p.params.filter(x => named(x) === k.site.query).length !== 1) return this.#refuse('site-shape', `the query holds ${k.site.query} more than once`, ctx)
+    } else if (k.site.sigv4) {
+      // The handle stands as the access key id in the agent's own SigV4 Authorization; its signature is not checked
+      // (the agent signed with a made-up secret) and is replaced (section 5.2).
+      const { region, service } = k.site.sigv4
+      if (p.query || p.header.toLowerCase() !== 'authorization') return this.#refuse('handle-outside-site', `${name} goes only in Authorization, as the SigV4 access key id`, ctx)
+      const m = p.value.match(AGENT_AUTH)
+      if (!m || m[1] !== k.handle || m[3] !== region || m[4] !== service) return this.#refuse('site-shape', `Authorization must be AWS4-HMAC-SHA256 with the handle as the access key id, for ${region} and ${service}`, ctx)
+      if (req.headers.filter(([x]) => x.toLowerCase() === 'authorization').length !== 1) return this.#refuse('site-shape', 'Authorization is sent more than once', ctx)
+      if (req.headers.some(([x]) => x.toLowerCase() === 'x-amz-security-token')) return this.#refuse('site-shape', 'no session token: the swap point signs with its own key', ctx)
+      if (req.headers.some(([x, v]) => x.toLowerCase() === 'x-amz-content-sha256' && /^streaming-/i.test(v.trim()))) return this.#refuse('encoded-body', 'a chunk-signed body cannot be signed again; send the body whole', ctx)
+      if (!canonicalTarget(req.path)) return this.#refuse('site-shape', 'a SigV4 target is URI-encoded as AWS reads it: letters, digits and -._~ plain, every other byte %XX in upper case', ctx)
     } else {
       if (p.query || p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
       if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)
@@ -423,7 +442,7 @@ export class Gate {
     if (!k.locations.includes(origin)) return this.#refuse('not-bound-here', `${name} is not bound to ${host}`, ctx)
     if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
     const pathOnly = req.path.split('?')[0]
-    if ((k.paths.length || k.deny_paths.length || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
+    if ((k.paths.length || k.deny_paths.length || k.site.sigv4 || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
     if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
     if (encodedBody(req.headers)) return this.#refuse('encoded-body', 'a request with a handle sends its body uncompressed, in UTF-8', ctx)
     if (overridesMethod(req.headers, req.path, body)) return this.#refuse('method-override', 'method override headers or fields', ctx)
@@ -488,6 +507,19 @@ export class Gate {
       const params = [...p.params]
       params[p.at] = `${k.site.query}=${encodeURIComponent(k.value)}`
       return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: kept, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
+    }
+    if (k.site.sigv4) {
+      // Signed again with the real key: the agent's date, payload hash and token go; S3 (and any request that had one)
+      // gets the payload hash header; host, content-type, content-md5 and every x-amz-* header are signed.
+      const { region, service } = k.site.sigv4
+      const drop = new Set(['authorization', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'])
+      const hs = kept.filter(([h]) => !drop.has(h.toLowerCase()))
+      if (service === 's3' || kept.some(([h]) => h.toLowerCase() === 'x-amz-content-sha256')) hs.push(['X-Amz-Content-SHA256', sha(body)])
+      const when = amzDate(at)
+      hs.push(['X-Amz-Date', when])
+      const sign = hs.map(([h]) => h.toLowerCase()).filter(l => l.startsWith('x-amz-') || l === 'content-type' || l === 'content-md5')
+      hs.push(['Authorization', signV4({ method, host: new URL(origin).host, target: req.path, headers: hs, body, accessKeyId: k.accessKeyId, secret: k.value, region, service, amzDate: when, sign })])
+      return { forward: { url: origin + req.path, headers: hs, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
     }
     const headers = kept.filter(([h]) => h.toLowerCase() !== p.header.toLowerCase())
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.

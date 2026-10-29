@@ -167,7 +167,8 @@ function generate() {
     const hv = (k.site.prefix ?? '') + k.handle
     const h = [], q = []
     let body = Buffer.alloc(0), type = ''
-    const siteHeader = v => k.site.header ? [k.site.header, k.site.template.replace('{secret}', v)] : null
+    const siteHeader = v => k.site.sigv4 ? ['Authorization', `AWS4-HMAC-SHA256 Credential=${v}/20261029/${k.site.sigv4.region}/${k.site.sigv4.service}/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}`]
+      : k.site.header ? [k.site.header, k.site.template.replace('{secret}', v)] : null
     if (where === 'site' || where === 'two-keys') { const s = siteHeader(hv); if (s) h.push(s); else q.push(`${k.site.query}=${hv}`) }
     if (where === 'lower') { const s = siteHeader(hv); if (s) h.push([s[0].toLowerCase(), s[1].toLowerCase()]); else q.push(`${k.site.query.toUpperCase()}=${hv}`) }
     if (where === 'other') h.push(['x-token', hv])
@@ -211,7 +212,9 @@ function records() {
     // The target with every value replaced by its name, so the two sides compare.
     let target = rec.target
     for (const [n, v] of Object.entries(values)) target = target.split(v).join(`<${n}>`).split(encodeURIComponent(v)).join(`<${n}>`)
-    return { method: rec.method, host: rec.host, target, at: at.sort().join(','), body: createHash('sha256').update(rec.body).digest('hex').slice(0, 12) }
+    // A SigV4 signature holds no value and must come out the same on both sides (the clocks agree).
+    const sig = rec.headers.filter((h, j) => j % 2 === 1 && /^AWS4-HMAC-SHA256 /.test(h) && rec.headers[j - 1].toLowerCase() === 'authorization').join()
+    return { method: rec.method, host: rec.host, target, at: at.sort().join(','), body: createHash('sha256').update(rec.body).digest('hex').slice(0, 12), ...(sig ? { sig } : {}) }
   })
   up.clear()
   return out

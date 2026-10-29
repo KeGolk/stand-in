@@ -189,9 +189,32 @@ since which one the upstream reads is up to the upstream.
 `prefix` is up to 16 characters `[A-Za-z0-9-]` with an optional final `_` or `-`, so an SDK that checks a key's
 shape (`sk-proj-`, `ghp_`) accepts the handle. A query parameter name is 1 to 64 characters `[A-Za-z0-9_.-]`.
 
-Signers and minters (SigV4, HMAC, OAuth refresh, GitHub App, Cloudflare child tokens) are site processors: the
-request names the handle in a site and the swap point computes what goes upstream. They are outside 1.0 and are
-described in Hushporter's grant fields.
+Signers and minters are site processors: the request names the handle in a site and the swap point computes what
+goes upstream. One is specified (1.1), the SigV4 site; the rest (HMAC, OAuth refresh, GitHub App, Cloudflare child
+tokens) are outside this version and are described in Hushporter's grant fields.
+
+A SigV4 site (AWS Signature Version 4) is the whole site: `{"sigv4": {"access_key_id": "AKIA...", "region":
+"eu-central-1", "service": "s3"}}`, the access key id 16 to 128 of `A-Z 0-9`, region and service 1 to 32 of `a-z 0-9
+-`. The key's value is the secret access key, which AWS never sees on the wire, so there is nothing to swap: the
+swap point signs. The manifest shows `{"sigv4": {"region", "service"}}`, never the access key id. The agent's SDK
+is given the handle as its access key id, any secret (`stand-in`), and `base_url` as its endpoint; it signs with
+them, and that signature is neither checked nor kept (a local manifest gives handles to any reader anyway; a relay
+needs a grant and a proof). The request is refused unless exactly one `Authorization` holds `AWS4-HMAC-SHA256
+Credential=<handle>/<yyyymmdd>/<region>/<service>/aws4_request, SignedHeaders=..., Signature=<64 hex>` with the
+key's region and service (`handle-outside-site` when the handle is elsewhere, `site-shape` otherwise); when it has
+`X-Amz-Security-Token` (`site-shape`); when `X-Amz-Content-SHA256` starts with `STREAMING-` in any case, a
+chunk-signed body that cannot be signed again (`encoded-body`); and unless every path segment and every query name
+and value is already encoded the way AWS canonicalises it, unreserved characters plain and every other byte `%XX`
+in upper case, so that what is signed is what AWS reads (`site-shape`; the path must also be plain, step 6). At
+step 11 the swap point drops the agent's `Authorization`, `X-Amz-Date`, `X-Amz-Content-SHA256` and
+`X-Amz-Security-Token`; adds `X-Amz-Content-SHA256` with the hex SHA-256 of the body for `s3`, or when the agent
+sent one; adds `X-Amz-Date` with the decision's time (`yyyymmddThhmmssZ`, UTC); and adds `Authorization` signed
+with the access key id and the value over `host`, `content-type`, `content-md5` and every `x-amz-*` header it
+sends. The canonical request is the AWS one: the method; the path as sent for `s3`, encoded once more for any other
+service; the query parameters sorted by name then value, a name without `=` written `name=`; each signed header
+lowercased with its value trimmed and inner white space folded to one space, several values joined by `,`; the
+signed header names; the hex SHA-256 of the body. The vectors in `poc/test/sigv4-vectors.json` come from botocore
+1.35.0, and both implementations give its signatures for them.
 
 ### 5.3 The `secret_use` authorization detail (RFC 9396)
 
@@ -801,7 +824,10 @@ and token headers, and a PEM private key) never reach the agent; C33 WebSocket a
 forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; C35 a path
 under `deny_paths` in twelve spellings (case, escapes, `;`, a wildcard segment, an undecodable escape) and four with
 dot segments, never forwarded, and four near misses forwarded; C36 `withhold_fields` cut buffered and in 3-byte
-pieces (nested, spaced, an escaped name), another key's response untouched, a notice line; R4 targets
+pieces (nested, spaced, an escaped name), another key's response untouched, a notice line; C37 a SigV4 key: the
+upstream request signed with the real access key id and value (checked with the reference signer, which botocore
+agrees with), a fresh `X-Amz-Date`, the body's hash, no value or handle on the wire, and seven other shapes
+refused; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.

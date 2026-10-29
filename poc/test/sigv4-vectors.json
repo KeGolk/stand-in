@@ -1,0 +1,78 @@
+{
+ "access_key_id": "AKIDSTANDINTEST0001",
+ "test_secret": "stand-in-test-secret-not-real-0123456789ab",
+ "when": "20261029T083000Z",
+ "cases": [
+  {
+   "service": "s3",
+   "region": "eu-central-1",
+   "method": "GET",
+   "url": "https://s3.eu-central-1.amazonaws.com/my-bucket/photos/2026/a%20b.jpg?list-type=2&prefix=photos%2F&max-keys=10",
+   "headers": {},
+   "body": "",
+   "signed": {
+    "X-Amz-Date": "20261029T083000Z",
+    "X-Amz-Content-SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "Authorization": "AWS4-HMAC-SHA256 Credential=AKIDSTANDINTEST0001/20261029/eu-central-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=75e09ae74b86d6c873e4d0dc08b7504511013fafc03b63ac375b9343a75c5bec"
+   }
+  },
+  {
+   "service": "s3",
+   "region": "eu-central-1",
+   "method": "PUT",
+   "url": "https://s3.eu-central-1.amazonaws.com/my-bucket/notes/x~y.txt",
+   "headers": {
+    "Content-Type": "text/plain",
+    "x-amz-meta-owner": "  ivan   m  ",
+    "X-Amz-Acl": "private"
+   },
+   "body": "hello world\n",
+   "signed": {
+    "X-Amz-Date": "20261029T083000Z",
+    "X-Amz-Content-SHA256": "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447",
+    "Authorization": "AWS4-HMAC-SHA256 Credential=AKIDSTANDINTEST0001/20261029/eu-central-1/s3/aws4_request, SignedHeaders=content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date;x-amz-meta-owner, Signature=8a5e2cceeee742a2ddc71621d5258853b37e1536649f835b37001f653eebe4a3"
+   }
+  },
+  {
+   "service": "sts",
+   "region": "us-east-1",
+   "method": "POST",
+   "url": "https://sts.amazonaws.com/",
+   "headers": {
+    "Content-Type": "application/x-www-form-urlencoded; charset=utf-8"
+   },
+   "body": "Action=GetCallerIdentity&Version=2011-06-15",
+   "signed": {
+    "X-Amz-Date": "20261029T083000Z",
+    "Authorization": "AWS4-HMAC-SHA256 Credential=AKIDSTANDINTEST0001/20261029/us-east-1/sts/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=3c8f8e04d85f4966e29705fa763581c62007e86ce98738e413fbac8d6da7536e"
+   }
+  },
+  {
+   "service": "lambda",
+   "region": "eu-west-1",
+   "method": "GET",
+   "url": "https://lambda.eu-west-1.amazonaws.com/2015-03-31/functions/my%3Afn/configuration",
+   "headers": {},
+   "body": "",
+   "signed": {
+    "X-Amz-Date": "20261029T083000Z",
+    "Authorization": "AWS4-HMAC-SHA256 Credential=AKIDSTANDINTEST0001/20261029/eu-west-1/lambda/aws4_request, SignedHeaders=host;x-amz-date, Signature=bde501833fe1c6d23bb99dda30184870c000280fd2c61199e2899d9ff3e59d3f"
+   }
+  },
+  {
+   "service": "bedrock",
+   "region": "us-east-1",
+   "method": "POST",
+   "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-x%3A0/invoke",
+   "headers": {
+    "Content-Type": "application/json",
+    "Accept": "application/json"
+   },
+   "body": "{\"messages\":[]}",
+   "signed": {
+    "X-Amz-Date": "20261029T083000Z",
+    "Authorization": "AWS4-HMAC-SHA256 Credential=AKIDSTANDINTEST0001/20261029/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-date, Signature=f972befed077f66eb0eeac4d1d85f053a6ba608e9beecce5ab59bce0d6d278ec"
+   }
+  }
+ ]
+}

@@ -29,6 +29,7 @@ type dec struct {
 	charged  []charge // what step 8 took, given back when the request is not sent
 	chargeMs int64
 	rn       int64 // the forward receipt's n, for the notice line after the response
+	atMs     int64 // when the decision was taken: a SigV4 signature's date
 }
 
 type charge struct {
@@ -601,7 +602,32 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	if rec.exp > 0 && nowMs >= rec.exp {
 		return 0, refuse("expired", "the handle expired; read the manifest again")
 	}
-	if k.Site.isQuery() {
+	d.atMs = nowMs
+	if v4 := k.Site.SigV4; v4 != nil {
+		// The handle is the access key id of the agent's own SigV4 header; the
+		// signature is not checked and is replaced.
+		if f.hdr == -1 || !strings.EqualFold(req.Headers[f.hdr].Name, "Authorization") {
+			return 0, refuse("handle-outside-site", "the handle goes only in Authorization, as the SigV4 access key id")
+		}
+		m := agentAuthRe.FindStringSubmatch(req.Headers[f.hdr].Value)
+		if m == nil || m[1] != f.h || m[3] != v4.Region || m[4] != v4.Service {
+			return 0, refuse("site-shape", "Authorization must be AWS4-HMAC-SHA256 with the handle as the access key id, for the key's region and service")
+		}
+		if _, n := req.get("Authorization"); n != 1 {
+			return 0, refuse("site-shape", "Authorization is sent more than once")
+		}
+		if _, n := req.get("X-Amz-Security-Token"); n > 0 {
+			return 0, refuse("site-shape", "no session token: the swap point signs with its own key")
+		}
+		for _, hd := range req.Headers {
+			if strings.EqualFold(hd.Name, "x-amz-content-sha256") && strings.HasPrefix(strings.ToLower(strings.TrimSpace(hd.Value)), "streaming-") {
+				return 0, refuse("encoded-body", "a chunk-signed body cannot be signed again; send the body whole")
+			}
+		}
+		if !canonicalTarget(d.rest) {
+			return 0, refuse("site-shape", "a SigV4 target is URI-encoded as AWS reads it")
+		}
+	} else if k.Site.isQuery() {
 		if f.hdr != -1 {
 			return 0, refuse("handle-outside-site", "a query-site handle is in a header")
 		}
@@ -645,7 +671,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	// 6. Scope.
 	pol := k.Policy
-	if len(pol.Paths) > 0 || len(pol.DenyPaths) > 0 || d.remote {
+	if len(pol.Paths) > 0 || len(pol.DenyPaths) > 0 || k.Site.SigV4 != nil || d.remote {
 		if !plainPath(d.pathPart) {
 			return 0, refuse("path-not-plain", "the path is not plain")
 		}

@@ -57,7 +57,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		if hopHeaders[ln] || connListed[ln] || strings.HasPrefix(ln, "sti-") || d.key != nil && (ln == "range" || ln == "if-range") {
 			continue
 		}
-		if d.key != nil && !d.key.Site.isQuery() && strings.EqualFold(h.Name, d.key.Site.Header) {
+		if d.key != nil && d.key.Site.SigV4 == nil && !d.key.Site.isQuery() && strings.EqualFold(h.Name, d.key.Site.Header) {
 			if !placed {
 				out = append(out, Header{d.key.Site.Header, strings.Replace(d.key.Site.Template, "{secret}", string(d.key.value), 1)})
 				placed = true
@@ -65,6 +65,9 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 			continue
 		}
 		out = append(out, h)
+	}
+	if d.key != nil && d.key.Site.SigV4 != nil {
+		out = sigV4Headers(out, d, d.host)
 	}
 	if d.key != nil && d.key.Site.isQuery() {
 		rest = rest[:d.qStart] + d.key.Site.Query + "=" + encodeURIComponent(d.key.value) + rest[d.qEnd:]

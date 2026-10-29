@@ -43,11 +43,15 @@ type Site struct {
 	Header   string // set for a header site
 	Template string
 	Prefix   string
+	SigV4    *SigV4Site // set for a SigV4 site (1.1)
 }
 
 func (s Site) isQuery() bool { return s.Query != "" }
 
 func (s Site) json() []byte {
+	if s.SigV4 != nil {
+		return newObj().raw("sigv4", newObj().str("region", s.SigV4.Region).str("service", s.SigV4.Service).bytes()).bytes()
+	}
 	if s.isQuery() {
 		return newObj().str("query", s.Query).str("prefix", s.Prefix).bytes()
 	}
@@ -348,6 +352,19 @@ func parseSite(v any) (Site, error) {
 		return Site{}, errors.New("site is not an object")
 	}
 	var s Site
+	if v4, ok := m["sigv4"]; ok {
+		o, ok := v4.(map[string]any)
+		if !ok || len(m) != 1 || len(o) != 3 {
+			return Site{}, errors.New("a sigv4 site is the whole site: access_key_id, region and service")
+		}
+		a, ok1 := asStr(o["access_key_id"])
+		r, ok2 := asStr(o["region"])
+		sv, ok3 := asStr(o["service"])
+		if !ok1 || !ok2 || !ok3 || !accessKeyRe.MatchString(a) || !awsNameRe.MatchString(r) || !awsNameRe.MatchString(sv) {
+			return Site{}, errors.New("site.sigv4")
+		}
+		return Site{SigV4: &SigV4Site{AccessKeyID: a, Region: r, Service: sv}}, nil
+	}
 	_, isQ := m["query"]
 	_, isH := m["header"]
 	if isQ == isH {

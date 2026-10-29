@@ -10,6 +10,7 @@ import { newKey, signJWS, peekJWS } from '../poc/jose.mjs'
 import { signApproval } from '../poc/approve.mjs'
 import { mint, find } from '../poc/handle.mjs'
 import { verify, verifyExport } from '../poc/receipts.mjs'
+import { signV4 } from '../poc/sigv4.mjs'
 import { plant, sha, digestOf, raw, rawBody, leaks, longestRun, REFLECT_FORMS } from './harness.mjs'
 
 export class Failed extends Error {}
@@ -35,6 +36,7 @@ export function keysA() {
     { name: 'GRANT_KEY', value: plant(), locations: ['https://grant.example.com'], actions: ['GET', 'POST'], paths: ['/v1/'] },
     { name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } },
     { name: 'PAY_KEY', value: plant(), locations: ['https://pay.example.com'], approval: 'each', limits: { quota: 1 } },
+    { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0001', region: 'eu-central-1', service: 's3' } } },
     { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
   ]
 }
@@ -715,6 +717,38 @@ export function cases(ctx) {
       check(up.minted.every(t => other.text.includes(t)), 'a key without withhold_fields had its response changed')
       const m = await A.manifest()
       check(JSON.stringify(m.keys.find(k => k.name === 'DENY_KEY')?.withhold_fields) === JSON.stringify(['value', 'secret']), 'the manifest does not show withhold_fields')
+    }],
+    ['C37', 'a SigV4 key: the request goes out signed with the real key (checked by the signer botocore agrees with), the handle and the value nowhere in it; other shapes refused', async () => {
+      const h = await A.handle('AWS_S3')
+      const day = new Date().toISOString().slice(0, 10).replaceAll('-', '')
+      const auth = (region = 'eu-central-1', service = 's3', handle = h) => `AWS4-HMAC-SHA256 Credential=${handle}/${day}/${region}/${service}/aws4_request, SignedHeaders=host;x-amz-date, Signature=${'0'.repeat(64)}`
+      const body = '{"hello":"world"}'
+      up.clear()
+      const r = await A.call('PUT', '/s3.eu-central-1.amazonaws.com/my-bucket/a%20b.json?x-id=PutObject', { headers: { authorization: auth(), 'content-type': 'application/json', 'x-amz-meta-who': ' conformance  run ', 'x-amz-date': '20200101T000000Z', 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' }, body })
+      check(r.status === 200, `a SigV4 request got ${r.status} ${r.refusal ?? ''}`)
+      check(up.seen.length === 1, 'the upstream did not get exactly one request')
+      const rec = up.seen[0], hs = []
+      for (let i = 0; i < rec.headers.length; i += 2) hs.push([rec.headers[i], rec.headers[i + 1]])
+      const get = n => hs.filter(([x]) => x.toLowerCase() === n).map(([, v]) => v)
+      const [got] = get('authorization'), [date] = get('x-amz-date')
+      check(get('authorization').length === 1 && /^AWS4-HMAC-SHA256 Credential=AKIDCONFORMANCE0001\//.test(got ?? ''), 'the upstream Authorization is not a SigV4 one with the real access key id')
+      check(/^\d{8}T\d{6}Z$/.test(date ?? '') && Math.abs(Date.parse(date.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')) - Date.now()) < 900000, 'x-amz-date is not the time of sending')
+      check(get('x-amz-content-sha256')[0] === sha(Buffer.from(body)), 'x-amz-content-sha256 is not the body\'s hash')
+      const sign = got.match(/SignedHeaders=([^,]+)/)?.[1].split(';') ?? []
+      check(['content-type', 'host', 'x-amz-content-sha256', 'x-amz-date', 'x-amz-meta-who'].every(x => sign.includes(x)), `the signature leaves out a header it must cover (${sign.join(';')})`)
+      const want = signV4({ method: 'PUT', host: rec.host, target: rec.target, headers: hs, body: rec.body, accessKeyId: 'AKIDCONFORMANCE0001', secret: ctx.values.AWS_S3, region: 'eu-central-1', service: 's3', amzDate: date, sign })
+      check(got === want, 'the signature does not verify with the key\'s value')
+      check(!hs.some(([, v]) => v.includes(ctx.values.AWS_S3) || v.includes(h)) && !rec.target.includes(h), 'the value or the handle went upstream')
+      for (const [what, headers, target] of [['another region', { authorization: auth('us-east-1') }], ['another service', { authorization: auth('eu-central-1', 'sqs') }],
+        ['a bearer header', { authorization: `Bearer ${h}` }], ['a session token', { authorization: auth(), 'x-amz-security-token': 'x' }],
+        ['a chunk-signed body', { authorization: auth(), 'x-amz-content-sha256': 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD' }],
+        ['a target AWS reads another way', { authorization: auth() }, '/my-bucket/a*b'], ['a lowercase escape', { authorization: auth() }, '/my-bucket/a%2a']]) {
+        up.clear()
+        const x = await A.call('GET', `/s3.eu-central-1.amazonaws.com${target ?? '/my-bucket/k'}`, { headers })
+        check(x.status >= 400 && up.seen.length === 0, `${what}: got ${x.status} ${x.refusal ?? ''}`)
+      }
+      const m = await A.manifest()
+      check(JSON.stringify(m.keys.find(k => k.name === 'AWS_S3')?.site) === '{"sigv4":{"region":"eu-central-1","service":"s3"}}' && !JSON.stringify(m).includes('AKIDCONFORMANCE0001'), 'the manifest site is not {sigv4: {region, service}}, or it shows the access key id')
     }],
     ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {
       const bare = await C.call('GET', '/.well-known/stand-in')
