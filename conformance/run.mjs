@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { newKey } from '../poc/jose.mjs'
 import { Upstream, Approver, launch, scratch, leaks, plant } from './harness.mjs'
-import { cases, keysA, Failed } from './cases.mjs'
+import { cases, keysA, Failed, FEATURES } from './cases.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const argv = process.argv.slice(2)
@@ -50,7 +50,7 @@ async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL 
       return { status: r.status, headers: r.headers, text, bytes, view, cut, refusal: r.headers.get('sti-refusal') ?? undefined }
     },
     async manifest() { const r = await fetch(proc.url + '/.well-known/stand-in'); const t = await r.text(); views.push(t); return JSON.parse(t) },
-    async handle(n) { return (await inst.manifest()).keys.find(k => k.name === n)?.handle },
+    async handle(n) { if (name === 'A' && dropped.has(n)) throw new Failed(`the IUT would not start with ${n}, so this case cannot run (${dropped.get(n)})`); return (await inst.manifest()).keys.find(k => k.name === n)?.handle },
     async control(what, body = {}) { const r = await fetch(`${proc.url}/.sti-test/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (r.status !== 200) throw new Failed(`control ${what} answered ${r.status}`); return r.json() },
     async statement(jws) { const r = await fetch(`${proc.url}/.well-known/stand-in/statements`, { method: 'POST', body: jws }); views.push(await r.text()); return { status: r.status } },
   }
@@ -58,7 +58,19 @@ async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL 
 }
 
 const values = {}
-const A = await instance('A', { keys: keysA() })
+// Started without a feature's keys when it will not start with them (cases.mjs FEATURES): each feature is tried on
+// its own beside the keys every implementation has, after a start with them all fails.
+const dropped = new Map()
+let A
+const allA = keysA()
+try { A = await instance('A', { keys: allA }) } catch {
+  const featureKeys = new Set(FEATURES.flatMap(([, ks]) => ks)), base = allA.filter(k => !featureKeys.has(k.name))
+  for (const [what, ks] of FEATURES) {
+    try { (await instance('P', { keys: [...base, ...allA.filter(k => ks.includes(k.name))] })).stop() } catch { for (const k of ks) dropped.set(k, what) }
+  }
+  A = await instance('A', { keys: allA.filter(k => !dropped.has(k.name)) })
+}
+if (dropped.size) console.log(`the IUT would not start with every key; started without the keys for ${[...new Set(dropped.values())].join('; ')}\n`)
 for (const k of A.config.keys) values[k.name] = k.value
 const plainB = { name: 'PLAIN_KEY', value: plant(), locations: ['https://plain.example.com'] }
 const eachB = { name: 'EACH_KEY', value: plant(), locations: ['https://each.example.com'], approval: 'each' }
@@ -101,6 +113,6 @@ const fileLeaks = work.files().filter(f => !f.includes('config-') || f.endsWith(
 const control = up.seen.some(r => r.headers.some(h => h.includes(values.GITHUB_TOKEN)))
 console.log(`\nleak check: agent views ${views.length}, hits ${agentLeak ? 'FOUND' : 0}; receipts and IUT output ${work.files().length - 3} files, hits ${fileLeaks.length}; positive control ${control ? 'found' : 'MISSING'}`)
 work.remove()
-const ok = fail === 0 && !agentLeak && fileLeaks.length === 0 && control
+const ok = fail === 0 && !agentLeak && fileLeaks.length === 0 && control && dropped.size === 0
 console.log(`${pass} passed, ${fail} failed; ${ok ? 'CONFORMS' : 'DOES NOT CONFORM'}`)
 process.exit(ok ? 0 : 1)

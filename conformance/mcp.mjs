@@ -17,16 +17,37 @@ const here = dirname(fileURLToPath(import.meta.url))
 const dash = process.argv.indexOf('--')
 const command = dash >= 0 ? process.argv.slice(dash + 1) : ['node', join(here, '..', 'poc', 'mcp.mjs'), '--config', '{config}']
 const work = scratch(), up = await new Upstream().start()
-const keys = [
+const allKeys = [
   { name: 'GITHUB_TOKEN', value: plant(), locations: ['https://api.github.com'], actions: ['GET'], paths: ['/repos/'] },
   { name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } },
   { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
   { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0002', region: 'eu-central-1', service: 's3' } } },
 ]
-const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, receipts: { path: join(work.dir, 'receipts.jsonl'), key_hex: randomBytes(32).toString('hex') }, keys }
-const cfgPath = join(work.dir, 'config.json')
-writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
-const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'] })
+// Keys for features added after the first suite. A server that will not start with one (as it must refuse a member
+// it does not know) is started without it, so the rest can still be scored; the cases that need it fail.
+const FEATURES = { DENY_KEY: 'deny_paths and withhold_fields (5.3, 7.5)', AWS_S3: 'SigV4 sites (5.2)' }
+const spawnWith = (keys, tag) => {
+  const cfgPath = join(work.dir, `config-${tag}.json`)
+  const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, receipts: { path: join(work.dir, `receipts-${tag}.jsonl`), key_hex: randomBytes(32).toString('hex') }, keys }
+  writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
+  return spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'] })
+}
+// Whether a server started with these keys is still running after a second (an MCP server prints nothing first).
+const stays = async (keys, tag) => {
+  const c = spawnWith(keys, tag)
+  const died = await new Promise(r => { const t = setTimeout(() => r(false), 1000); c.on('exit', () => { clearTimeout(t); r(true) }) })
+  c.kill()
+  return !died
+}
+const dropped = new Map()
+if (!(await stays(allKeys, 'probe-all'))) {
+  const base = allKeys.filter(k => !FEATURES[k.name])
+  for (const k of allKeys.filter(k => FEATURES[k.name])) if (!(await stays([...base, k], `probe-${k.name}`))) dropped.set(k.name, FEATURES[k.name])
+  console.log(`the server would not start with every key; started without the keys for ${[...new Set(dropped.values())].join('; ')}\n`)
+}
+const keys = allKeys.filter(k => !dropped.has(k.name))
+const need = n => { if (dropped.has(n)) throw new Failed(`the server would not start with ${n}, so this case cannot run (${dropped.get(n)})`) }
+const child = spawnWith(keys, 'run')
 let stderr = ''
 child.stderr.on('data', d => { stderr += d })
 // If the server dies, say so with its exit status and how much it wrote to stderr; never the stderr itself, which a
@@ -68,9 +89,9 @@ const cases = [
     const r = await call('list_keys', {})
     const ks = r.structuredContent?.keys ?? []
     check(ks.length === keys.length && ks.every(k => k.handle && k.site && k.locations), 'keys missing or incomplete')
-    const d = ks.find(k => k.name === 'DENY_KEY'), a = ks.find(k => k.name === 'AWS_S3')
-    check(JSON.stringify(d?.deny_paths) === JSON.stringify(keys[2].deny_paths) && JSON.stringify(d?.withhold_fields) === JSON.stringify(keys[2].withhold_fields), 'list_keys does not show deny_paths and withhold_fields')
-    check(a?.site?.sigv4?.region === 'eu-central-1' && !JSON.stringify(a).includes('AKIDCONFORMANCE0002'), 'list_keys does not show the SigV4 site, or shows its access key id')
+    const d = ks.find(k => k.name === 'DENY_KEY'), a = ks.find(k => k.name === 'AWS_S3'), dk = allKeys.find(k => k.name === 'DENY_KEY')
+    if (!dropped.has('DENY_KEY')) check(JSON.stringify(d?.deny_paths) === JSON.stringify(dk.deny_paths) && JSON.stringify(d?.withhold_fields) === JSON.stringify(dk.withhold_fields), 'list_keys does not show deny_paths and withhold_fields')
+    if (!dropped.has('AWS_S3')) check(a?.site?.sigv4?.region === 'eu-central-1' && !JSON.stringify(a).includes('AKIDCONFORMANCE0002'), 'list_keys does not show the SigV4 site, or shows its access key id')
   }],
   ['M3', 'http_request puts the value only in the key\'s site upstream, and the result holds none', async () => {
     up.clear()
@@ -106,6 +127,7 @@ const cases = [
     }
   }],
   ['M6', 'deny_paths and withhold_fields hold through http_request (sections 5.3 and 7.5)', async () => {
+    need('DENY_KEY')
     for (const path of ['/v1/tokens', '/v1/Tokens/abc', '/v1/%74okens', '/accounts/x/keys?page=2']) {
       up.clear()
       const r = await call('http_request', { key: 'DENY_KEY', url: `https://deny.example.com${path}` })
@@ -121,6 +143,7 @@ const cases = [
     }
   }],
   ['M7', 'a SigV4 key: http_request goes out signed with the real key; the handle and the value stay out', async () => {
+    need('AWS_S3')
     up.clear()
     const body = '{"hello":"mcp"}'
     const r = await call('http_request', { key: 'AWS_S3', url: 'https://s3.eu-central-1.amazonaws.com/my-bucket/m.json', method: 'PUT', headers: { 'content-type': 'application/json' }, body })
@@ -133,10 +156,10 @@ const cases = [
     check(get('authorization').length === 1 && /^AWS4-HMAC-SHA256 Credential=AKIDCONFORMANCE0002\//.test(got ?? ''), 'the upstream Authorization is not a SigV4 one with the real access key id')
     check(get('x-amz-content-sha256')[0] === sha(Buffer.from(body)), 'x-amz-content-sha256 is not the body\'s hash')
     const sign = got.match(/SignedHeaders=([^,]+)/)?.[1].split(';') ?? []
-    const want = signV4({ method: 'PUT', host: rec.host, target: rec.target, headers: hs, body: rec.body, accessKeyId: 'AKIDCONFORMANCE0002', secret: keys[3].value, region: 'eu-central-1', service: 's3', amzDate: date, sign })
+    const want = signV4({ method: 'PUT', host: rec.host, target: rec.target, headers: hs, body: rec.body, accessKeyId: 'AKIDCONFORMANCE0002', secret: allKeys[3].value, region: 'eu-central-1', service: 's3', amzDate: date, sign })
     check(got === want, 'the signature does not verify with the key\'s value')
     const handle = (await call('list_keys', {})).structuredContent.keys.find(k => k.name === 'AWS_S3').handle
-    check(!hs.some(([, v]) => v.includes(keys[3].value) || v.includes(handle)) && !rec.target.includes(handle), 'the value or the handle went upstream')
+    check(!hs.some(([, v]) => v.includes(allKeys[3].value) || v.includes(handle)) && !rec.target.includes(handle), 'the value or the handle went upstream')
     up.clear()
     const t = await call('http_request', { key: 'AWS_S3', url: 'https://s3.eu-central-1.amazonaws.com/my-bucket/m.json', headers: { 'x-amz-security-token': 'x' } })
     check(t.isError && t.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:site-shape' && up.seen.length === 0, 'a session token was not refused')
@@ -150,11 +173,11 @@ for (const [id, title, fn] of cases) {
 }
 child.kill(); up.stop()
 await new Promise(r => setTimeout(r, 100))
-const values = keys.map(k => k.value)
+const values = allKeys.map(k => k.value)
 const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks((() => { try { return work.read(config.receipts.path).toString() } catch { return '' } })(), values)
 const control = controlSeen
 console.log(`\nleak check: ${seen.length} lines from the server, stderr and receipts, hits ${leak ? 'FOUND' : 0}; positive control ${control ? 'found' : 'MISSING'}`)
 work.remove()
-const ok = fail === 0 && !leak && control
+const ok = fail === 0 && !leak && control && dropped.size === 0
 console.log(`${pass} passed, ${fail} failed; ${ok ? 'CONFORMS' : 'DOES NOT CONFORM'}`)
 process.exit(ok ? 0 : 1)

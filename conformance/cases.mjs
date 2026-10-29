@@ -41,6 +41,14 @@ export function keysA() {
   ]
 }
 
+// Keys for features added after the first suite, newest last, with what they test. An implementation that refuses
+// to start with one (as it must refuse any member it does not know) is started without that feature's keys, newest
+// first, so the rest can still be scored; every case that needs a dropped key fails.
+export const FEATURES = [
+  ['deny_paths and withhold_fields (5.3, 7.5)', ['DENY_KEY']],
+  ['SigV4 sites (5.2)', ['AWS_S3']],
+]
+
 export function cases(ctx) {
   const { A, B, C, up, approver, custodian } = ctx
   const bearer = h => ({ authorization: `Bearer ${h}` })
