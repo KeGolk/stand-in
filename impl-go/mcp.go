@@ -199,6 +199,8 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 		} else {
 			target += "?" + k.Site.Query + "=" + k.Site.Prefix + handle
 		}
+	} else if b := k.Site.Basic; b != nil {
+		hdrs = append(hdrs, Header{"Authorization", basicOf(b.Username, handle)})
 	} else if v4 := k.Site.SigV4; v4 != nil {
 		hdrs = append(hdrs, Header{"Authorization", "AWS4-HMAC-SHA256 Credential=" + handle + "/" + amzDate(sp.nowMs())[:8] + "/" + v4.Region + "/" + v4.Service +
 			"/aws4_request, SignedHeaders=host, Signature=" + strings.Repeat("0", 64)})

@@ -270,3 +270,22 @@ The program rules against the real programs (MariaDB 10.11, psql 16, sqlite3 3.4
 - `body_handles` (`Key.PassBody`): a request whose one handle in the headers and target is a `"pass"` key's may
   carry handles in its body; the forward line counts them. C41.
 - `FuzzListedRefusal` has seeds for each; 4 minutes in all against the reference, no difference.
+
+## Eighth round (2026-10-29, SPEC 16.14)
+
+The Basic site (SPEC 5.2), for git's HTTP login, in `basic.go`. Run with real git 2.43 against `git http-backend`
+behind Basic auth: clone, fetch, push and `ls-remote` through this swap point; the value in no file git wrote, no
+receipt and no output.
+
+- `Site.Basic` (`{"basic": {"username": ...}}`, the whole site); the manifest shows the username.
+- Step 3: `basicCredential` decodes a `Basic` header value (standard base64 that encodes back the same) and its
+  handles count as in that header. `gunzipped` reads one gzip member with flags 0, its CRC-32 and size right and
+  nothing after it, at most `max_body`; a body handle is looked for in what it decompresses to.
+- Step 5: the one `Authorization` is exactly `basicOf(username, handle)`. Step 7: on a Basic site the gzip coding is
+  taken and the override checks read the decompressed body. The forward sends `basicOf(username, value)`.
+- `Proxy-Authorization` is never forwarded (`hopHeaders`); the reference had dropped it before looking for handles,
+  and now looks first, as this one did. Found by the differential fuzzer.
+- `FuzzBasicCredential` and `FuzzGunzip` check both helpers against the reference (oracle ops `basic`, `gunzip`).
+- `FuzzTokenOf` found `parseAny` taking a stray `}` after the value (`Decoder.More` is false before a closing
+  bracket; now the next token must be the end), and invalid UTF-8 in a token answer read differently from the
+  reference; such an answer is now no answer in both. The two inputs stay in `testdata/fuzz/FuzzTokenOf`.

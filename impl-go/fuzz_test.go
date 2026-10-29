@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -152,6 +153,45 @@ func FuzzCanonicalTarget(f *testing.F) {
 		ask(t, map[string]any{"op": "canonical", "target": b64([]byte(target))}, &want)
 		if got := canonicalTarget(target); got != want {
 			t.Fatalf("canonicalTarget(%q): reference %v, this %v", target, want, got)
+		}
+	})
+}
+
+func FuzzBasicCredential(f *testing.F) {
+	for _, s := range []string{"Basic eDp5", "basic  eC1hY2Nlc3MtdG9rZW46eQ==", "BASIC\teDp5\t", "Basic eDp5=", "Basic eDp", "Basic eDq5", "Bearer eDp5", "Basic", " Basic eDp5 ", "Basic eD p5", "Basic 4oCK"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, v string) {
+		var want *string
+		ask(t, map[string]any{"op": "basic", "value": b64([]byte(v))}, &want)
+		got := basicCredential(v)
+		if want == nil && got != "" || want != nil && *want != b64([]byte(got)) {
+			t.Fatalf("basicCredential(%q): reference %v, this %q", v, want, got)
+		}
+	})
+}
+
+func FuzzGunzip(f *testing.F) {
+	var one, two bytes.Buffer
+	for _, b := range []*bytes.Buffer{&one, &two} {
+		w := gzip.NewWriter(b)
+		w.Write([]byte("0032want 0123456789012345678901234567890123456789\n0000"))
+		w.Close()
+	}
+	both := append(append([]byte{}, one.Bytes()...), two.Bytes()...)
+	zeros := append(append(append([]byte{}, one.Bytes()...), 0, 0, 0), two.Bytes()...)
+	named := append([]byte{0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3, 'a', 0}, one.Bytes()[10:]...)
+	for _, b := range [][]byte{one.Bytes(), both, zeros, named, one.Bytes()[:one.Len()-1], append(one.Bytes(), 0)} {
+		f.Add(b, "gzip", uint16(64))
+	}
+	f.Add(one.Bytes(), " GZIP ", uint16(8))
+	f.Add(one.Bytes(), "gzip, gzip", uint16(64))
+	f.Fuzz(func(t *testing.T, body []byte, coding string, max uint16) {
+		var want *string
+		ask(t, map[string]any{"op": "gunzip", "codings": []string{b64([]byte(coding))}, "body": b64(body), "max": int(max)}, &want)
+		got := gunzipped(&Request{Headers: []Header{{"Content-Encoding", coding}}, Body: body}, int64(max))
+		if want == nil && got != nil || want != nil && (got == nil || *want != b64(got)) {
+			t.Fatalf("gunzipped(%q, %x, %d): reference %v, this %x", coding, body, max, want, got)
 		}
 	})
 }

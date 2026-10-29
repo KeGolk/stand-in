@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 54/54, MCP 7/7, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 54/54, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 55/55, MCP 7/7, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 55/55, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 93 of 93 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 100 of 100 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -176,7 +176,8 @@ it is `unknown-handle` when looked up (step 5), and in the target it is `handle-
 
 ### 5.2 Sites
 
-Where the handle goes in a request, and so where the swap point puts the value. There are two kinds.
+Where the handle goes in a request, and so where the swap point puts the value. There are two kinds, and three
+site processors (below) built on them.
 
 Header site: `{ "header": "Authorization", "template": "Bearer {secret}", "prefix": "" }`. The consumer sends the
 header with `template`, `{secret}` replaced by `prefix` and the handle. The swap point removes that header and sends
@@ -196,9 +197,9 @@ since which one the upstream reads is up to the upstream.
 `prefix` is up to 16 characters `[A-Za-z0-9-]` with an optional final `_` or `-`, so an SDK that checks a key's
 shape (`sk-proj-`, `ghp_`) accepts the handle. A query parameter name is 1 to 64 characters `[A-Za-z0-9_.-]`.
 
-Signers and minters are site processors: the request names the handle in a site and the swap point computes what
-goes upstream. Two are specified, minted sites and the SigV4 site; others (HMAC request signing, say) are outside
-this version.
+Signers, minters and the Basic login are site processors: the request names the handle in a site and the swap
+point computes what goes upstream. Three are specified, minted sites, the SigV4 site and the Basic site; others
+(HMAC request signing, say) are outside this version.
 
 A minted site is a header site with a `mint` member: `{"header": "Authorization", "template": "Bearer {secret}",
 "mint": {"kind": "github_app", "token_url": "https://api.github.com/app/installations/7/access_tokens",
@@ -229,7 +230,7 @@ The token is minted at step 11, after the forward's receipt, and only when the s
 least 60 more seconds by its clock; one mint serves every request until then, and requests that arrive while a mint is
 under way wait for it, so concurrent requests make one mint. Before the token request goes out the swap point writes a
 receipt line `{"decision": "mint", "of": M, "name": NAME, "host": TOKEN_HOST}` (`of` the forward it is minting for). An
-answer that is not 2xx, not JSON, or without a token of 1 to 4096 printable ASCII characters (`expires_in` a
+answer that is not 2xx, not JSON in valid UTF-8, or without a token of 1 to 4096 printable ASCII characters (`expires_in` a
 positive integer, `expires_at` a date, when present) fails the mint: the request gets 502 `upstream` and nothing
 reaches the upstream. The minted token, and a refresh token the endpoint rotates in, are held in memory only, are
 secrets like the value from then on (the scrub of 7.5 covers each, under the key's name, as do receipts and logs), and
@@ -263,6 +264,20 @@ service; the query parameters sorted by name then value, a name without `=` writ
 lowercased with its value trimmed and inner white space folded to one space, several values joined by `,`; the
 signed header names; the hex SHA-256 of the body. The vectors in `poc/test/sigv4-vectors.json` come from botocore
 1.35.0, and both implementations give its signatures for them.
+
+A Basic site is the whole site too: `{"basic": {"username": "x-access-token"}}`, for HTTP Basic login (RFC 7617),
+which is how git sends a token over HTTPS (`https://USER:TOKEN@host/...`, or a credential helper). `username` is 1 to
+256 printable ASCII characters other than `:`, and the value holds no control character. The consumer sends exactly
+one `Authorization: Basic ` followed by the standard base64, with padding, of `username`, `:` and the handle; that
+is what git and curl send. The manifest shows the username (it is not secret). At step 11 the swap point sends
+`Authorization: Basic` and the base64 of `username`, `:` and the value instead. A git client is pointed at the swap
+point by its URL: `git clone https://x-access-token:HANDLE@127.0.0.1:PORT/github.com/OWNER/REPO.git`, or a
+`url.<base>.insteadOf` setting. git never holds the value, so nothing the repository's own config names can reach it
+(section 7.8 has why that matters). git asks without a login first and logs in after the 401; that first request has
+no handle and is forwarded as any such request is (step 4). A Basic site takes a gzip body (git compresses most
+fetch requests): step 7. Fetching and pushing are both POST, so `approval: "writes"` would ask on every fetch; a key
+for fetching only gets `deny_paths: ["/*/*/git-receive-pack"]` (GitHub's paths; another host's may differ). A push
+larger than `max_body` is refused (`too-large`).
 
 ### 5.3 The `secret_use` authorization detail (RFC 9396)
 
@@ -513,7 +528,15 @@ writes a receipt (section 9).
    headers and target and it is one this swap point issued for a key whose `body_handles` is `"pass"`; more than one
    handle in the headers and target together (`one-handle`), and a handle in the target that is in the path, or that is not a handle this
    swap point issued for a key with a query site (`handle-outside-site`). A handle the consumer encodes is not found,
-   and is not swapped either, so hiding one sends only the handle.
+   and is not swapped either, so hiding one sends only the handle, with two exceptions. A header value that is
+   `Basic` (in any case), spaces or tabs, and a token of standard base64 with its padding that encodes back to the
+   same token is also searched as what that base64 decodes to, read byte for byte, and a handle found there counts
+   as in that header. A body with `Content-Encoding: gzip`, the only coding, is searched as what it decompresses to
+   when it is one gzip member (RFC 1952) with no optional header field (the flags byte 0, as git and zlib write it),
+   its CRC-32 and size right, nothing after it, and at most `max_body` bytes when decompressed; otherwise as it is.
+   What follows a member, a second member above all, some decoders read and others drop, so the checks could not
+   read it as every upstream does. `Proxy-Authorization` is searched like any header; it is for the hop to the swap
+   point and is never sent on (step 11).
    `body_handles` (a key member, `"refuse"` by default, or `"pass"`) is for an agent whose next request carries its
    own transcript, which can hold handles it has seen (an agent that ran `env`, with its API key's handle in its
    environment). Under `"pass"`, every handle in the body, of any key, goes to the upstream byte for byte; nothing is
@@ -522,19 +545,22 @@ writes a receipt (section 9).
    which a remote caller reaches only with a grant.
 4. Remote. A request with an `STI-Grant` header is remote. Verify the grant chain and the proof (sections 5.4,
    7.2), and the revocation set (`consumer-proof`). A remote request with no handle is refused (`out-of-grant`). A
-   local request with no handle is forwarded as it is, with `STI-*` headers dropped, and its receipt has no `name`.
+   local request with no handle is forwarded as it is, with `STI-*` headers and `Proxy-Authorization` dropped, and its receipt has no `name`.
 5. The key. Look it up by handle (`unknown-handle`, also for a rotated handle); refuse an expired handle
    (`expired`); refuse the handle outside its key's site (`handle-outside-site`: a header-site handle in the query or
    in another header, a query-site handle in a header) or in any other shape than the site gives, exactly
    (`site-shape`: for a header site the whole header value is the template with `prefix` and the handle in it; for a
-   query site one `&`-separated parameter of the query is exactly `{query}={prefix}{handle}`); refuse a host not in
+   query site one `&`-separated parameter of the query is exactly `{query}={prefix}{handle}`; for a Basic site the
+   one `Authorization` is exactly `Basic ` and the base64 of `{username}:{handle}`); refuse a host not in
    the key's locations (`not-bound-here`); refuse an expired key (`expired`).
 6. Scope. When the key has paths or deny paths, or the request is remote, the path must be plain: no dot segment in any spelling
    (`.`, `..`, and `..;`, which Tomcat and Spring read as `..`), no `%2e`, `%2f`, `%5c` or `%25` in any case, no `//`
    (`path-not-plain`). Then the key's methods (`out-of-scope`).
 7. Body encoding, on every request that carries a handle: refuse a `Content-Encoding` other than `identity`, and a
    `Content-Type` charset other than `utf-8`, `utf8` or `us-ascii` in any case (`encoded-body`). The checks read the body as UTF-8; a body the
-   upstream would read another way could hide what they look for.
+   upstream would read another way could hide what they look for. On a Basic site, one `Content-Encoding: gzip` is
+   taken when the body is a gzip member step 3 reads (`encoded-body` otherwise); the checks of this step then read
+   what it decompresses to, and the body goes upstream as it was sent.
    Method override, on every request that carries a handle, whatever the key's rules (`method-override`): any
    header whose name contains `method` in any case, except `Access-Control-Request-Method`; a field named `_method`
    in the query, a form body or a multipart `name=`, or an RFC 2231 `name*=` that percent-decodes to it (Go's mime
@@ -557,8 +583,8 @@ writes a receipt (section 9).
 10. Write the receipt. If that fails, refuse (`audit-failed`) and send nothing.
 11. Put the value in the site (for a minted site, the token, minted now if need be: 5.2), literally (no template
     expansion of `$` or anything else in the value), drop every
-    `STI-*` header, `DPoP`, and any `Range` or `If-Range`, and forward. Never follow a redirect. (A local request
-    with no handle went out at step 4 with only `STI-*` headers dropped: it carries no value.) If the upstream
+    `STI-*` header, `DPoP`, `Proxy-Authorization`, and any `Range` or `If-Range`, and forward. Never follow a redirect. (A local request
+    with no handle went out at step 4 with only `STI-*` headers and `Proxy-Authorization` dropped: it carries no value.) If the upstream
     cannot be reached, answer 502 `upstream`; the receipt already says the request was sent.
 
 ### 7.5 Response duties
@@ -820,8 +846,9 @@ attribute that could name a filter, and `clone -c` would write the agent's setti
 it checks out. What this does not stop, beyond E2 itself: a push or fetch in a repository whose `.git/config` the
 agent can write still obeys that config's `url.*.insteadOf`, `http.proxy` and URL-scoped `http.<url>.sslVerify`
 (shown by running git: a URL-scoped `sslVerify=false` wins over the forced one), so the key can be sent to another
-host or over unchecked TLS. Bind a git key only where the agent cannot write the repository's config, or give git the
-key through an HTTP site (E0), where git never holds it.
+host or over unchecked TLS. Bind a git key only where the agent cannot write the repository's config, or better,
+give git a Basic site (5.2, E0): git then holds only a handle, and whatever a repository's config sends elsewhere,
+or over unchecked TLS, is a handle no host can use.
 Bind a program's own file, not a wrapper script that picks one: Debian's `/usr/bin/psql` is `pg_wrapper`, a Perl
 script that cannot run under its real name; bind `/usr/lib/postgresql/VERSION/bin/psql`. A runner that is itself an interpreter (the Node reference) can be steered by the caller's environment
 (`NODE_OPTIONS`) before it reads any of this; a runner SHOULD be a native program that ignores such variables.
@@ -1036,7 +1063,13 @@ target, and thirteen bad mint policies that stop the start; C41 a key with `body
 its own handle and another key's goes out byte for byte with the value only in the site and `"body_handles": 2` on
 the forward line (none on a forward without one), the same body refused `handle-outside-site` with a key that
 refuses them, with no handle in the headers and with a second one there, nothing reaching the upstream, the manifest
-showing `body_handles` on that key alone, and three bad values that stop the start; R4 targets
+showing `body_handles` on that key alone, and three bad values that stop the start; C42 a Basic site: git's
+upload-pack request with the handle as the password goes out with the value instead, a gzip body sent byte for byte,
+and refused: another username, the handle with more after it, the handle as Bearer, a Bearer key's handle in Basic,
+a Basic handle in another header or in `Proxy-Authorization`, a second Basic handle in lower case, a handle or a
+method override inside a gzip body, gzip that does not decompress, gzip twice, two members, a member after zero
+bytes, a member with a file name, and gzip on a header site; `Proxy-Authorization` never sent on; the manifest site;
+and six bad sites or values that stop the start; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1504,6 +1537,36 @@ and refused more in four places, each where this text already said so. The refer
 | `cnf.jwk` was checked for its members only, not as a point on P-256 | Imported when the chain is verified, so a key off the curve is refused there. A proof by such a key never verified, so no case can tell the two apart from outside |
 
 93 of 93 mutants caught.
+
+### 16.14 git over HTTP, through a Basic site (2026-10-29)
+
+The second half of Ivan's "both" (16.12): a site for HTTP Basic login (5.2), so git gets a handle in place of the
+key. Built in both implementations and run with real git 2.43 against `git http-backend` behind a server that
+takes only `x-access-token:VALUE`: clone, a fetch of 40 new commits into a 400-commit history, a push to a new
+branch, and `ls-remote`, through each swap point. All passed; the server saw 18 requests, 14 with the right login
+and none with a wrong one; the value was in no file git wrote, no receipt and no swap point output, in plain or
+base64 form, and the positive control (the value in the swap point's config) was found.
+
+What running git showed:
+
+| Finding | What the text does |
+| --- | --- |
+| git asks first with no login and sends Basic only after a 401 | The first request has no handle and is forwarded as such (step 4); the upstream's 401 carries no value |
+| git compresses a fetch request body with gzip once it passes about 1 KB; four of the run's requests were | A Basic site takes one gzip coding and reads it as it decompresses at step 3 (handles) and step 7 (encoding, overrides); the body goes upstream as sent |
+| A handle can travel Basic-encoded in any header, where step 3 did not look | A `Basic` header value is also searched as what it decodes to, for every key |
+| Node's zlib reads a second gzip member, and drops everything after a member that starts with a zero byte; Go's reader reads every member | Only one member with flags 0 and nothing after it is read; anything else is `encoded-body` on a Basic site and searched as it stands elsewhere. Fuzz `FuzzGunzip` |
+| `Proxy-Authorization`: the reference dropped it before step 3, so a handle there was never found, while Go found it and forwarded the header when it held none | Searched like any header and never sent on (steps 3, 4, 11). Found by the differential fuzzer once it sent Basic logins |
+
+The suite: C42 (above, 11.2); the differential fuzzer sends Basic logins in the site, in other headers and in
+`Proxy-Authorization`, and seven kinds of gzip body (24,000 requests over eight seeds: no difference); Go fuzz
+targets `FuzzBasicCredential` and `FuzzGunzip` against the reference. Mutants `basic-decode`, `basic-shape`,
+`gzip-handles`, `gzip-override`, `gzip-trailing`, `proxy-auth` and `proxy-forward`; the mutant `encoded-body` had
+gone stale with the new step 7 and was fixed. 100 of 100 mutants caught; HTTP 55 of 55 on both.
+
+`FuzzTokenOf`, run longer in this round, found two older differences in reading a token answer (5.2): Go took JSON
+with a stray `}` after it (its decoder's `More` is false before a closing bracket), and the two replaced invalid
+UTF-8 in a refresh token differently, so the next mint would have sent different bytes. Go now needs the end of
+the input after the value, and an answer that is not valid UTF-8 is no answer in both.
 
 ## Appendix A. Wire examples
 

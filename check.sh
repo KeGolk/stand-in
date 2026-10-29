@@ -27,7 +27,7 @@ step() { # name command...
 }
 gotest() { (cd impl-go && go vet ./... && go test -count=1 ./... && go build -o standin-go .); }
 # Each Go fuzz target, checked against the reference, for GOFUZZ (default 15s).
-gofuzz() { (cd impl-go && for t in FuzzDenied FuzzHandles FuzzFieldCut FuzzCanonicalTarget FuzzTokenURL FuzzTokenOf FuzzListedRefusal; do go test -run '^$' -fuzz "^$t\$" -fuzztime "${GOFUZZ:-15s}" . || exit 1; done); }
+gofuzz() { (cd impl-go && for t in FuzzDenied FuzzHandles FuzzFieldCut FuzzCanonicalTarget FuzzTokenURL FuzzTokenOf FuzzListedRefusal FuzzBasicCredential FuzzGunzip; do go test -run '^$' -fuzz "^$t\$" -fuzztime "${GOFUZZ:-15s}" . || exit 1; done); }
 # The fuzz splits FUZZ requests over seeds so a failure names a small reproducible run.
 fuzz() {
   local seeds=(20261028 7 101 202 303 404 505 606) per k=2

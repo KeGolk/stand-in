@@ -41,6 +41,8 @@ export function keysA() {
     ...mintKeys(),
     // An agent's own API (section 7.4): each request carries the agent's transcript, which can hold handles it saw.
     { name: 'PASS_KEY', value: plant(), locations: ['https://llm.example.com'], site: { header: 'x-api-key', template: '{secret}' }, body_handles: 'pass' },
+    // git's login over HTTPS (section 5.2): Basic, with the token as the password.
+    { name: 'BASIC_KEY', value: plant(), locations: ['https://git.example.com'], site: { basic: { username: 'x-access-token' } } },
   ]
 }
 
@@ -68,6 +70,7 @@ export const FEATURES = [
   ['SigV4 sites (5.2)', ['AWS_S3']],
   ['minted sites (5.2)', MINT_NAMES],
   ['body_handles (7.4)', ['PASS_KEY']],
+  ['Basic sites (5.2)', ['BASIC_KEY']],
 ]
 
 export function cases(ctx) {
@@ -1011,6 +1014,59 @@ export function cases(ctx) {
         }
       }
       check(carried > 100, `the generator reached too few forwards with a value (${carried})`)
+    }],
+    ['C42', 'a Basic site: git\'s login goes out with the value as the password; a Basic-encoded handle is found in any header; a gzip body is read as it decompresses and sent as it was', async () => {
+      const h = await A.handle('BASIC_KEY'), key = A.config.keys.find(k => k.name === 'BASIC_KEY'), gh = await A.handle('GITHUB_TOKEN')
+      const basic = (user, secret) => 'Basic ' + Buffer.from(`${user}:${secret}`).toString('base64')
+      const auth = rec => { for (let i = 0; i < rec.headers.length; i += 2) if (rec.headers[i].toLowerCase() === 'authorization') return rec.headers[i + 1] }
+      const pkt = '0032want 0123456789012345678901234567890123456789\n00000009done\n'
+      up.clear()
+      const r = await A.call('POST', '/git.example.com/o/r.git/git-upload-pack', { headers: { authorization: basic('x-access-token', h), 'content-type': 'application/x-git-upload-pack-request' }, body: pkt })
+      check(r.status === 200, `got ${r.status} ${r.refusal ?? ''}`)
+      const got = up.seen.find(x => x.host === 'git.example.com')
+      check(got && auth(got) === basic('x-access-token', key.value), 'the upstream did not get Basic with the value as the password')
+      check(!JSON.stringify(got.headers).includes(h) && got.body.toString() === pkt, 'the handle went upstream, or the body changed')
+      // git compresses its fetch requests: taken on a Basic site, read as it decompresses, sent byte for byte.
+      const gz = gzipSync(Buffer.from(pkt.repeat(40)))
+      up.clear()
+      const z = await A.call('POST', '/git.example.com/o/r.git/git-upload-pack', { headers: { authorization: basic('x-access-token', h), 'content-type': 'application/x-git-upload-pack-request', 'content-encoding': 'gzip' }, body: gz })
+      check(z.status === 200, `a gzip body: got ${z.status} ${z.refusal ?? ''}`)
+      const zgot = up.seen.find(x => x.host === 'git.example.com')
+      check(zgot && Buffer.compare(zgot.body, gz) === 0, 'the gzip body did not go upstream as it was sent')
+      for (const [what, path, headers, body, code] of [
+        ['another username', '/git.example.com/o/r.git/info/refs', { authorization: basic('git', h) }, undefined, 'site-shape'],
+        ['the handle and more', '/git.example.com/o/r.git/info/refs', { authorization: basic('x-access-token', h + ' ') }, undefined, 'site-shape'],
+        ['the handle as Bearer', '/git.example.com/o/r.git/info/refs', { authorization: `Bearer ${h}` }, undefined, 'site-shape'],
+        ['a Bearer key\'s handle in Basic', '/api.github.com/user', { authorization: basic('x-access-token', gh) }, undefined, 'site-shape'],
+        ['a Basic handle in another header', '/git.example.com/o/r.git/info/refs', { 'x-login': basic('x-access-token', h) }, undefined, 'handle-outside-site'],
+        ['a Basic handle in Proxy-Authorization', '/git.example.com/o/r.git/info/refs', { 'proxy-authorization': basic('x-access-token', h) }, undefined, 'handle-outside-site'],
+        ['basic in lower case in another header', '/git.example.com/o/r.git/info/refs', { authorization: basic('x-access-token', h), 'x-login': basic('u', gh).replace('Basic', 'basic') }, undefined, 'one-handle'],
+        ['a handle inside a gzip body', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', h), 'content-encoding': 'gzip' }, gzipSync(`have ${gh}\n`), 'handle-outside-site'],
+        ['a method override inside a gzip body', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', h), 'content-encoding': 'gzip', 'content-type': 'application/json' }, gzipSync('{"_method":"DELETE"}'), 'method-override'],
+        ['gzip that does not decompress', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', h), 'content-encoding': 'gzip' }, Buffer.from('not gzip'), 'encoded-body'],
+        ['gzip twice', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', h), 'content-encoding': 'gzip, gzip' }, gzipSync(gzipSync(pkt)), 'encoded-body'],
+        // Only what every upstream reads the same way: one member, nothing after it (zlib drops what follows a zero byte).
+        ['a second gzip member after zero bytes', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', h), 'content-encoding': 'gzip' }, Buffer.concat([gzipSync(pkt), Buffer.alloc(4), gzipSync(`have ${gh}\n`)]), 'encoded-body'],
+        ['two gzip members', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', h), 'content-encoding': 'gzip' }, Buffer.concat([gzipSync(pkt), gzipSync(pkt)]), 'encoded-body'],
+        ['a gzip member with a file name', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', h), 'content-encoding': 'gzip' }, Buffer.concat([Buffer.from([0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3]), Buffer.from('a\0'), gzipSync(pkt).subarray(10)]), 'encoded-body'],
+        ['gzip on a header site', '/api.github.com/repos/kegolk/x', { authorization: `Bearer ${gh}`, 'content-encoding': 'gzip' }, gzipSync('{}'), 'encoded-body']]) {
+        up.clear()
+        const x = await A.call(body ? 'POST' : 'GET', path, { headers, body })
+        check(x.refusal === code, `${what}: got ${x.status} ${x.refusal ?? ''}, not ${code}`)
+        check(!up.seen.length, `${what}: something reached the upstream`)
+      }
+      // Proxy-Authorization is for the swap point's hop: never sent on, with a handle or without.
+      up.clear()
+      const pa = await A.call('GET', '/git.example.com/o/r.git/info/refs', { headers: { authorization: basic('x-access-token', h), 'proxy-authorization': 'Basic eDp5' } })
+      const pa2 = await A.call('GET', '/git.example.com/o/r.git/info/refs', { headers: { 'proxy-authorization': 'Basic eDp5' } })
+      check(pa.status === 200 && pa2.status === 200 && up.seen.length === 2, `a Proxy-Authorization with no handle: got ${pa.status} ${pa.refusal ?? ''}, ${pa2.status} ${pa2.refusal ?? ''}`)
+      check(!up.seen.some(x => x.headers.some((v, i) => i % 2 === 0 && v.toLowerCase() === 'proxy-authorization')), 'Proxy-Authorization went upstream')
+      const m = await A.manifest()
+      check(JSON.stringify(m.keys.find(k => k.name === 'BASIC_KEY')?.site) === '{"basic":{"username":"x-access-token"}}', 'the manifest site is not {basic: {username}}')
+      for (const bad of [{ basic: { username: 'a:b' } }, { basic: { username: '' } }, { basic: { username: 'x', realm: 'y' } }, { basic: { username: 'x' }, header: 'Authorization' }, { basic: 'x' }]) {
+        check(!(await ctx.starts([{ name: 'BAD_BASIC', value: plant(), locations: ['https://git.example.com'], site: bad }])), `started with the site ${JSON.stringify(bad)}`)
+      }
+      check(!(await ctx.starts([{ name: 'BAD_BASIC', value: plant() + '\n', locations: ['https://git.example.com'], site: { basic: { username: 'x' } } }])), 'started with a Basic value holding a line break')
     }],
   ]
 }

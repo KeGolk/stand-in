@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -141,7 +142,8 @@ func parseAny(b []byte) (any, error) {
 	if err := d.Decode(&v); err != nil {
 		return nil, err
 	}
-	if d.More() {
+	// More is false before a stray } or ]: only the end of the input will do.
+	if _, err := d.Token(); err != io.EOF {
 		return nil, errors.New("trailing data")
 	}
 	return v, nil

@@ -1,6 +1,7 @@
 // HTTP binding for the reference swap point: GET /.well-known/stand-in is the manifest, /<host>/<path> is the
 // transparent route an unmodified SDK reaches through its base-URL setting (Stand-in section 7.1).
 import { createServer, STATUS_CODES } from 'node:http'
+import { isUtf8 } from 'node:buffer'
 import { StreamScrub, FieldCut } from './scrub.mjs'
 import { refusal } from './gate.mjs'
 
@@ -14,7 +15,8 @@ const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade',
 // are dropped, fetch asks for what it can decode, and the scrub reads the decoded bytes.
 export function sendUpstream(forward, { method, body, dial = o => o }) {
   const target = new URL(forward.url)
-  const headers = forward.headers.filter(([h]) => !/^accept-(charset|encoding)$/i.test(h))
+  // Proxy-Authorization is for this hop: it is searched for handles (7.4 step 3) and never sent on.
+  const headers = forward.headers.filter(([h]) => !/^(accept-(charset|encoding)|proxy-authorization)$/i.test(h))
   return fetch(dial(target.origin) + target.pathname + target.search, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' })
 }
 
@@ -25,7 +27,8 @@ export const tokenPost = (dial = o => o) => async (url, { headers, body }) => {
   const all = headers.some(([h]) => h.toLowerCase() === 'accept') ? headers : [['Accept', 'application/json'], ...headers]
   const r = await fetch(dial(u.origin) + u.pathname + u.search, { method: 'POST', headers: all, body, redirect: 'manual', signal: AbortSignal.timeout(15000) })
   const b = Buffer.from(await r.arrayBuffer())
-  return { status: r.status, text: b.length <= 65536 ? b.toString('utf8') : '' }
+  // Valid UTF-8 or no answer: decoders replace bad bytes in different ways, and a refresh token read from them goes back.
+  return { status: r.status, text: b.length <= 65536 && isUtf8(b) ? b.toString('utf8') : '' }
 }
 
 // Response headers that hand the agent a credential of its own (section 7.5): a session cookie, or a token header
@@ -103,7 +106,7 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
     const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
     if (!m) return send(404, { 'content-type': 'text/plain' }, 'route is /<host>/<path>')
     const headers = []
-    for (let i = 0; i < req.rawHeaders.length; i += 2) if (!HOP.has(req.rawHeaders[i].toLowerCase())) headers.push([req.rawHeaders[i], req.rawHeaders[i + 1]])
+    for (let i = 0; i < req.rawHeaders.length; i += 2) if (!HOP.has(req.rawHeaders[i].toLowerCase()) || /^proxy-authorization$/i.test(req.rawHeaders[i])) headers.push([req.rawHeaders[i], req.rawHeaders[i + 1]])
     const get = n => headers.find(([h]) => h.toLowerCase() === n)?.[1]
     const remote = get('sti-grant') ? { grant: get('sti-grant'), proof: get('dpop') ?? '' } : null
     if (relay && !remote) {

@@ -45,12 +45,16 @@ type Site struct {
 	Template string
 	Prefix   string
 	SigV4    *SigV4Site // set for a SigV4 site
+	Basic    *BasicSite // set for a Basic site
 	Mint     *MintSite  // set for a minted site: a header site whose secret is a token minted with the value
 }
 
 func (s Site) isQuery() bool { return s.Query != "" }
 
 func (s Site) json() []byte {
+	if s.Basic != nil {
+		return newObj().raw("basic", newObj().str("username", s.Basic.Username).bytes()).bytes()
+	}
 	if s.SigV4 != nil {
 		return newObj().raw("sigv4", newObj().str("region", s.SigV4.Region).str("service", s.SigV4.Service).bytes()).bytes()
 	}
@@ -381,6 +385,17 @@ func parseSite(v any) (Site, error) {
 			return Site{}, errors.New("site.sigv4")
 		}
 		return Site{SigV4: &SigV4Site{AccessKeyID: a, Region: r, Service: sv}}, nil
+	}
+	if b, ok := m["basic"]; ok {
+		o, ok := b.(map[string]any)
+		if !ok || len(m) != 1 || len(o) != 1 {
+			return Site{}, errors.New("a basic site is the whole site: username")
+		}
+		u, ok := asStr(o["username"])
+		if !ok || !basicUserRe.MatchString(u) {
+			return Site{}, errors.New("site.basic.username")
+		}
+		return Site{Basic: &BasicSite{Username: u}}, nil
 	}
 	_, isQ := m["query"]
 	_, isH := m["header"]

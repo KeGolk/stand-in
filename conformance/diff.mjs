@@ -7,6 +7,7 @@
 // target, which header carries which value, the body). Groups the divergences and prints one sample of each, with
 // handles but never a value. Ends with a leak check over every response and both logs. Exit code 0 only if the two
 // never diverge and nothing leaks.
+import { gzipSync, gunzipSync } from 'node:zlib'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes, createHash } from 'node:crypto'
@@ -158,10 +159,13 @@ function generate() {
   const name = pick(names), clean = rnd() < 0.5, near = rnd() < 0.6
   const host = clean || (near && rnd() < 0.7) ? hostsOf[name] : pick(trickyHosts(near ? hostsOf[name] : hostsOf[pick(names)]))
   const target = clean ? pick(cleanTargets) : pick(targets), method = clean ? pick(['GET', 'GET', 'POST', 'PUT', 'DELETE']) : pick(methods)
-  const where = clean ? 'site' : pick(['site', 'site', 'site', 'lower', 'other', 'twice', 'query', 'body', 'two-keys', 'bad-check', 'none', 'space'])
+  const where = clean ? 'site' : pick(['site', 'site', 'site', 'lower', 'other', 'twice', 'query', 'body', 'two-keys', 'bad-check', 'none', 'space', 'basic-other'])
   const ov = !clean && rnd() < 0.12 ? [pick(overrides), pick(['DELETE', 'delete', 'GET', 'PUT', ' DELETE'])] : null
-  const bodyKind = clean ? (['GET', 'HEAD'].includes(method) ? 'none' : pick(['none', 'json'])) : pick(['none', 'none', 'none', 'json', 'json-method', 'form-method', 'multipart-method', 'bad-json', 'rfc2231', 'text'])
+  const bodyKind = clean ? (['GET', 'HEAD'].includes(method) ? 'none' : pick(['none', 'json'])) : pick(['none', 'none', 'none', 'json', 'json-method', 'form-method', 'multipart-method', 'bad-json', 'rfc2231', 'text', 'gzip-json', 'gzip-method', 'gzip-handle', 'gzip-two', 'gzip-zeros', 'gzip-name', 'gzip-twice'])
   const second = pick(names)
+  // Drawn here, once, so both sides get the same request.
+  const basicAt = [pick(['x-token', 'Proxy-Authorization', 'authorization']), pick(['Basic ', 'basic  ', 'BASIC\t']), pick(['x-access-token', 'u', ''])]
+  const coding = pick(['gzip', 'gzip', ' GZIP', 'x-gzip'])
   const remote = rnd() < 0.4 ? remoteSetup(name) : null, fault = clean ? 'ok' : pick(proofFaults)
   return side => {
     const ks = side === 'R' ? kR : kO, k = ks[name]
@@ -169,10 +173,12 @@ function generate() {
     const h = [], q = []
     let body = Buffer.alloc(0), type = ''
     const siteHeader = v => k.site.sigv4 ? ['Authorization', `AWS4-HMAC-SHA256 Credential=${v}/20261029/${k.site.sigv4.region}/${k.site.sigv4.service}/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}`]
+      : k.site.basic ? ['Authorization', 'Basic ' + Buffer.from(`${k.site.basic.username}:${v}`).toString('base64')]
       : k.site.header ? [k.site.header, k.site.template.replace('{secret}', v)] : null
     if (where === 'site' || where === 'two-keys') { const s = siteHeader(hv); if (s) h.push(s); else q.push(`${k.site.query}=${hv}`) }
-    if (where === 'lower') { const s = siteHeader(hv); if (s) h.push([s[0].toLowerCase(), s[1].toLowerCase()]); else q.push(`${k.site.query.toUpperCase()}=${hv}`) }
+    if (where === 'lower') { const s = siteHeader(hv); if (s) h.push([s[0].toLowerCase(), k.site.basic ? s[1].replace('Basic', 'basic') : s[1].toLowerCase()]); else q.push(`${k.site.query.toUpperCase()}=${hv}`) }
     if (where === 'other') h.push(['x-token', hv])
+    if (where === 'basic-other') h.push([basicAt[0], basicAt[1] + Buffer.from(`${basicAt[2]}:${hv}`).toString('base64')])
     if (where === 'twice') { const s = siteHeader(hv); if (s) h.push(s, s); else q.push(`${k.site.query}=${hv}`, `${k.site.query}=${hv}`) }
     if (where === 'query') q.push(`token=${hv}`)
     if (where === 'body') { body = Buffer.from(JSON.stringify({ token: hv })); type = 'application/json' }
@@ -187,6 +193,16 @@ function generate() {
     if (bodyKind === 'rfc2231') { body = Buffer.from("--b\r\ncontent-disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nDELETE\r\n--b--\r\n"); type = 'multipart/form-data; boundary=b' }
     if (bodyKind === 'bad-json') { body = Buffer.from('{"_method":'); type = 'application/json' }
     if (bodyKind === 'text') { body = Buffer.from('_method=DELETE'); type = 'text/plain' }
+    // gzip bodies: a Basic site reads one plain gzip member as it decompresses; anything else is encoded-body.
+    const gz = x => gzipSync(Buffer.from(x))
+    if (bodyKind === 'gzip-json') { body = gz('{"a":1}'); type = 'application/json' }
+    if (bodyKind === 'gzip-method') { body = gz('{"_method":"DELETE"}'); type = 'application/json' }
+    if (bodyKind === 'gzip-handle') { body = gz(`0032want ${hv}\n`); type = 'application/x-git-upload-pack-request' }
+    if (bodyKind === 'gzip-two') body = Buffer.concat([gz('{"a":1}'), gz('{"_method":"DELETE"}')])
+    if (bodyKind === 'gzip-zeros') body = Buffer.concat([gz('{"a":1}'), Buffer.alloc(3), gz('{"_method":"DELETE"}')])
+    if (bodyKind === 'gzip-name') body = Buffer.concat([Buffer.from([0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3]), Buffer.from('n\0'), gz('{"_method":"DELETE"}').subarray(10)])
+    if (bodyKind === 'gzip-twice') body = gzipSync(gz('{"a":1}'))
+    if (bodyKind.startsWith('gzip')) h.push(['content-encoding', bodyKind === 'gzip-twice' ? 'gzip, gzip' : coding])
     if (type) h.push(['content-type', type])
     const t = q.length ? target + (target.includes('?') ? '&' : '?') + q.join('&') : target
     if (remote) {
@@ -205,17 +221,24 @@ function generate() {
 }
 
 // What one side sent upstream, with values named instead of shown.
+// A gzip body that holds a handle differs between the sides only by the handle: compared as it decompresses.
+function unzipped(b) { try { return gunzipSync(b).toString('latin1').replace(/sti1_[A-Za-z0-9_]+/g, 'H') } catch { return b } }
 function records() {
   const out = up.seen.map(rec => {
     const at = []
     for (let j = 0; j < rec.headers.length; j += 2) for (const [n, v] of Object.entries(values)) if (rec.headers[j + 1].includes(v)) at.push(`${rec.headers[j].toLowerCase()}=${n}`)
+    // A Basic login holds the value base64-encoded, after its username.
+    for (let j = 0; j < rec.headers.length; j += 2) {
+      const b = /^Basic ([A-Za-z0-9+/=]+)$/.exec(rec.headers[j + 1])?.[1]
+      if (b) for (const [n, v] of Object.entries(values)) if (Buffer.from(b, 'base64').toString('latin1').endsWith(':' + v)) at.push(`${rec.headers[j].toLowerCase()}=basic:${Buffer.from(b, 'base64').toString('latin1').split(':')[0]}:${n}`)
+    }
     for (const [n, v] of Object.entries(values)) { if (rec.target.includes(v)) at.push(`target=${n}`); if (rec.body.includes(v)) at.push(`body=${n}`) }
     // The target with every value replaced by its name, so the two sides compare.
     let target = rec.target
     for (const [n, v] of Object.entries(values)) target = target.split(v).join(`<${n}>`).split(encodeURIComponent(v)).join(`<${n}>`)
     // A SigV4 signature holds no value and must come out the same on both sides (the clocks agree).
     const sig = rec.headers.filter((h, j) => j % 2 === 1 && /^AWS4-HMAC-SHA256 /.test(h) && rec.headers[j - 1].toLowerCase() === 'authorization').join()
-    return { method: rec.method, host: rec.host, target, at: at.sort().join(','), body: createHash('sha256').update(rec.body).digest('hex').slice(0, 12), ...(sig ? { sig } : {}) }
+    return { method: rec.method, host: rec.host, target, at: at.sort().join(','), body: createHash('sha256').update(unzipped(rec.body)).digest('hex').slice(0, 12), ...(sig ? { sig } : {}) }
   })
   up.clear()
   return out

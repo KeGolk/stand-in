@@ -16,7 +16,7 @@ import (
 
 var hopHeaders = map[string]bool{"connection": true, "keep-alive": true, "proxy-connection": true, "te": true,
 	"trailer": true, "transfer-encoding": true, "upgrade": true, "host": true, "content-length": true,
-	"accept-encoding": true, "accept-charset": true, "expect": true, "dpop": true}
+	"accept-encoding": true, "accept-charset": true, "expect": true, "dpop": true, "proxy-authorization": true}
 
 // credentialHeader says whether a response header hands the agent a credential
 // of its own (section 7.5): a session cookie, or a token header such as
@@ -70,6 +70,13 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	for _, h := range req.Headers {
 		ln := strings.ToLower(h.Name)
 		if hopHeaders[ln] || connListed[ln] || strings.HasPrefix(ln, "sti-") || d.key != nil && (ln == "range" || ln == "if-range") {
+			continue
+		}
+		if d.key != nil && d.key.Site.Basic != nil && strings.EqualFold(h.Name, "Authorization") {
+			if !placed {
+				out = append(out, Header{"Authorization", basicOf(d.key.Site.Basic.Username, secretText)})
+				placed = true
+			}
 			continue
 		}
 		if d.key != nil && d.key.Site.SigV4 == nil && !d.key.Site.isQuery() && strings.EqualFold(h.Name, d.key.Site.Header) {

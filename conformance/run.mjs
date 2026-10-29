@@ -112,7 +112,7 @@ up.stop(); approver.stop()
 allValues.push(...up.issued.map(x => x.token))
 const agentLeak = views.some(v => leaks(v, allValues))
 const fileLeaks = work.files().filter(f => !f.includes('config-') || f.endsWith('.log')).filter(f => leaks(work.read(f).toString('latin1'), allValues))
-const control = up.seen.some(r => r.headers.some(h => h.includes(values.GITHUB_TOKEN)))
+const control = [...up.headersSeen, ...up.seen.map(r => r.headers)].some(hs => hs.some(h => h.includes(values.GITHUB_TOKEN)))
 console.log(`\nleak check: agent views ${views.length}, hits ${agentLeak ? 'FOUND' : 0}; receipts and IUT output ${work.files().length - 3} files, hits ${fileLeaks.length}; positive control ${control ? 'found' : 'MISSING'}`)
 work.remove()
 const ok = fail === 0 && !agentLeak && fileLeaks.length === 0 && control && dropped.size === 0

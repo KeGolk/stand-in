@@ -1,6 +1,7 @@
 // The reference swap point (Stand-in section 7). Holds values in memory only, decides every request fail closed, and
 // writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are Stand-in's.
 import { createHash } from 'node:crypto'
+import { inflateRawSync, crc32 } from 'node:zlib'
 import { find, mint } from './handle.mjs'
 import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
 import { ProofChecker } from './dpop.mjs'
@@ -109,13 +110,38 @@ function encodedBody(headers) {
   return cs.some(c => !['utf-8', 'utf8', 'us-ascii'].includes(c))
 }
 
+// A Basic credential is searched as what it decodes to (section 7.4 step 3): git and curl send a handle that way.
+// Read byte for byte, and only standard base64 that encodes back the same, so every implementation reads one string.
+const BASIC = /^[ \t]*basic[ \t]+([A-Za-z0-9+/]+={0,2})[ \t]*$/i
+export function basicCredential(v) {
+  const m = BASIC.exec(v)
+  if (!m || m[1].length % 4) return null
+  const b = Buffer.from(m[1], 'base64')
+  return b.toString('base64') === m[1] ? b.toString('latin1') : null
+}
+const basicOf = (user, secret) => 'Basic ' + Buffer.from(`${user}:${secret}`, 'utf8').toString('base64')
+// A body sent with Content-Encoding gzip, the only coding, as it decompresses; else null. Only one gzip member with no
+// optional header field (as git writes it), its CRC and size right, nothing after it, and at most `max` bytes: what
+// comes after a member, or a second one, some upstreams read and others drop, so the checks could not read it as all do.
+export function gunzipped(headers, body, max) {
+  const ce = headers.filter(([h]) => h.toLowerCase() === 'content-encoding').map(([, v]) => String(v).trim().toLowerCase())
+  if (ce.length !== 1 || ce[0] !== 'gzip') return null
+  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b || body[2] !== 8 || body[3] !== 0) return null
+  try {
+    const { buffer, engine } = inflateRawSync(body.subarray(10), { maxOutputLength: Math.max(1, max), info: true })
+    const end = 10 + engine.bytesWritten
+    if (buffer.length > max || end + 8 !== body.length || body.readUInt32LE(end) !== crc32(buffer) || body.readUInt32LE(end + 4) !== buffer.length) return null
+    return buffer
+  } catch { return null }
+}
+
 // Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
 // not know stops it from starting, so a typo can never turn an approval or a limit off.
 const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'body_handles', 'limits', 'approval', 'exp', 'note'])
 // SigV4 query signing parameters. A request with any of them is refused: AWS takes one way of signing per request,
 // and the swap point's signature would sit in a URL an upstream may echo back (section 5.2).
 const QUERY_AUTH = /^x-amz-(?:algorithm|credential|date|expires|signedheaders|signature|security-token)$/i
-const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query', 'sigv4', 'mint'])
+const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query', 'sigv4', 'mint', 'basic'])
 const SIGV4_MEMBERS = ['access_key_id', 'region', 'service']
 function keyPolicy(k) {
   const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
@@ -125,6 +151,10 @@ function keyPolicy(k) {
   const v4 = k.site?.sigv4
   if (v4 !== undefined && (Object.keys(k.site).length !== 1 || typeof v4 !== 'object' || Object.keys(v4).length !== 3 || !SIGV4_MEMBERS.every(m => typeof v4[m] === 'string') ||
     !/^[A-Z0-9]{16,128}$/.test(v4.access_key_id) || !/^[a-z0-9-]{1,32}$/.test(v4.region) || !/^[a-z0-9-]{1,32}$/.test(v4.service))) throw new Error(`${k.name}: bad sigv4 site`)
+  // A Basic site is the whole site: the username (not secret) the value is sent with.
+  const basic = k.site?.basic
+  if (basic !== undefined && (Object.keys(k.site).length !== 1 || typeof basic !== 'object' || basic === null || Object.keys(basic).length !== 1 || typeof basic.username !== 'string' ||
+    !/^[\x20-\x39\x3b-\x7e]{1,256}$/.test(basic.username))) throw new Error(`${k.name}: bad basic site`)
   if (k.exp !== undefined && !Number.isInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
   if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
   // `withhold_fields` (section 7.5) is the key's own: names of JSON fields whose values its responses never show.
@@ -184,16 +214,16 @@ export class Gate {
       // Two kinds of site (section 5.2): a header with a template, or one query parameter (Google's `key=`).
       // A minted site (section 5.2) is a header site whose secret is a token minted with the value; the manifest shows
       // only its kind.
-      const site = k.site?.sigv4 ? { sigv4: { region: k.site.sigv4.region, service: k.site.sigv4.service } }
+      const site = k.site?.basic ? { basic: { username: k.site.basic.username } } : k.site?.sigv4 ? { sigv4: { region: k.site.sigv4.region, service: k.site.sigv4.service } }
         : k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site, ...(k.site?.mint ? { mint: { kind: k.site.mint?.kind } } : {}) }
       if (k.site?.mint !== undefined) mintPolicy(k.name, k.site.mint, k.value)
-      if (site.sigv4 && /[\x00-\x1f\x7f]/.test(k.value)) throw new Error(`${k.name}: a value holds a control character`)
+      if ((site.sigv4 || site.basic) && /[\x00-\x1f\x7f]/.test(k.value)) throw new Error(`${k.name}: a value holds a control character`)
       if (site.query !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(site.query)) throw new Error(`${k.name}: a query site names one plain parameter`)
-      if (site.query === undefined && !site.sigv4 && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
+      if (site.query === undefined && !site.sigv4 && !site.basic && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
       // A header carries no control character: CR or LF would start another header, and HTTP stacks that refuse them
       // would fail the request only after its receipt was written. A query site percent-encodes the value instead.
-      if (site.query === undefined && !site.sigv4 && /[\x00-\x1f\x7f]/.test((site.mint ? '' : k.value) + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
-      if (!site.sigv4 && !/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
+      if (site.query === undefined && !site.sigv4 && !site.basic && /[\x00-\x1f\x7f]/.test((site.mint ? '' : k.value) + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
+      if (!site.sigv4 && !site.basic && !/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
       const key = { accessKeyId: k.site?.sigv4?.access_key_id, mint: k.site?.mint, retired: [], approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
       this.#keys.set(k.name, key)
       if (key.mint) {
@@ -411,9 +441,11 @@ export class Gate {
     // A handle belongs in exactly one place, the site of its key. Anywhere else, something is steering the request;
     // in the body only when the one handle in the headers and target is a key's whose body_handles is "pass" (an
     // agent's own transcript, sent back each turn), and then those go out as they are.
-    const placed = req.headers.flatMap(([h, v]) => find(v).map(f => ({ header: h, value: v, ...f })))
+    const placed = req.headers.flatMap(([h, v]) => [...find(v), ...find(basicCredential(v) ?? '')].map(f => ({ header: h, value: v, ...f })))
     const inURL = find(req.path)
-    const bodyHandles = find(body.toString('utf8')).length
+    // A gzip body is read as it decompresses, here and at step 7; it goes upstream as it was sent.
+    const plain = gunzipped(req.headers, body, this.maxBody)
+    const bodyHandles = find((plain ?? body).toString('utf8')).length
     if (bodyHandles) {
       const one = placed.length + inURL.length === 1 ? (placed[0] ?? inURL[0]).handle : null
       if (!one || this.#keys.get(this.#handles.get(one)?.name)?.body_handles !== 'pass') return this.#refuse('handle-outside-site', 'a handle is in the body', ctx)
@@ -470,6 +502,10 @@ export class Gate {
       if (req.headers.some(([x, v]) => x.toLowerCase() === 'x-amz-content-sha256' && /^streaming-/i.test(v.trim()))) return this.#refuse('encoded-body', 'a chunk-signed body cannot be signed again; send the body whole', ctx)
       if (!canonicalTarget(req.path)) return this.#refuse('site-shape', 'a SigV4 target is URI-encoded as AWS reads it: letters, digits and -._~ plain, every other byte %XX in upper case', ctx)
       if ((req.path.split(/\?(.*)/s)[1] ?? '').split('&').some(x => QUERY_AUTH.test(x.split('=')[0]))) return this.#refuse('site-shape', 'a SigV4 request is signed in Authorization only, never in the query (no presigned URL)', ctx)
+    } else if (k.site.basic) {
+      if (p.query || p.header.toLowerCase() !== 'authorization') return this.#refuse('handle-outside-site', `${name} goes only in Authorization, as a Basic login`, ctx)
+      if (p.value !== basicOf(k.site.basic.username, k.handle)) return this.#refuse('site-shape', `Authorization must be exactly Basic and the base64 of ${k.site.basic.username}:<handle>`, ctx)
+      if (req.headers.filter(([x]) => x.toLowerCase() === 'authorization').length !== 1) return this.#refuse('site-shape', 'Authorization is sent more than once', ctx)
     } else {
       if (p.query || p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
       if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)
@@ -480,8 +516,10 @@ export class Gate {
     const pathOnly = req.path.split('?')[0]
     if ((k.paths.length || k.deny_paths.length || k.site.sigv4 || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
     if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
-    if (encodedBody(req.headers)) return this.#refuse('encoded-body', 'a request with a handle sends its body uncompressed, in UTF-8', ctx)
-    if (overridesMethod(req.headers, req.path, body)) return this.#refuse('method-override', 'method override headers or fields', ctx)
+    // A Basic site takes one gzip coding (git compresses its fetch requests), read as it decompresses.
+    const gz = k.site.basic && plain !== null
+    if (encodedBody(gz ? req.headers.filter(([h]) => h.toLowerCase() !== 'content-encoding') : req.headers)) return this.#refuse('encoded-body', 'a request with a handle sends its body uncompressed, in UTF-8', ctx)
+    if (overridesMethod(req.headers, req.path, gz ? plain : body)) return this.#refuse('method-override', 'method override headers or fields', ctx)
     if (k.paths.length && !k.paths.some(q => under(pathOnly, q))) return this.#refuse('out-of-scope', `${name} does not allow this path`, ctx)
     if (denied(pathOnly, k.deny_paths)) return this.#refuse('out-of-scope', `${name} may never be used on this path`, ctx)
 
@@ -558,6 +596,10 @@ export class Gate {
       return { forward: { url: origin + req.path, headers: hs, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
     }
     const headers = kept.filter(([h]) => h.toLowerCase() !== p.header.toLowerCase())
+    if (k.site.basic) {
+      headers.push(['Authorization', basicOf(k.site.basic.username, k.value)])
+      return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
+    }
     if (k.mint) return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1, mint: true } }
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
     headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])

@@ -494,7 +494,11 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return 0, refuse("host-not-bound", h+" is not bound to any key")
 	}
 	// 3. Where the handles are.
+	plain := gunzipped(req, sp.cfg.MaxBody)
 	inBody := len(findHandles(req.Body))
+	if plain != nil {
+		inBody = len(findHandles(plain))
+	}
 	type found struct {
 		h   string
 		hdr int
@@ -504,6 +508,11 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	for i, hd := range req.Headers {
 		for _, m := range findHandles(hd.Value) {
 			fs = append(fs, found{hd.Value[m.start:m.end], i, m.start})
+		}
+		if c := basicCredential(hd.Value); c != "" {
+			for _, m := range findHandles(c) {
+				fs = append(fs, found{c[m.start:m.end], i, m.start})
+			}
 		}
 	}
 	for _, m := range findHandles(rest) {
@@ -541,10 +550,29 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		}
 	}
 	// The step 7 body checks, done here so they run without the lock.
+	// A Basic site reads one gzip coding as it decompresses (git compresses
+	// its fetch requests); the body still goes as it was sent.
 	var encoded, override bool
 	if len(fs) == 1 {
-		encoded = encodedBody(req)
-		override = !encoded && methodOverride(req, d.query)
+		view := req
+		if plain != nil {
+			sp.mu.Lock()
+			r := sp.handles[fs[0].h]
+			sp.mu.Unlock()
+			if r != nil && r.key.Site.Basic != nil {
+				v := *req
+				v.Body = plain
+				v.Headers = nil
+				for _, h := range req.Headers {
+					if !strings.EqualFold(h.Name, "Content-Encoding") {
+						v.Headers = append(v.Headers, h)
+					}
+				}
+				view = &v
+			}
+		}
+		encoded = encodedBody(view)
+		override = !encoded && methodOverride(view, d.query)
 	}
 	// 4. Remote: the signatures first, without the lock.
 	grant, ng := req.get("STI-Grant")
@@ -648,6 +676,16 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 					return 0, refuse("site-shape", "a SigV4 request is signed in Authorization only, never in the query (no presigned URL)")
 				}
 			}
+		}
+	} else if b := k.Site.Basic; b != nil {
+		if f.hdr == -1 || !strings.EqualFold(req.Headers[f.hdr].Name, "Authorization") {
+			return 0, refuse("handle-outside-site", "the handle goes only in Authorization, as a Basic login")
+		}
+		if req.Headers[f.hdr].Value != basicOf(b.Username, f.h) {
+			return 0, refuse("site-shape", "Authorization must be exactly Basic and the base64 of "+b.Username+":<handle>")
+		}
+		if _, n := req.get("Authorization"); n != 1 {
+			return 0, refuse("site-shape", "Authorization is sent more than once")
 		}
 	} else if k.Site.isQuery() {
 		if f.hdr != -1 {

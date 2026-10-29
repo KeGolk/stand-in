@@ -7,15 +7,19 @@
 //   {"op":"cut","body":B64,"fields":[...],"chunks":[n, ...]}   {"out":B64,"found":bool}
 //   {"op":"canonical","target":B64}                 true or false
 //   {"op":"tokenurl","url":STRING}                  true or false
-//   {"op":"tokenof","kind":K,"text":B64,"now":SECONDS}   {"token","life","refresh"} or null (text read as UTF-8)
+//   {"op":"tokenof","kind":K,"text":B64,"now":SECONDS}   {"token","life","refresh"} or null (text that is not UTF-8 is no answer)
 //   {"op":"listed","name":PROGRAM,"args":[...]}    true when the run binding refuses those arguments (7.8)
+//   {"op":"basic","value":B64}                      what a Basic header value decodes to (B64), or null (7.4 step 3)
+//   {"op":"gunzip","codings":[B64...],"body":B64,"max":N}   the body as it decompresses (B64), or null
 import { createInterface } from 'node:readline'
+import { isUtf8 } from 'node:buffer'
 import { denied } from '../poc/grant.mjs'
 import { HANDLE, checksum } from '../poc/handle.mjs'
 import { FieldCut } from '../poc/scrub.mjs'
 import { canonicalTarget } from '../poc/sigv4.mjs'
 import { tokenURLOK, tokenOf } from '../poc/mint.mjs'
 import { listedRefusal } from '../poc/runner.mjs'
+import { basicCredential, gunzipped } from '../poc/gate.mjs'
 
 const str = b => Buffer.from(b, 'base64').toString('latin1')
 const ops = {
@@ -29,11 +33,14 @@ const ops = {
     return { out: Buffer.from(out, 'latin1').toString('base64'), found: !!f.seen.credential }
   },
   canonical: q => canonicalTarget(str(q.target)),
+  basic: q => { const c = basicCredential(str(q.value)); return c === null ? null : Buffer.from(c, 'latin1').toString('base64') },
+  gunzip: q => { const b = gunzipped(q.codings.map(c => ['Content-Encoding', str(c)]), Buffer.from(q.body, 'base64'), q.max); return b === null ? null : b.toString('base64') },
   tokenurl: q => tokenURLOK(q.url),
   listed: q => listedRefusal(q.name, q.args, '/nonexistent') !== null,
   tokenof: q => {
     let json = null
-    try { json = JSON.parse(Buffer.from(q.text, 'base64').toString('utf8')) } catch { /* not JSON */ }
+    const b = Buffer.from(q.text, 'base64')
+    try { if (isUtf8(b)) json = JSON.parse(b.toString('utf8')) } catch { /* not JSON */ }
     return tokenOf({ kind: q.kind }, json, q.now)
   },
 }

@@ -20,14 +20,15 @@ export const sha = b => createHash('sha256').update(b).digest('hex')
 export class Upstream {
   // `blob`: every byte value, much of it not valid UTF-8, for the binary cases (C22).
   constructor() {
-    this.seen = []; this.blob = Buffer.concat([Buffer.from([...Array(256).keys()]), randomBytes(65280)]); this.server = createServer((q, s) => this.#handle(q, s))
+    this.seen = []; this.headersSeen = []; this.blob = Buffer.concat([Buffer.from([...Array(256).keys()]), randomBytes(65280)]); this.server = createServer((q, s) => this.#handle(q, s))
     // A request node:http cannot parse (a lowercase method, say) still reached the upstream: it is recorded, empty,
     // so a case that expects nothing upstream fails.
     this.server.on('clientError', (e, sock) => { this.seen.push({ method: '', host: '', target: '', headers: [], body: Buffer.alloc(0), unparsable: true }); sock.destroy() })
   }
   async start() { await new Promise(r => this.server.listen(0, '127.0.0.1', r)); this.url = `http://127.0.0.1:${this.server.address().port}`; return this }
   stop() { this.server.closeAllConnections?.(); this.server.close() }
-  clear() { this.seen = [] }
+  // `headersSeen`: the headers of every request of the run, cleared or not, for the leak check's positive control.
+  clear() { this.headersSeen.push(...this.seen.map(r => r.headers)); this.seen = [] }
 
   // Token endpoints for minted sites (section 5.2), on token.example: /oauth for the three OAuth kinds,
   // /app/installations/7/access_tokens as GitHub's, /client/v4/user/tokens as Cloudflare's. Each issues a fresh

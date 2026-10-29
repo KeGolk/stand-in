@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Minted sites (section 5.2): the key's value is long-lived (a refresh token,
@@ -403,6 +404,11 @@ func tokenRequest(k *Key, now float64) ([]Header, []byte, error) {
 func tokenOf(mt *MintSite, text []byte, now float64) (string, float64, *string, bool) {
 	// Numbers stay exact: one too large for a float elsewhere in the answer
 	// must not make it unreadable.
+	// Valid UTF-8 only: decoders replace bad bytes in different ways, and a
+	// refresh token read from them is sent back.
+	if !utf8.Valid(text) {
+		return "", 0, nil, false
+	}
 	j, err := parseAny(text)
 	if err != nil {
 		return "", 0, nil, false

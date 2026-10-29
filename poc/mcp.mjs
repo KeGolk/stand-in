@@ -59,6 +59,7 @@ async function httpRequest(a) {
   if (k.site.query && u.searchParams.has(k.site.query)) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:site-shape', title: 'site shape', status: 403, detail: `leave out ${k.site.query}=; the swap point adds it` })
   if (k.site.query) target += (u.search ? '&' : '?') + `${k.site.query}=${k.site.prefix}${k.handle}`
   // A SigV4 key (section 5.2): the handle stands as the access key id; the swap point signs.
+  else if (k.site.basic) headers.push(['Authorization', 'Basic ' + Buffer.from(`${k.site.basic.username}:${k.handle}`).toString('base64')])
   else if (k.site.sigv4) headers.push(['Authorization', `AWS4-HMAC-SHA256 Credential=${k.handle}/${new Date().toISOString().slice(0, 10).replaceAll('-', '')}/${k.site.sigv4.region}/${k.site.sigv4.service}/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}`])
   else headers.push([k.site.header, k.site.template.replace('{secret}', () => k.site.prefix + k.handle)])
   const d = await gate.decide({ method, host: u.host, path: target, headers, body, reason: a.reason ?? null })
