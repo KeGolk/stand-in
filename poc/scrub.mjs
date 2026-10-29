@@ -72,6 +72,22 @@ export const decodedView = (s, bytes = false, seen = null) => {
 // whole. A second check runs after the replace; if any form is still there (overlapping values can cause that), the
 // whole text is withheld rather than sent with part of a secret in it.
 export const WITHHELD = '[response withheld: a secret was still readable in it after scrubbing]'
+export const WITHHELD_KEY = '[response withheld: it held a private key]'
+
+// Credentials the upstream hands out (section 7.5): a key that can make keys (GitLab, Slack, OpenAI admin, Stripe)
+// must not become a new key the agent holds, since nothing would then bound or record its use. Each shape is a
+// prefix the issuer chose so scanners can find it, so a match is very unlikely to be anything else. A match is
+// replaced by CREDENTIAL wherever it stands, at most SHAPE_MAX characters of it. A PEM private key withholds the
+// body (or cuts the stream): its base64 lines have no prefix to find them by.
+export const CREDENTIAL = '[credential]'
+export const SHAPES = [
+  'gh[pousr]_[A-Za-z0-9]{36,252}', 'github_pat_[A-Za-z0-9_]{22,245}', 'glpat-[A-Za-z0-9_-]{20,250}',
+  'xox[abeoprs]-[A-Za-z0-9-]{10,251}', 'sk-(?:proj|svcacct|admin|ant)-[A-Za-z0-9_-]{20,248}', 'sk-[A-Za-z0-9]{48}',
+  '[rs]k_(?:live|test)_[A-Za-z0-9]{16,248}', 'whsec_[A-Za-z0-9]{24,250}', 'AIza[0-9A-Za-z_-]{35}',
+  'ya29\\.[0-9A-Za-z_-]{20,251}', 'npm_[A-Za-z0-9]{36}', 'hf_[A-Za-z0-9]{34}', 'dop_v1_[0-9a-f]{64}',
+]
+export const SHAPE_MAX = 256
+export const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/
 
 // A response body is scrubbed as bytes, not as text (`bytes: true`): each byte is one character, as latin1 reads it,
 // and every form and value is matched as its UTF-8 bytes. So an image or a PDF passes byte for byte, and a body that
@@ -89,10 +105,11 @@ export class Scrubber {
     const list = []
     for (const { name, value } of secrets) for (const f of forms(value).map(view)) if (!this.mark.has(f)) { this.mark.set(f, `[secret ${name}]`); list.push(f) }
     list.sort((a, b) => b.length - a.length)
-    this.re = list.length ? new RegExp(list.map(escapeRe).join('|'), 'g') : null
+    // Forms first: at a place where a form and a shape both start, the value's own mark wins.
+    this.re = new RegExp([...list.map(escapeRe), ...SHAPES].join('|'), 'g')
     const raw = [...new Set(secrets.map(s => view(s.value)))]
     this.longestValue = Math.max(0, ...raw.map(v => v.length))
-    this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : null
+    this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : /(?!)/
     this.#values = raw
     // For text whose case is not kept, such as header names: any form or value, in any case.
     this.anyCase = list.length ? new RegExp([...list, ...raw].map(escapeRe).join('|'), 'i') : null
@@ -119,14 +136,18 @@ export class Scrubber {
   // The same keys, for bodies read as bytes. Built once.
   forBytes() { return this.bytes ? this : (this.#bytes ??= new Scrubber(this.#secrets, { bytes: true })) }
 
-  scrub(text) {
+  // What a match is replaced by: the key's mark for a form, CREDENTIAL for a shape.
+  markOf(m) { return this.mark.get(m) ?? CREDENTIAL }
+
+  // `seen`, when given, collects what was found: `value` (a form was marked), `credential` (a shape was).
+  scrub(text, seen = null) {
     const s = String(text)
-    if (!this.re) return s
-    const out = s.replace(this.re, m => this.mark.get(m))
+    const out = s.replace(this.re, m => { const k = this.markOf(m); if (seen) seen[k === CREDENTIAL ? 'credential' : 'value'] = true; return k })
     this.re.lastIndex = 0
     const left = this.re.test(out)
     this.re.lastIndex = 0
-    if (left || this.raw.test(decodedView(out, this.bytes))) return WITHHELD
+    if (left || this.raw.test(decodedView(out, this.bytes))) { if (seen) seen.withheld = true; return WITHHELD }
+    if (PRIVATE_KEY.test(out) || PRIVATE_KEY.test(decodedView(out, this.bytes))) { if (seen) seen.withheld = true; return WITHHELD_KEY }
     return out
   }
 }
@@ -148,7 +169,9 @@ export class StreamScrub {
     this.window = ''
     this.#held = 0
     this.#capped = false
-    this.keep = Math.max(0, ...[...scrubber.mark.keys()].map(f => f.length)) - 1
+    this.keep = Math.max(SHAPE_MAX, ...[...scrubber.mark.keys()].map(f => f.length)) - 1
+    // What the stream found so far, as Scrubber.scrub's `seen`.
+    this.seen = {}
   }
 
   #held
@@ -156,11 +179,14 @@ export class StreamScrub {
 
   #release(final) {
     const re = this.s.re
-    if (!re) { const out = this.pending; this.pending = ''; return out }
     const p = this.pending, boundary = final ? p.length : p.length - this.#hold(p)
     let out = '', at = 0
     re.lastIndex = 0
-    for (let m; (m = re.exec(p)) && m.index < boundary;) { out += p.slice(at, m.index) + this.s.mark.get(m[0]); at = m.index + m[0].length }
+    for (let m; (m = re.exec(p)) && m.index < boundary;) {
+      const k = this.s.markOf(m[0])
+      this.seen[k === CREDENTIAL ? 'credential' : 'value'] = true
+      out += p.slice(at, m.index) + k; at = m.index + m[0].length
+    }
     re.lastIndex = 0
     const cut = Math.max(at, boundary, 0)
     out += p.slice(at, cut)
@@ -171,12 +197,15 @@ export class StreamScrub {
     re.lastIndex = 0
     // The held-back text is read too, with its forms marked as they will be: a value that has arrived whole in an
     // encoding only the decoded view reads is found before any of it goes out.
-    const held = this.pending.replace(re, m => this.s.mark.get(m))
+    const held = this.pending.replace(re, m => this.s.markOf(m))
     re.lastIndex = 0
     const view = { padded: false }, d = decodedView(seen + held, this.s.bytes, view)
     // A tail that reached 1 MiB before it held a value's worth of characters went out anyway; then 8 characters of
     // a value in a row are enough to cut, so no more than that goes out however thinly the value is spread.
-    if (left || this.s.raw.test(d) || view.padded || (!final && this.#capped && this.s.runs?.test(d))) throw new Error('a secret was still readable in a streamed response')
+    if (left || this.s.raw.test(d) || view.padded || PRIVATE_KEY.test(seen + held) || PRIVATE_KEY.test(d) || (!final && this.#capped && this.s.runs?.test(d))) {
+      this.seen.withheld = true
+      throw new Error('a secret was still readable in a streamed response')
+    }
     // The decoded view drops NUL first, so the window can too: a mostly-NUL body then keeps a small window instead
     // of a megabyte that is decoded again on every chunk.
     this.window = this.#tail(seen.replaceAll('\0', ''))

@@ -13,9 +13,9 @@ if [ "${1:-}" = "--mutant" ]; then
   if [ -z "${2:-}" ]; then "$0" --mutant whole && "$0" --mutant stream; exit $?; fi
   mkdir "$work/src" && cp -R ./*.mjs test "$work/src/"
   case "$2" in
-    whole) perl -pi -e 's/^  scrub\(text\) \{$/  scrub(text) { return String(text) }\n  unused(text) {/' "$work/src/scrub.mjs"
-           grep -q 'scrub(text) { return String(text) }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
-    stream) perl -pi -e 's/^  push\(chunk\) \{.*$/  push(chunk) { return chunk }/; s/^  end\(\) \{.*$/  end() { return "" }/' "$work/src/scrub.mjs"
+    whole) perl -pi -e 's/^  scrub\(text, seen = null\) \{$/  scrub(text, seen = null) { return String(text) }\n  unused(text, seen) {/' "$work/src/scrub.mjs"
+           grep -q 'scrub(text, seen = null) { return String(text) }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
+    stream) perl -0pi -e 's/^  push\(chunk\) \{\n.*?^  \}$/  push(chunk) { return chunk }/ms; s/^  end\(\) \{.*$/  end() { return "" }/m' "$work/src/scrub.mjs"
            grep -q 'push(chunk) { return chunk }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
     *) echo "mutants: whole, stream"; exit 2 ;;
   esac

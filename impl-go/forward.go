@@ -18,6 +18,22 @@ var hopHeaders = map[string]bool{"connection": true, "keep-alive": true, "proxy-
 	"trailer": true, "transfer-encoding": true, "upgrade": true, "host": true, "content-length": true,
 	"accept-encoding": true, "accept-charset": true, "expect": true, "dpop": true}
 
+// credentialHeader says whether a response header hands the agent a credential
+// of its own (section 7.5): a session cookie, or a token header such as
+// OpenStack's X-Subject-Token. ln is lowercase.
+func credentialHeader(ln string) bool {
+	switch ln {
+	case "set-cookie", "set-cookie2", "authorization", "authentication-info":
+		return true
+	}
+	for _, w := range []string{"token", "secret", "session", "passw", "apikey", "api-key", "api_key"} {
+		if strings.Contains(ln, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // upstreamDown answers 502 `upstream`. The receipt already says the request
 // was sent.
 func upstreamDown(bw *bufio.Writer, req *Request) {
@@ -119,33 +135,67 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	// What the scrub met goes on record after the response (section 9), on
+	// every way out of here.
+	var fd found
+	st := sp.scrub.newStream()
+	defer func() {
+		st.found.value = st.found.value || fd.value
+		st.found.credential = st.found.credential || fd.credential
+		st.found.withheld = st.found.withheld || fd.withheld
+		sp.writeNotice(d, st.found)
+	}()
 	var hdrs []Header
 	for _, n := range names {
 		ln := strings.ToLower(n)
-		if hopHeaders[ln] && ln != "dpop" || ln == "content-encoding" || !sp.scrub.nameClean(n) {
+		if hopHeaders[ln] && ln != "dpop" || ln == "content-encoding" {
+			continue
+		}
+		if !sp.scrub.nameClean(n) {
+			fd.value = true
+			continue
+		}
+		// A session cookie or a token header is a credential of the agent's
+		// own (section 7.5): dropped whole.
+		if credentialHeader(ln) {
+			fd.credential = true
 			continue
 		}
 		for _, v := range resp.Header[n] {
-			if sv, ok := sp.scrub.scrubHeader(v); ok {
+			if sv, ok := sp.scrub.scrubHeaderFound(v, &fd); ok {
 				hdrs = append(hdrs, Header{n, sv})
 			}
 		}
 	}
+	var notices []string
 	if (resp.StatusCode == 401 || resp.StatusCode == 403) && d.key != nil {
-		hdrs = append(hdrs, Header{"STI-Notice", "key-rejected " + d.key.Name})
+		notices = append(notices, "key-rejected "+d.key.Name)
+	}
+	if fd.credential {
+		notices = append(notices, "credential-withheld")
+	}
+	// One STI-Notice, its notices in this order, with body-withheld last when
+	// the body is withheld.
+	notice := func(more ...string) []Header {
+		all := append(notices[:len(notices):len(notices)], more...)
+		if len(all) == 0 {
+			return hdrs
+		}
+		return append(hdrs[:len(hdrs):len(hdrs)], Header{"STI-Notice", strings.Join(all, ", ")})
 	}
 	noBody := req.Method == "HEAD" || resp.StatusCode == 204 || resp.StatusCode == 304 || resp.StatusCode < 200
 	if noBody {
-		writeHead(bw, resp.StatusCode, hdrs)
+		writeHead(bw, resp.StatusCode, notice())
 		bw.Flush()
 		return true
 	}
 	if withhold {
-		hdrs = append(hdrs, Header{"STI-Notice", "body-withheld"}, Header{"Content-Length", "0"})
-		writeHead(bw, resp.StatusCode, hdrs)
+		fd.withheld = true
+		writeHead(bw, resp.StatusCode, append(notice("body-withheld"), Header{"Content-Length", "0"}))
 		bw.Flush()
 		return true
 	}
+	hdrs = notice()
 	http10 := req.Proto == "HTTP/1.0"
 	sent := false
 	sendHead := func() {
@@ -168,7 +218,6 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		}
 		bw.Flush()
 	}
-	st := sp.scrub.newStream()
 	buf := make([]byte, 32768)
 	for {
 		n, rerr := body.Read(buf)
@@ -180,7 +229,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		chunk, cut := st.feed(buf[:n], final)
 		if cut {
 			if !sent {
-				hdrs = append(hdrs, Header{"STI-Notice", "body-withheld"}, Header{"Content-Length", "0"})
+				hdrs = append(notice("body-withheld"), Header{"Content-Length", "0"})
 				writeHead(bw, resp.StatusCode, hdrs)
 				bw.Flush()
 				return true

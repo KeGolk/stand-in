@@ -8,8 +8,8 @@ only ran the suites and read their output.
 
 | Suite | Result |
 | --- | --- |
-| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 44/44, CONFORMS, leak check 0 hits, positive control found (suite of 44 cases with C31, after the gap review, differential fuzzing and SPEC 16.6 changes below) |
-| Differential, `node diff.mjs` (reference against this) | 40,000 requests over eight seeds, the same decision, upstream bytes, response and receipts |
+| HTTP, `node run.mjs -- impl-go/standin-go --config {config}` | 47/47, CONFORMS, leak check 0 hits, positive control found (suite of 47 cases with C34, after the gap review, differential fuzzing, SPEC 16.6 and 16.7 changes below) |
+| Differential, `node diff.mjs` (reference against this) | 40,000 requests over eight seeds, the same decision, upstream bytes, response and receipts; 3,000 more (seed 401) after the 16.7 changes |
 | MCP, `node mcp.mjs -- impl-go/standin-go --config {config}` | 5/5, CONFORMS (`--mcp` still works; without it the MCP suite's config selects MCP) |
 
 First run 18/28 on the original suite, then 28/28; 29/33 on the updated suite until the second review's rules were
@@ -160,3 +160,19 @@ Each with a test that fails without it, in `rules_test.go`:
 - `limits.tz`: an IANA name, only with `hours`, loaded from the embedded `time/tzdata` so every machine reads it the
   same; `Local` is refused; a child keeps its parent's (`TestHoursTZ`). On a case-insensitive file system Go may
   load a name in the wrong case, which the spec only says it SHOULD refuse (it names the same zone).
+
+## Second research round (2026-10-29, SPEC 16.7)
+
+Each failed first: `egress_test.go` did not build against 7b00747 (none of the functions existed), and C32 to C34
+failed against that commit's binary.
+
+- Credential shapes (SPEC 7.5): `shapes` in `scrub.go`, matched in `replaceTo` after the forms, each a prefix and a
+  greedy run; a first-byte table (`shapeFirst`) keeps the cost off bytes no shape starts with. Without it 8 MiB of
+  NUL took 1.2 s instead of 0.15 s. `maxLen` is at least 256, so a stream always holds back 255 bytes
+  (`TestShortValueHoldsLongestCredential`). A PEM private key header, plain or in the decoded view, counts as a leak
+  in `leaks`.
+- Credential headers: `credentialHeader` in `forward.go` drops `Set-Cookie`, token, secret, session, password and
+  API key headers; one `STI-Notice` now carries every notice, comma-separated, in the spec's order.
+- `wantsUpgrade` refuses `Upgrade`, `Connection: upgrade` and `HTTP2-Settings` at step 2.
+- `writeNotice` adds the notice line after the response, on every way out of `forward` (a `defer`), with `of` from
+  the forward receipt's `n` and `name: null` for a request without a handle.

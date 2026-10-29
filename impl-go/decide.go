@@ -28,11 +28,33 @@ type dec struct {
 	approval string
 	charged  []charge // what step 8 took, given back when the request is not sent
 	chargeMs int64
+	rn       int64 // the forward receipt's n, for the notice line after the response
 }
 
 type charge struct {
 	id          string
 	rate, quota bool
+}
+
+// wantsUpgrade says whether a request asks to change protocol: an Upgrade
+// header, `upgrade` listed in Connection, or HTTP2-Settings (h2c).
+func wantsUpgrade(req *Request) bool {
+	if _, n := req.get("Upgrade"); n > 0 {
+		return true
+	}
+	if _, n := req.get("HTTP2-Settings"); n > 0 {
+		return true
+	}
+	for _, h := range req.Headers {
+		if strings.EqualFold(h.Name, "Connection") {
+			for _, t := range strings.Split(h.Value, ",") {
+				if strings.EqualFold(strings.TrimSpace(t), "upgrade") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (d *dec) receipt() *rcpt {
@@ -450,6 +472,11 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	if req.Method == "TRACE" || req.Method == "CONNECT" {
 		return 0, refuse("bad-request", req.Method+" is not forwarded")
 	}
+	// An upgrade (WebSocket, h2c) turns the connection into a stream no rule
+	// or scrub sees into.
+	if wantsUpgrade(req) {
+		return 0, refuse("bad-request", "an upgrade is not forwarded")
+	}
 	if (req.Method == "GET" || req.Method == "HEAD") && len(req.Body) > 0 {
 		return 0, refuse("bad-request", "a "+req.Method+" request has no body")
 	}
@@ -778,10 +805,12 @@ func (sp *SwapPoint) route(req *Request, bw *bufio.Writer) bool {
 		writeRefusal(bw, req, ref)
 		return true
 	}
-	if err := sp.writeReceipt(d.receipt(), ""); err != nil {
+	r := d.receipt()
+	if err := sp.writeReceipt(r, ""); err != nil {
 		sp.refund(d)
 		writeRefusal(bw, req, refuse("audit-failed", "the receipt could not be written; nothing was sent"))
 		return true
 	}
+	d.rn = r.n
 	return sp.forward(d, bw)
 }

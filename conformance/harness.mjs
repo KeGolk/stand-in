@@ -77,6 +77,33 @@ export class Upstream {
       for (let i = 0; i < text.length; i += step) { if (!s.write(text.slice(i, i + step))) await new Promise(r => s.once('drain', r)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
+    if (path.endsWith('/mint')) {
+      // An API whose key can make keys (section 7.5): it hands back a new credential of every listed shape, in a
+      // JSON body (`form` stream: 5-byte pieces that arrive apart), as cookies and token headers (`form` headers), or
+      // a PEM private key (`form` pem). Each run makes new ones; `minted` lists them for the case to look for.
+      const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', run = n => [...randomBytes(n)].map(b => ALNUM[b % 62]).join('')
+      this.minted = [
+        'gh' + 'p_' + run(36), 'github' + '_pat_' + run(22) + '_' + run(59), 'gl' + 'pat-' + run(20), 'xo' + 'xb-' + run(12) + '-' + run(24),
+        'sk' + '-proj-' + run(60), 'sk' + '-ant-api03-' + run(60), 'sk' + '_live_' + run(24), 'AI' + 'za' + run(35), 'ya' + '29.' + run(40), 'h' + 'f_' + run(34),
+      ]
+      if (form === 'headers') {
+        const t = run(40)
+        this.minted = [t]
+        s.writeHead(200, { 'content-type': 'application/json', 'set-cookie': [`session=${t}; HttpOnly`, `other=${t}`], 'x-subject-token': t, 'x-auth-token': t, 'x-request-id': 'kept' })
+        return s.end('{}')
+      }
+      if (form === 'pem') {
+        const b = randomBytes(900).toString('base64')
+        this.minted = [b.slice(100, 164)]
+        s.writeHead(200, { 'content-type': 'application/json' })
+        return s.end(JSON.stringify({ private_key: `-----BEGIN ${'PRIVATE'} KEY-----\n${b.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n` }))
+      }
+      s.writeHead(200, { 'content-type': 'application/json' })
+      const text = JSON.stringify({ created: this.minted.map((token, i) => ({ id: i, token })) })
+      if (form !== 'stream') return s.end(text)
+      for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
+      return s.end()
+    }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
     if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
     if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }

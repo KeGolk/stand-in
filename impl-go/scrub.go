@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,88 @@ import (
 type form struct {
 	b   []byte
 	rep []byte
+}
+
+// found says what a scrub met: a form of a value, a credential shape, or text
+// it had to withhold (section 9's notice line).
+type found struct{ value, credential, withheld bool }
+
+// Credentials an upstream hands out (section 7.5): a key that can make keys
+// must not become a key the agent holds. Each shape is a prefix the issuer
+// chose so scanners find it, then a run of one character set; the run is
+// taken greedily, between min and max characters.
+type shape struct {
+	prefixes []string
+	set      func(byte) bool
+	min, max int
+}
+
+func alnum(c byte) bool       { return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
+func alnumU(c byte) bool      { return alnum(c) || c == '_' }
+func alnumUD(c byte) bool     { return alnum(c) || c == '_' || c == '-' }
+func alnumD(c byte) bool      { return alnum(c) || c == '-' }
+func lowerHexDig(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' }
+
+var shapes = []shape{
+	{[]string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}, alnum, 36, 252},
+	{[]string{"github_pat_"}, alnumU, 22, 245},
+	{[]string{"glpat-"}, alnumUD, 20, 250},
+	{[]string{"xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"}, alnumD, 10, 251},
+	{[]string{"sk-proj-", "sk-svcacct-", "sk-admin-", "sk-ant-"}, alnumUD, 20, 248},
+	{[]string{"sk-"}, alnum, 48, 48},
+	{[]string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"}, alnum, 16, 248},
+	{[]string{"whsec_"}, alnum, 24, 250},
+	{[]string{"AIza"}, alnumUD, 35, 35},
+	{[]string{"ya29."}, alnumUD, 20, 251},
+	{[]string{"npm_"}, alnum, 36, 36},
+	{[]string{"hf_"}, alnum, 34, 34},
+	{[]string{"dop_v1_"}, lowerHexDig, 64, 64},
+}
+
+// shapeMax is the longest a shape match can be; a stream holds back one less.
+const shapeMax = 256
+
+var credentialMark = []byte("[credential]")
+
+// shapeFirst marks the bytes a shape can start with, so most bytes cost one
+// lookup.
+var shapeFirst = func() (t [256]bool) {
+	for _, sh := range shapes {
+		for _, p := range sh.prefixes {
+			t[p[0]] = true
+		}
+	}
+	return
+}()
+
+// shapeAt gives the length of the credential shape that starts data, or 0.
+func shapeAt(data []byte) int {
+	if len(data) == 0 || !shapeFirst[data[0]] {
+		return 0
+	}
+	for _, sh := range shapes {
+		for _, p := range sh.prefixes {
+			if !bytes.HasPrefix(data, []byte(p)) {
+				continue
+			}
+			n := 0
+			for len(p)+n < len(data) && n < sh.max && sh.set(data[len(p)+n]) {
+				n++
+			}
+			if n >= sh.min {
+				return len(p) + n
+			}
+		}
+	}
+	return 0
+}
+
+// privateKey finds a PEM private key header: its base64 lines have no prefix to
+// find them by, so the text holding one is withheld.
+var privateKey = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+
+func holdsPrivateKey(b []byte) bool {
+	return bytes.Contains(b, []byte("PRIVATE KEY-----")) && privateKey.Match(b)
 }
 
 type Scrubber struct {
@@ -183,22 +266,25 @@ func buildScrubber(all []form, values [][]byte, names []string) *Scrubber {
 		sc.byFirst[f.b[0]] = append(sc.byFirst[f.b[0]], i)
 		sc.maxLen = max(sc.maxLen, len(f.b))
 	}
+	sc.maxLen = max(sc.maxLen, shapeMax)
 	return sc
 }
 
 // replace scrubs data. Unless final, it stops before the last maxLen-1 bytes,
 // whose fate is not yet known. It returns the scrubbed output and how many
 // input bytes it used.
-func (sc *Scrubber) replace(data []byte, final bool) ([]byte, int) {
+func (sc *Scrubber) replace(data []byte, final bool, fd *found) ([]byte, int) {
 	limit := len(data)
 	if !final {
 		limit = max(len(data)-(sc.maxLen-1), 0)
 	}
-	return sc.replaceTo(data, limit)
+	return sc.replaceTo(data, limit, fd)
 }
 
-// replaceTo scrubs the forms that start before limit.
-func (sc *Scrubber) replaceTo(data []byte, limit int) ([]byte, int) {
+// replaceTo scrubs the forms, and then the credential shapes, that start before
+// limit. At a place where both start, the form wins. fd, when not nil, records
+// what was replaced.
+func (sc *Scrubber) replaceTo(data []byte, limit int, fd *found) ([]byte, int) {
 	out := make([]byte, 0, limit)
 	i, from := 0, 0
 	for i < limit {
@@ -209,19 +295,31 @@ func (sc *Scrubber) replaceTo(data []byte, limit int) ([]byte, int) {
 				break
 			}
 		}
-		if f == nil {
-			i++
+		if f != nil {
+			out = append(append(out, data[from:i]...), f.rep...)
+			i += len(f.b)
+			from = i
+			if fd != nil {
+				fd.value = true
+			}
 			continue
 		}
-		out = append(append(out, data[from:i]...), f.rep...)
-		i += len(f.b)
-		from = i
+		if n := shapeAt(data[i:]); n > 0 && !sc.fold {
+			out = append(append(out, data[from:i]...), credentialMark...)
+			i += n
+			from = i
+			if fd != nil {
+				fd.credential = true
+			}
+			continue
+		}
+		i++
 	}
 	return append(out, data[from:i]...), i
 }
 
 func (sc *Scrubber) scrubAll(data []byte) []byte {
-	out, _ := sc.replace(data, true)
+	out, _ := sc.replace(data, true, nil)
 	return out
 }
 
@@ -394,12 +492,18 @@ func (sc *Scrubber) leaks(text []byte) bool {
 			return true
 		}
 	}
+	if !sc.fold && holdsPrivateKey(text) {
+		return true
+	}
 	if bytes.IndexByte(text, 0) >= 0 || bytes.ContainsAny(text, "&\\%") {
 		r1 := decodeRound(text)
 		if paddedEntity(stripNUL(text)) || paddedEntity(r1) {
 			return true
 		}
 		dv := stripNUL(decodeRound(r1))
+		if !sc.fold && holdsPrivateKey(dv) {
+			return true
+		}
 		if sc.fold {
 			dv = lowerASCII(dv)
 		}
@@ -413,9 +517,16 @@ func (sc *Scrubber) leaks(text []byte) bool {
 }
 
 // scrubHeader scrubs one header value. ok is false when it must be withheld.
-func (sc *Scrubber) scrubHeader(v string) (string, bool) {
-	out := sc.scrubAll([]byte(v))
+func (sc *Scrubber) scrubHeader(v string) (string, bool) { return sc.scrubHeaderFound(v, nil) }
+
+// scrubHeaderFound is scrubHeader, recording in fd what it met: a header that
+// must be withheld counts as a reflected value.
+func (sc *Scrubber) scrubHeaderFound(v string, fd *found) (string, bool) {
+	out, _ := sc.replace([]byte(v), true, fd)
 	if sc.leaks(out) {
+		if fd != nil {
+			fd.value = true
+		}
 		return "", false
 	}
 	return string(out), true
@@ -442,6 +553,7 @@ type stream struct {
 	held    int    // len(pending) after the last release
 	capped  bool   // the last hold let text go before a value's worth was held back
 	runs    [][]byte
+	found   found // what the stream met so far
 }
 
 func (sc *Scrubber) newStream() *stream {
@@ -473,7 +585,7 @@ func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 	if !final {
 		limit -= st.hold(st.pending)
 	}
-	out, used := st.sc.replaceTo(st.pending, limit)
+	out, used := st.sc.replaceTo(st.pending, limit, &st.found)
 	st.pending = st.pending[:copy(st.pending, st.pending[used:])]
 	st.held = len(st.pending)
 	if len(out) == 0 {
@@ -484,12 +596,14 @@ func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 	view := append(st.window, out...)
 	all := append(view[:len(view):len(view)], st.sc.scrubAll(st.pending)...)
 	if st.sc.leaks(all) {
+		st.found.withheld = true
 		return nil, true
 	}
 	// A tail that reached 1 MiB before it held a value's worth of characters
 	// went out anyway; then 8 characters of a value in a row are enough to
 	// cut, so no more than that goes out however thinly a value is spread.
 	if !final && st.capped && st.hasRun(decodedView(all)) {
+		st.found.withheld = true
 		return nil, true
 	}
 	st.window = st.tail(view)

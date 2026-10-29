@@ -555,6 +555,7 @@ func (sp *SwapPoint) control(req *Request, bw *bufio.Writer, name string) {
 type rcpt struct {
 	method, host, path, consumer, name string
 	bodySHA, approved, approval        string
+	n                                  int64 // set when written
 }
 
 var dropCRLF = strings.NewReplacer("\r", "", "\n", "")
@@ -612,8 +613,53 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 	sp.roffs = append(sp.roffs, sp.rsize)
 	sp.rsize += int64(len(line)) + 1
 	sp.rprev = hmacHex(sp.cfg.ReceiptKey, line)
+	r.n = sp.rn
 	sp.rn++
 	return nil
+}
+
+// writeNotice adds the line after a response (section 9): what the scrub met
+// in the answer to forward receipt d.rn. Not a decision: it counts against no
+// quota. Nothing is written for a clean response.
+func (sp *SwapPoint) writeNotice(d *dec, fd found) {
+	var notices []string
+	if fd.value {
+		notices = append(notices, "value-reflected")
+	}
+	if fd.credential {
+		notices = append(notices, "credential-withheld")
+	}
+	if fd.withheld {
+		notices = append(notices, "body-withheld")
+	}
+	if len(notices) == 0 {
+		return
+	}
+	sp.rmu.Lock()
+	defer sp.rmu.Unlock()
+	o := newObj().str("v", "sti1").num("n", sp.rn).
+		str("ts", time.UnixMilli(sp.nowMs()).UTC().Format("2006-01-02T15:04:05.000Z")).
+		str("decision", "notice").num("of", d.rn)
+	if d.key != nil {
+		o.str("name", d.key.Name)
+	} else {
+		o.raw("name", []byte("null"))
+	}
+	o.raw("notices", strArrayJSON(notices)).str("prev", sp.rprev)
+	line := o.bytes()
+	if fi, err := os.Stat(sp.cfg.ReceiptsPath); err != nil || !os.SameFile(fi, sp.rfi) {
+		return
+	}
+	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
+		return
+	}
+	if sp.cfg.Relay {
+		sp.rf.Sync()
+	}
+	sp.roffs = append(sp.roffs, sp.rsize)
+	sp.rsize += int64(len(line)) + 1
+	sp.rprev = hmacHex(sp.cfg.ReceiptKey, line)
+	sp.rn++
 }
 
 // receiptLines reads lines from to to (both included) back from the log.

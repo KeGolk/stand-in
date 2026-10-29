@@ -627,6 +627,42 @@ export function cases(ctx) {
         check(up.seen.length === 0, `${line.split(' HTTP')[0]}: something reached the upstream`)
       }
     }],
+    ['C32', 'a credential the upstream mints comes back as [credential]: in a body, streamed, as a cookie or token header; a private key withholds the body', async () => {
+      const h = { headers: bearer(await A.handle('GITHUB_TOKEN')) }
+      for (const form of ['json', 'stream']) {
+        const r = await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
+        const kept = up.minted.filter(t => r.view.includes(t)).length
+        check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status})`)
+        check(r.text.split('[credential]').length - 1 === up.minted.length, `${form}: the [credential] marks do not match what was minted`)
+      }
+      const hd = await A.call('POST', '/api.github.com/repos/kegolk/mint?form=headers', h)
+      check(!hd.view.includes(up.minted[0]), 'a cookie or token header came back')
+      check(hd.headers.get('x-request-id') === 'kept', 'an ordinary header was dropped')
+      check(/credential-withheld/.test(hd.headers.get('sti-notice') ?? ''), 'no STI-Notice: credential-withheld')
+      const pem = await raw(A.url, 'POST /api.github.com/repos/kegolk/mint?form=pem HTTP/1.1', [`Authorization: ${h.headers.authorization}`])
+      check(!pem.text.includes('PRIVATE KEY') && !pem.text.includes(up.minted[0]), 'a private key came back')
+    }],
+    ['C33', 'a request asking to upgrade the connection (WebSocket, h2c) is refused with bad-request and never goes out', async () => {
+      const h = `Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`
+      for (const extra of [['Upgrade: websocket', 'Connection: Upgrade', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13'], ['Upgrade: h2c', 'Connection: Upgrade, HTTP2-Settings', 'HTTP2-Settings: AAMAAABkAAQAAP__'], ['Upgrade: websocket']]) {
+        up.clear()
+        const r = await raw(A.url, 'GET /api.github.com/user HTTP/1.1', [h, ...extra])
+        check(r.refusal === 'bad-request', `${extra[0]}${extra.length > 1 ? ' with Connection' : ' alone'}: got ${r.status} ${r.refusal ?? ''}`)
+        check(up.seen.length === 0, `${extra[0]}: something reached the upstream`)
+      }
+    }],
+    ['C34', 'what the scrub found is written down after the response: a notice line chained after the forward it answers', async () => {
+      const before = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').length
+      await A.call('GET', '/api.github.com/repos/kegolk/reflect?form=json', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      await A.call('POST', '/api.github.com/repos/kegolk/mint?form=json', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      await A.call('GET', '/api.github.com/repos/kegolk/binary', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      await new Promise(r => setTimeout(r, 200))
+      const lines = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').slice(before).map(JSON.parse)
+      const kinds = lines.map(l => l.decision === 'notice' ? `notice:${(l.notices ?? []).join('+')}` : l.decision)
+      check(kinds.join(' ') === 'forward notice:value-reflected forward notice:credential-withheld forward',
+        `the lines after these three requests were: ${kinds.join(' ')}`)
+      check(lines[1].of === lines[0].n && lines[3].of === lines[2].n && lines[1].name === 'GITHUB_TOKEN', 'a notice does not name the forward it answers')
+    }],
     ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {
       const bare = await C.call('GET', '/.well-known/stand-in')
       check(bare.status === 401 && bare.refusal === 'consumer-proof', `a relay manifest without a grant got ${bare.status} ${bare.refusal ?? ''}`)

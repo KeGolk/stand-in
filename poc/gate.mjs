@@ -259,6 +259,10 @@ export class Gate {
 
   #log(entry) { this.receipts.write(entry) }
 
+  // A line after the response (section 9): what the scrub found in the answer to forward receipt `of`. Not a
+  // decision, so it counts against no quota; it is chained like every other line.
+  notice({ of, name, notices }) { this.#log({ decision: 'notice', of, name, notices }) }
+
   #refuse(code, detail, ctx) {
     try { this.#log({ ...ctx, decision: 'refuse', code }) } catch { /* the refusal stands either way */ }
     return refusal(code, detail)
@@ -358,6 +362,8 @@ export class Gate {
     // TRACE echoes the request, value and all; CONNECT opens a tunnel no rule can see into; a body on GET or HEAD has
     // no meaning (RFC 9110 9.3.1) and is how requests get smuggled past a server that ignores it.
     if (method === 'TRACE' || method === 'CONNECT') return this.#refuse('bad-request', `${method} is not forwarded`, ctx)
+    // An upgrade (WebSocket, h2c) turns the connection into a stream no rule or scrub sees into.
+    if (req.upgrade) return this.#refuse('bad-request', 'an upgrade is not forwarded', ctx)
     if ((method === 'GET' || method === 'HEAD') && body.length) return this.#refuse('bad-request', `a ${method} request has no body`, ctx)
     if (!exactTarget(origin, req.path)) return this.#refuse('path-not-plain', 'the target must start with / and survive URL parsing unchanged', ctx)
     if (![...this.#keys.values()].some(k => k.locations.includes(origin))) return this.#refuse('host-not-bound', `${host} is not bound to any key`, ctx)
@@ -390,7 +396,7 @@ export class Gate {
       // Nothing to attach. A remote consumer may not use the swap point as an open proxy even to bound hosts.
       if (leaf) return this.#refuse('out-of-grant', 'a remote request must use a handle', ctx)
       this.#log({ ...ctx, decision: 'forward', name: null, exposure: 'none' })
-      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^sti-/i.test(h)), name: null } }
+      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^sti-/i.test(h)), name: null, receipt: this.receipts.n - 1 } }
     }
 
     const p = placed[0]
@@ -477,11 +483,11 @@ export class Gate {
     if (p.query) {
       const params = [...p.params]
       params[p.at] = `${k.site.query}=${encodeURIComponent(k.value)}`
-      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: kept, name } }
+      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: kept, name, receipt: this.receipts.n - 1 } }
     }
     const headers = kept.filter(([h]) => h.toLowerCase() !== p.header.toLowerCase())
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
     headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
-    return { forward: { url: origin + req.path, headers, name } }
+    return { forward: { url: origin + req.path, headers, name, receipt: this.receipts.n - 1 } }
   }
 }

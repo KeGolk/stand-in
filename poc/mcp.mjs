@@ -7,7 +7,7 @@
 // stdout; nothing else is written to stdout.
 import { createInterface } from 'node:readline'
 import { fromConfig } from './config.mjs'
-import { sendUpstream, responseHeaders } from './server.mjs'
+import { sendUpstream, responseHeaders, noticeOf } from './server.mjs'
 
 const at = process.argv.indexOf('--config')
 if (at < 0) { console.error('usage: mcp.mjs --config FILE'); process.exit(2) }
@@ -62,7 +62,9 @@ async function httpRequest(a) {
   if (d.refuse) return toolError(d.refuse.problem)
   let up
   try { up = await sendUpstream(d.forward, { method, body, dial }) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream unreachable', status: 502, detail: 'the upstream did not answer' }) }
-  const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name), body: gate.scrubber.scrub(Buffer.from(await up.arrayBuffer()).toString('utf8')) }
+  const seen = {}
+  const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name, seen), body: gate.scrubber.scrub(Buffer.from(await up.arrayBuffer()).toString('utf8'), seen) }
+  noticeOf(gate, d.forward, seen)
   return { content: text(out), structuredContent: out }
 }
 

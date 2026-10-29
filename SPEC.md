@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 44/44, MCP 5/5 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 44/44, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 47/47, MCP 5/5 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 47/47, MCP 5/5 (16.3, and its gap-review fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests, the same decision, upstream bytes, response and receipts (16.5) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 35 of 35 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 40 of 40 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -61,6 +61,11 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | draft-lee-wimse-local-tool-call-proof-01 | Individual, 12 Oct 2026 | A call authority outside the agent signs a single-use digest of each MCP tool call in `_meta` | Tool calls, not upstream secrets; a good fit for wrapped MCP servers |
 | Agent payments: AP2 v0.2, Mastercard Verifiable Intent v0.1, ACP, Stripe `spt_`, Visa | Specs and previews, 2026 | The card number never reaches the agent; the user's device key signs a mandate whose `cnf` is the agent's key; constraints on merchant, amount, expiry | Payment-shaped; the closest working analogue of Stand-in's grants |
 | Cedar (AWS AgentCore Policy) | Open source language, in use for agent tool calls | Expressive policy | A language for the policy, not for using a key |
+| draft-hartman-credential-broker-4-agents-00 (CB4A) | Individual, Informational, 29 Mar 2026, expired 30 Sep 2026 (checked 2026-10-29) | Broker with a separate decision point, proxy gateway model, DPoP, eleven threats with severities | No placeholder format and no response scrub; prefers minting short-lived tokens the agent holds |
+| draft-izmaylov-agent-permission-receipts-01 | Individual, 24 Oct 2026 | A passkey-signed permission, then a chained receipt per action, checked offline | Evidence after the fact, not enforcement; no secrets at all. Stand-in's receipts could be exported to it |
+| draft-asor-wimse-agent-delegation-chain-03, draft-chen-oauth-agent-intent-token-00 | Individual, 27 and 19 Oct 2026 | Hash-linked RAR delegation tokens with offline attenuation; a signed intent exchanged for narrow tokens | Both need the resource to accept the new token; no legacy keys |
+| Google Cloud Agent Compute Engine | Announced 23 Oct 2026 | The microVM never holds backend credentials; the Agent Gateway swaps a token in flight | One cloud, no published format, scrub not described |
+| nono (open source sandbox), Vercel v0's Snowflake proxy | 2026 | "Phantom" or fixed public placeholders swapped by a proxy outside the sandbox; v0 refuses a placeholder outside its field | v0's first proxy swapped blindly and the token came back in a query result, the case Stand-in's refusal rule and scrub exist for; neither publishes a format |
 
 The gap is narrow and real: **using a secret that the upstream will never stop asking for, from a client that will
 never change, without the client holding it.** That is what Stand-in specifies. Everything else it borrows.
@@ -107,7 +112,8 @@ the value, and side channels in response timing or size.
 | G5 A stolen grant is worthless without the holder's key | Grants are bound to a key; every remote request carries a one-time DPoP proof for its method, URL, query and body | 5.4, 7.2 |
 | G6 Delegation only narrows | Child grants are checked link by link against their parent, closed world | 5.4 |
 | G7 Spending is bounded and visible | Methods, paths, rate, quota, hours, expiry; approval bound to one request digest; receipts first | 5.3, 8, 9 |
-| G8 Every use is accountable | Keyed, numbered, value-free receipts written before the request leaves, with a head kept outside the log; no receipt, no request | 9 |
+| G8 Every use is accountable | Keyed, numbered, value-free receipts written before the request leaves, with a head kept outside the log; no receipt, no request; a notice line when the answer held a value or a credential | 9 |
+| G9 A key does not become a key the agent holds | Credentials the upstream hands back (listed shapes, session cookies, token headers, private keys) are cut from the response | 7.5 |
 
 ### 4.4 What Stand-in does not stop
 
@@ -117,6 +123,14 @@ the value, and side channels in response timing or size.
   reversed, split across responses, encrypted, or in a binary encoding. A value spread over long runs of NULs, raw
   or escaped, is caught when it is whole, but its first characters can stream out before that.
 - Exposure classes E2 and E3 (section 10): a child process or a minted token is outside the swap point's reach.
+- A credential the upstream hands back with no prefix to know it by: a Cloudflare API token's `value`, an AWS
+  secret access key, a password an API sets. G9 cuts the listed shapes, cookies, token headers and private keys only.
+  A key that can make keys of another kind should get `paths` that leave those endpoints out.
+- A server-side proxy or webhook at a bound host that sends requests on, headers and all, to a URL the agent names.
+  The value then leaves for a host the policy never named, from the upstream's side. `paths` is the answer.
+- A guess confirmed. If the agent can make the upstream echo text it chose and that text is the whole value, the
+  scrub marks it, and the agent learns its guess was right. That needs a whole value to guess (a value leaked
+  before, say); the notice line (section 9) puts every such echo on record.
 
 ## 5. Objects
 
@@ -413,7 +427,8 @@ writes a receipt (section 9).
    `:port`; refuse userinfo, `/`, backslash, `%`, an empty label or a leading dot (`bad-host`). A port, even the
    default one, makes another origin than none.
 2. Method, target and binding. Refuse `TRACE` (it echoes the request, value and all), `CONNECT` (a tunnel no rule
-   sees into), and a `GET` or `HEAD` with a body (it has no meaning, RFC 9110 9.3.1, and is how requests are
+   sees into), a request asking to change protocol (an `Upgrade` header, `upgrade` listed in `Connection`, or
+   `HTTP2-Settings`: a WebSocket or h2c connection is a stream no rule or scrub sees into), and a `GET` or `HEAD` with a body (it has no meaning, RFC 9110 9.3.1, and is how requests are
    smuggled past a server that ignores it), all `bad-request`. Then a target that is not exact (section 7.1,
    `path-not-plain`), and a host no key is bound to (`host-not-bound`).
 3. Where the handles are. Handles are found with the section 5.1 pattern in every header value, the target and the
@@ -507,6 +522,36 @@ writes a receipt (section 9).
 - Never follow a redirect; return it, with `Location` scrubbed.
 - On 401 or 403 from a request that carried a value, add `STI-Notice: key-rejected NAME`.
 - A token a minter receives MUST be replaced by a new handle before any response reaches the consumer.
+- Credentials the upstream hands out (G9). A key that can make keys (GitLab, Slack, OpenAI admin, Stripe) must not
+  become a new key the agent holds, since nothing would bound or record that key's use. In every response, after the
+  forms, each match of these shapes is replaced by `[credential]` wherever it stands, the run after the prefix taken
+  greedily (case-sensitive; `A` is `[A-Za-z0-9]`):
+
+  | Shape | Run after the prefix |
+  | --- | --- |
+  | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` | 36 to 252 of `A` |
+  | `github_pat_` | 22 to 245 of `A` and `_` |
+  | `glpat-` | 20 to 250 of `A`, `_` and `-` |
+  | `xoxa-`, `xoxb-`, `xoxe-`, `xoxo-`, `xoxp-`, `xoxr-`, `xoxs-` | 10 to 251 of `A` and `-` |
+  | `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-ant-` | 20 to 248 of `A`, `_` and `-` |
+  | `sk-` | exactly 48 of `A` |
+  | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_` | 16 to 248 of `A` |
+  | `whsec_` | 24 to 250 of `A` |
+  | `AIza` | exactly 35 of `A`, `_` and `-` |
+  | `ya29.` | 20 to 251 of `A`, `_` and `-` |
+  | `npm_` | exactly 36 of `A` |
+  | `hf_` | exactly 34 of `A` |
+  | `dop_v1_` | exactly 64 of `0-9a-f` |
+
+  At a place where a form and a shape both start, the form wins; then the shapes in this order. No match is longer
+  than 256 characters, so a streamed body holds back at least 255 bytes whatever the values' forms. A PEM private
+  key header (`-----BEGIN ` and any words, then `PRIVATE KEY-----`), in the text or its decoded view, is treated
+  like a value: its base64 lines have no prefix to find them by. Response headers that give the agent a credential
+  of its own are dropped whole: `Set-Cookie`, `Set-Cookie2`, `Authorization`, `Authentication-Info`, and any name
+  holding `token`, `secret`, `session`, `passw`, `apikey`, `api-key` or `api_key` in any case (OpenStack's
+  `X-Subject-Token`, say). When a header is dropped this way or a header value held a shape, add `STI-Notice:
+  credential-withheld`. Several notices go in one `STI-Notice`, comma-separated, in the order `key-rejected`,
+  `credential-withheld`, `body-withheld`. Implementations MAY cut more shapes; the list grows in minor versions.
 
 ### 7.6 Refusals
 
@@ -537,6 +582,17 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `audit-failed` | 503 | Stop; nothing was sent |
 | `upstream` | 502 | The request was sent and written down; the upstream did not answer |
 | `bad-statement` | 400 | (custodian) Fix the statement |
+
+### 7.7 Egress
+
+A swap point MUST send a value only over TLS to the host the decision named, and MUST verify the upstream's
+certificate for that host against the system's trust roots. It MUST NOT take a proxy, a trust root, a client
+certificate or a TLS setting from its environment or from any file the agent can write (`HTTPS_PROXY`,
+`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `~/.curlrc`, a config in the agent's home): an agent that can point the swap
+point's connection at a proxy it controls, or make it trust a CA it made, reads the value off the wire. A system-wide
+proxy setting the user made is the user's choice; one the agent could have made is not. The harness's plain-HTTP
+upstream (section 11.1) is the only exception, under `test_control`. The suite cannot test this clause over HTTP;
+a swap point states how it meets it (Hushporter: section 12).
 
 ## 8. Approval
 
@@ -591,13 +647,22 @@ One JSON line per decision, refusals included, written before the request leaves
  "decision":"forward","exposure":"E0","body_sha256":"e3b0...","prev":"9d1f..."}
 ```
 
-`v`, `n`, `ts`, `decision` (`forward` or `refuse`) and `prev` are always present; `method`, `host`, `path` (the
+`v`, `n`, `ts`, `decision` (`forward`, `refuse` or `notice`) and `prev` are always present; `method`, `host`, `path` (the
 whole target, query included, as on the card) and `consumer` (`local`, `remote` when the grant or proof did not
 verify, or the card's `grant:` form; over HTTP it is known from the start, `remote` for a request with `STI-Grant`
 or on a relay) whenever they are known; `name` once the handle was looked up; `code` on a refusal; `approved` (the digest) and `approval`
 (a signed approval) when there was one. `n` counts from 0. `prev` is the HMAC-SHA-256 hex, under the swap point's
 receipt key, of the previous line's bytes without its newline (`start` for the first line). Strings lose CR and LF.
 A receipt MUST NOT hold a value.
+
+Notices: when the response to a forward held something the scrub had to deal with, one more line follows once the
+response has gone (or was cut): `{"v":"sti1","n":N,"ts":...,"decision":"notice","of":M,"name":"GITHUB_TOKEN",
+"notices":["value-reflected"],"prev":...}`, where `of` is the forward's `n`, `name` is its key (`null` for a
+request without a handle), and `notices` lists, in this order, `value-reflected` (a form was marked, or a header
+dropped or withheld for holding one), `credential-withheld` (a shape was marked or a credential header dropped) and
+`body-withheld` (the body was withheld or the stream cut). A clean response writes no line. A notice is not a
+decision: it counts against no limit. It is how a reflection, a probe for a guessed value, or a key that mints keys
+reaches the user's records and not only what the agent saw.
 
 Durability: a relay MUST have each line on stable storage (`fsync` or `fdatasync`; on macOS `F_FULLFSYNC`, since
 its `fsync` can leave the line in the drive's cache) before the request leaves; a write
@@ -709,7 +774,10 @@ a response header name; C27 a value in padded entities (60,000 and 600,000 zeros
 a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
 `#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
-change (Belgrade); R4 targets that are not exact, sent byte for byte;
+change (Belgrade); C32 credentials the upstream mints (ten shapes, in a body, streamed in 5-byte pieces, as cookies
+and token headers, and a PEM private key) never reach the agent; C33 WebSocket and h2c upgrades refused, never
+forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; R4 targets
+that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5.
 
@@ -731,6 +799,10 @@ grants and proofs, P4 3000 random values in random surroundings.
 | Receipts | Vault audit keyed with a head (S18); gate `audit.log` not chained | Give the gate log the S18 design |
 | Review cases | Read against GateCore on 2026-10-28: method override only with a method scope, query missing from the card and remembered scope, prefix scopes and `..;`, no HTML or UTF-16 scrub forms; exact target and literal insert probably fine | Being fixed with failing-first tests in the hardening thread |
 | Exposure class | Implicit | State it in `list_keys` and receipts |
+| Credentials in responses (G9) | Not cut | The 7.5 shapes, credential headers and PEM rule, in `Scrubber` |
+| Notice lines | None | Write them after the response, in the gate's chained log |
+| Upgrade | Not checked | `bad-request` (7.4 step 2) |
+| Egress (7.7) | URLSession with default trust | Check that no system or environment proxy applies (`connectionProxyDictionary` empty) and no extra trust root is read |
 
 ## 13. Versioning
 
@@ -956,6 +1028,26 @@ C30 and C31 check them over HTTP.
 | Does `hours` have a time zone? | An optional `tz`, an IANA name; the hour the clock shows there, so DST needs no rule of its own. A child keeps its parent's `tz` | 5.3 |
 
 Also fixed here: the reference took one-digit hours (`9-17`); `HH-HH` means two digits, as Go read it.
+
+### 16.7 Second research round (2026-10-29)
+
+A search for work published since the first survey (section 2, the rows checked 2026-10-29) and for incidents with
+agent credentials (a review of nine, May 2025 to July 2026) pointed at four places neither implementation covered.
+Each was shown against commit 7b00747 first: a test in `poc/test/egress.mjs` and `impl-go/egress_test.go`, and C32 to
+C34, failed on both, and pass now.
+
+| Finding | Severity | Fix | Test |
+| --- | --- | --- | --- |
+| A key that can make keys (GitLab project tokens, Slack OAuth, OpenAI admin, Stripe) handed the new key to the agent, which could then use it with no limit, approval or receipt, through the swap point or around it | High | G9: listed shapes become `[credential]`, a PEM private key withholds the body (7.5) | E1, E2, C32 |
+| A session cookie or token header from the upstream (`Set-Cookie`, OpenStack's `X-Subject-Token`) reached the agent: the same, as a header | High | Credential headers dropped, `STI-Notice: credential-withheld` (7.5) | E3, C32 |
+| An `Upgrade` request went out with the value as a plain GET (both dropped the header as hop-by-hop); an upstream answering 101 would have opened a stream no scrub reads | Medium | `bad-request` (7.4 step 2), closing the 1.x item of 16.4 | E4, C33 |
+| A reflected value, a minted key or a withheld body left no record: the user's log said only that the request was sent | Medium | Notice lines (9) | E5, C34 |
+
+Also written down here: the egress duties (7.7), which neither implementation needs (both reach only the harness
+upstream) and the suite cannot test, and three limits in 4.4: unprefixed credentials, server-side proxies at a
+bound host, and a guess confirmed by the scrub. The shapes cost the Go stream nothing measurable once a first-byte
+table skips the bytes no shape starts with (8 MiB of NUL: 151 ms before, 189 ms after; without the table it was
+1.2 s).
 
 ## Appendix A. Wire examples
 

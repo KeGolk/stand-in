@@ -18,21 +18,49 @@ export function sendUpstream(forward, { method, body, dial = o => o }) {
   return fetch(dial(target.origin) + target.pathname + target.search, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' })
 }
 
-// The upstream's headers as the agent may see them: hop-by-hop ones dropped, every value scrubbed, and a notice when
-// the upstream rejected the key.
-export function responseHeaders(gate, up, name) {
+// Response headers that hand the agent a credential of its own (section 7.5): a session cookie, or a token header
+// such as OpenStack's X-Subject-Token. With one the agent could call the upstream again with nothing bounding or
+// recording it, through the swap point or around it.
+export const CREDENTIAL_HEADER = /^(?:set-cookie2?|authorization|authentication-info)$|token|secret|session|passw|api-?key|api_key/i
+
+// The upstream's headers as the agent may see them: hop-by-hop ones dropped, credential headers dropped, every value
+// scrubbed, and notices: `key-rejected NAME` when the upstream rejected the key, `credential-withheld` when a header
+// was dropped or a value held a credential. `seen` collects what the scrub found, as Scrubber.scrub's.
+export function responseHeaders(gate, up, name, seen = {}) {
   const out = {}
+  const notices = []
   // A header whose name holds a form, in any case, is dropped whole: a name cannot carry a `[secret NAME]` mark, and
   // names arrive lowercased, which is all of a hex value.
-  up.headers.forEach((v, h) => { if (!HOP.has(h) && h !== 'content-encoding' && !gate.scrubber.holdsAnyCase(h)) out[h] = gate.scrubber.scrub(v) })
-  if (name && (up.status === 401 || up.status === 403)) out['sti-notice'] = `key-rejected ${name}`
+  up.headers.forEach((v, h) => {
+    if (HOP.has(h) || h === 'content-encoding') return
+    if (gate.scrubber.holdsAnyCase(h)) { seen.value = true; return }
+    if (CREDENTIAL_HEADER.test(h)) { seen.credential = true; return }
+    // A header value that had to be withheld counts as a reflected value, not a withheld body.
+    const hs = {}
+    out[h] = gate.scrubber.scrub(v, hs)
+    if (hs.value || hs.withheld) seen.value = true
+    if (hs.credential) seen.credential = true
+  })
+  // fetch joins several Set-Cookie headers into one entry, and getSetCookie() lists them; both are dropped above.
+  if (name && (up.status === 401 || up.status === 403)) notices.push(`key-rejected ${name}`)
+  if (seen.credential) notices.push('credential-withheld')
+  if (notices.length) out['sti-notice'] = notices.join(', ')
   return out
+}
+
+// After the response: a receipt line when the scrub found something (section 9), so a reflection or a minted key is
+// on record and not only in what the agent saw. `of` is the forward receipt's `n`.
+export function noticeOf(gate, forward, seen) {
+  const notices = [seen.value && 'value-reflected', seen.credential && 'credential-withheld', seen.withheld && 'body-withheld'].filter(Boolean)
+  if (notices.length) { try { gate.notice({ of: forward.receipt, name: forward.name, notices }) } catch { /* the response already went */ } }
 }
 
 // `control(req, body)` answers the conformance harness's `/.sti-test/` routes (test builds only; section 11.1).
 // STI-Reason is percent-encoded UTF-8 (section 8), so any language fits in a header; undecodable means none.
 const reason = v => { if (v == null) return null; try { return decodeURIComponent(v) } catch { return null } }
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+// Any sign of an upgrade: the header itself, `upgrade` listed in Connection, or HTTP2-Settings (h2c).
+export const wantsUpgrade = h => h.upgrade !== undefined || h['http2-settings'] !== undefined || /(?:^|,)\s*upgrade\s*(?:,|$)/i.test(h.connection ?? '')
 export function serve(gate, { dial = o => o, relay = false, control = null, port = 0 } = {}) {
   const server = createServer(async (req, res) => {
     // The body is read whole (its hash is in the proof and the receipt), up to the gate's limit. Past it, the rest is
@@ -72,7 +100,7 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
       const problem = { type: 'tag:ivanm.dev,2026:stand-in:refusal:consumer-proof', title: 'consumer proof', status: 401, detail: 'this swap point is a relay: send STI-Grant and DPoP' }
       return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(problem))
     }
-    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote })
+    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade: wantsUpgrade(req.headers) })
     if (d.refuse) {
       const extra = d.refuse.status === 401 ? { 'www-authenticate': 'DPoP algs="ES256"' } : d.refuse.status === 429 ? { 'retry-after': '60' } : {}
       return send(d.refuse.status, { 'content-type': 'application/problem+json', 'sti-refusal': d.refuse.code, ...extra }, JSON.stringify(d.refuse.problem))
@@ -83,7 +111,8 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
       const { refuse } = refusal('upstream', 'the upstream did not answer; the receipt says the request was sent')
       return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
     }
-    const out = responseHeaders(gate, up, d.forward.name)
+    const seen = {}
+    const out = responseHeaders(gate, up, d.forward.name, seen)
     // Streamed through the scrub: nothing is buffered beyond the held-back tail. If a value turns up readable before
     // any of the body went out, the body is withheld (STI-Notice: body-withheld); after, the stream is cut where it
     // stands, and nothing that went out held a form.
@@ -96,10 +125,28 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
       write(last)
       res.end()
     } catch {
-      if (res.headersSent) return res.destroy()
-      res.writeHead(up.status, { ...out, 'sti-notice': 'body-withheld', 'content-length': '0' })
-      res.end()
+      if (res.headersSent) res.destroy()
+      else {
+        res.writeHead(up.status, { ...out, 'sti-notice': [out['sti-notice'], 'body-withheld'].filter(Boolean).join(', '), 'content-length': '0' })
+        res.end()
+      }
+    } finally {
+      noticeOf(gate, d.forward, { ...seen, ...stream.seen })
     }
+  })
+  // An upgrade (WebSocket, h2c) would turn the connection into a stream no rule or scrub sees into: decided like any
+  // other request (a receipt, then bad-request), and the connection closes. node:http hands such a request here, not
+  // to the request handler; a bare `Upgrade` header without `Connection: upgrade` reaches the handler above.
+  server.on('upgrade', async (req, socket) => {
+    socket.on('error', () => {})
+    if (!relay && !LOOPBACK.has(socket.remoteAddress)) return socket.destroy()
+    const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
+    if (!m) return socket.end('HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 23\r\nconnection: close\r\n\r\nroute is /<host>/<path>')
+    const remote = req.headers['sti-grant'] ? { grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' } : relay ? { grant: '', proof: '' } : null
+    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote, upgrade: true })
+    const problem = JSON.stringify(d.refuse?.problem ?? refusal('bad-request', 'an upgrade is not forwarded').refuse.problem)
+    const status = d.refuse?.status ?? 400
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\ncontent-type: application/problem+json\r\nsti-refusal: ${d.refuse?.code ?? 'bad-request'}\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`)
   })
   // CONNECT never reaches the request handler in node:http. It is decided like any other request (a receipt, then
   // bad-request), and the connection closes.
