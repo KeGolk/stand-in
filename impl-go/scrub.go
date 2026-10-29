@@ -37,13 +37,18 @@ func alnumU(c byte) bool      { return alnum(c) || c == '_' }
 func alnumUD(c byte) bool     { return alnum(c) || c == '_' || c == '-' }
 func alnumD(c byte) bool      { return alnum(c) || c == '-' }
 func lowerHexDig(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' }
+func hexDig(c byte) bool      { return lowerHexDig(c) || c >= 'A' && c <= 'F' }
+func lowerHexD(c byte) bool   { return lowerHexDig(c) || c == '-' }
+func alnumUDDot(c byte) bool  { return alnumUD(c) || c == '.' }
+func alnumUDEq(c byte) bool   { return alnumUD(c) || c == '=' }
+func sentrySet(c byte) bool   { return alnumUD(c) || c == '+' || c == '/' || c == '=' }
 
 var shapes = []shape{
 	{[]string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}, alnum, 36, 252},
 	{[]string{"github_pat_"}, alnumU, 22, 245},
 	{[]string{"glpat-"}, alnumUD, 20, 250},
 	{[]string{"xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"}, alnumD, 10, 251},
-	{[]string{"sk-proj-", "sk-svcacct-", "sk-admin-", "sk-ant-"}, alnumUD, 20, 248},
+	{[]string{"sk-proj-", "sk-svcacct-", "sk-admin-", "sk-ant-", "sk-None-"}, alnumUD, 20, 248},
 	{[]string{"sk-"}, alnum, 48, 48},
 	{[]string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"}, alnum, 16, 248},
 	{[]string{"whsec_"}, alnum, 24, 250},
@@ -52,6 +57,35 @@ var shapes = []shape{
 	{[]string{"npm_"}, alnum, 36, 36},
 	{[]string{"hf_"}, alnum, 34, 34},
 	{[]string{"dop_v1_"}, lowerHexDig, 64, 64},
+	// Added in round 3 (2026-10-29), in the reference's order.
+	{[]string{"sk-or-v1-"}, lowerHexDig, 64, 64},
+	{[]string{"gsk_"}, alnum, 52, 52},
+	{[]string{"xapp-"}, alnumD, 10, 251},
+	{[]string{"shpat_", "shpca_", "shppa_", "shpss_"}, hexDig, 32, 32},
+	{[]string{"SG."}, alnumUDDot, 66, 66},
+	{[]string{"lin_api_"}, alnum, 40, 40},
+	{[]string{"lin_oauth_"}, lowerHexDig, 64, 64},
+	{[]string{"glptt-", "gldt-", "glrt-", "glsoat-", "glcbt-", "glimt-", "glagent-", "gloas-", "glft-"}, alnumUD, 20, 245},
+	{[]string{"glsa_"}, alnumU, 32, 64},
+	{[]string{"dckr_pat_"}, alnumUD, 20, 64},
+	{[]string{"pypi-AgEIcHlwaS5vcmc"}, alnumUD, 50, 230},
+	{[]string{"figd_"}, alnumUD, 30, 100},
+	{[]string{"r8_"}, alnum, 30, 40},
+	{[]string{"xai-"}, alnum, 60, 100},
+	{[]string{"pplx-"}, alnum, 40, 60},
+	{[]string{"ATATT3"}, alnumUDEq, 50, 250},
+	{[]string{"PMAK-"}, lowerHexD, 59, 59},
+	{[]string{"dp.pt.", "dp.st.", "dp.ct.", "dp.sa.", "dp.scim.", "dp.audit."}, alnum, 40, 240},
+	{[]string{"pul-"}, lowerHexDig, 40, 40},
+	{[]string{"sntrys_"}, sentrySet, 50, 245},
+	{[]string{"sntryu_"}, lowerHexDig, 64, 64},
+	{[]string{"dapi"}, lowerHexDig, 32, 32},
+	{[]string{"doo_v1_", "dor_v1_"}, lowerHexDig, 64, 64},
+	{[]string{"nfp_"}, alnum, 36, 36},
+	{[]string{"sbp_"}, lowerHexDig, 40, 40},
+	{[]string{"sk.eyJ"}, alnumUDDot, 30, 250},
+	{[]string{"sq0atp-", "sq0csp-"}, alnumUD, 22, 60},
+	{[]string{"hvs.", "hvb.", "hvr."}, alnumUD, 24, 250},
 }
 
 // shapeMax is the longest a shape match can be; a stream holds back one less.

@@ -26,7 +26,14 @@ func mintedShapes() []string {
 		"gl" + "pat-" + run62(20), "xo" + "xb-" + run62(12) + "-" + run62(24), "sk" + "-proj-" + run62(40),
 		"sk" + "-ant-api03-" + run62(40), "sk" + "-" + run62(48), "sk" + "_live_" + run62(24), "rk" + "_test_" + run62(24),
 		"wh" + "sec_" + run62(32), "AI" + "za" + run62(35), "ya" + "29." + run62(40), "np" + "m_" + run62(36), "h" + "f_" + run62(34),
-		"do" + "p_v1_" + strings.Repeat("ab12", 16)}
+		"do" + "p_v1_" + strings.Repeat("ab12", 16),
+		// Round 3 shapes.
+		"sk" + "-or-v1-" + strings.Repeat("0a", 32), "gs" + "k_" + run62(52), "xa" + "pp-1-" + run62(30), "sh" + "pat_" + strings.Repeat("aF", 16),
+		"S" + "G." + run62(22) + "." + run62(43), "li" + "n_api_" + run62(40), "gl" + "rt-" + run62(20), "gl" + "sa_" + run62(32) + "_0a1b2c3d",
+		"dc" + "kr_pat_" + run62(27), "py" + "pi-AgEIcHlwaS5vcmc" + run62(70), "fi" + "gd_" + run62(40), "r" + "8_" + run62(37), "xa" + "i-" + run62(80),
+		"pp" + "lx-" + run62(48), "AT" + "ATT3" + run62(180), "PM" + "AK-" + strings.Repeat("ab", 12) + "-" + strings.Repeat("cd", 17), "d" + "p.pt." + run62(43),
+		"pu" + "l-" + strings.Repeat("1f", 20), "sn" + "tryu_" + strings.Repeat("9e", 32), "da" + "pi" + strings.Repeat("3c", 16), "do" + "o_v1_" + strings.Repeat("4d", 32),
+		"nf" + "p_" + run62(36), "sb" + "p_" + strings.Repeat("5e", 20), "s" + "k.eyJ" + run62(60), "sq" + "0atp-" + run62(22), "hv" + "s." + run62(90), "sk" + "-None-" + run62(40)}
 }
 
 func testScrubber() *Scrubber {
@@ -47,7 +54,7 @@ func TestMintedCredentialsMarked(t *testing.T) {
 	if kept != 0 || bytes.Count(out, credentialMark) != len(toks) || !fd.credential {
 		t.Fatalf("%d of %d minted credentials came back; %d marks", kept, len(toks), bytes.Count(out, credentialMark))
 	}
-	plain := "sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-"
+	plain := "sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-, SG. Singapore, dapi docs, lin_api_ guide, hvs.example.com, xai-sdk, dp.pt.br, sk.eyJ, PMAK-1, r8_x"
 	if got := string(sc.scrubAll([]byte(plain))); got != plain {
 		t.Fatalf("ordinary text changed: %q", got)
 	}

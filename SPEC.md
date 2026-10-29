@@ -562,7 +562,7 @@ writes a receipt (section 9).
   | `github_pat_` | 22 to 245 of `A` and `_` |
   | `glpat-` | 20 to 250 of `A`, `_` and `-` |
   | `xoxa-`, `xoxb-`, `xoxe-`, `xoxo-`, `xoxp-`, `xoxr-`, `xoxs-` | 10 to 251 of `A` and `-` |
-  | `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-ant-` | 20 to 248 of `A`, `_` and `-` |
+  | `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-ant-`, `sk-None-` | 20 to 248 of `A`, `_` and `-` |
   | `sk-` | exactly 48 of `A` |
   | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_` | 16 to 248 of `A` |
   | `whsec_` | 24 to 250 of `A` |
@@ -571,6 +571,34 @@ writes a receipt (section 9).
   | `npm_` | exactly 36 of `A` |
   | `hf_` | exactly 34 of `A` |
   | `dop_v1_` | exactly 64 of `0-9a-f` |
+  | `sk-or-v1-` | exactly 64 of `0-9a-f` |
+  | `gsk_` | exactly 52 of `A` |
+  | `xapp-` | 10 to 251 of `A` and `-` |
+  | `shpat_`, `shpca_`, `shppa_`, `shpss_` | exactly 32 of `0-9a-fA-F` |
+  | `SG.` | exactly 66 of `A`, `_`, `.` and `-` |
+  | `lin_api_` | exactly 40 of `A` |
+  | `lin_oauth_` | exactly 64 of `0-9a-f` |
+  | `glptt-`, `gldt-`, `glrt-`, `glsoat-`, `glcbt-`, `glimt-`, `glagent-`, `gloas-`, `glft-` | 20 to 245 of `A`, `_` and `-` |
+  | `glsa_` | 32 to 64 of `A` and `_` |
+  | `dckr_pat_` | 20 to 64 of `A`, `_` and `-` |
+  | `pypi-AgEIcHlwaS5vcmc` | 50 to 230 of `A`, `_` and `-` |
+  | `figd_` | 30 to 100 of `A`, `_` and `-` |
+  | `r8_` | 30 to 40 of `A` |
+  | `xai-` | 60 to 100 of `A` |
+  | `pplx-` | 40 to 60 of `A` |
+  | `ATATT3` | 50 to 250 of `A`, `_`, `=` and `-` |
+  | `PMAK-` | exactly 59 of `0-9a-f` and `-` |
+  | `dp.pt.`, `dp.st.`, `dp.ct.`, `dp.sa.`, `dp.scim.`, `dp.audit.` | 40 to 240 of `A` |
+  | `pul-` | exactly 40 of `0-9a-f` |
+  | `sntrys_` | 50 to 245 of `A`, `+`, `/`, `=`, `_` and `-` |
+  | `sntryu_` | exactly 64 of `0-9a-f` |
+  | `dapi` | exactly 32 of `0-9a-f` |
+  | `doo_v1_`, `dor_v1_` | exactly 64 of `0-9a-f` |
+  | `nfp_` | exactly 36 of `A` |
+  | `sbp_` | exactly 40 of `0-9a-f` |
+  | `sk.eyJ` | 30 to 250 of `A`, `_`, `.` and `-` |
+  | `sq0atp-`, `sq0csp-` | 22 to 60 of `A`, `_` and `-` |
+  | `hvs.`, `hvb.`, `hvr.` | 24 to 250 of `A`, `_` and `-` |
 
   At a place where a form and a shape both start, the form wins; then the shapes in this order. No match is longer
   than 256 characters, so a streamed body holds back at least 255 bytes whatever the values' forms. A PEM private

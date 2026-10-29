@@ -4,14 +4,24 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+# Mutants run JOBS at a time (default 4), each in its own copy; results print in the order listed. A mutant counts
+# as caught only when a case fails or the leak check hits: a run that dies without either (a harness crash, an IUT
+# that does not start) proves nothing about the check, so it is an error.
+JOBS=${JOBS:-4}
+n=0
 mutate() { # name file perl-expression
-  rm -rf "$work/poc"; cp -R ../poc "$work/poc"
-  perl -0pi -e "$3" "$work/poc/$2"
-  if cmp -s "../poc/$2" "$work/poc/$2"; then echo "$1: mutation not applied"; bad=1; return; fi
-  if node run.mjs -- node "$work/poc/standin-gate.mjs" --config {config} > "$work/out.txt" 2>&1; then echo "$1: NOT caught"; bad=1
-  else echo "$1: caught ($(grep -c '^not ok' "$work/out.txt") cases failed$(grep -q 'hits FOUND\|hits [1-9]' "$work/out.txt" && echo ', leak found'))"; fi
+  n=$((n + 1)); local i=$(printf %03d $n) dir="$work/m$n"
+  mkdir -p "$dir"; cp -R ../poc "$dir/poc"
+  perl -0pi -e "$3" "$dir/poc/$2"
+  if cmp -s "../poc/$2" "$dir/poc/$2"; then echo "$1: mutation not applied" > "$work/r$i"; return; fi
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+  ( if node run.mjs -- node "$dir/poc/standin-gate.mjs" --config {config} > "$dir/out.txt" 2>&1; then echo "$1: NOT caught"
+    else
+      f=$(grep -c '^not ok' "$dir/out.txt"); leak=$(grep -q 'hits FOUND\|hits [1-9]' "$dir/out.txt" && echo yes)
+      if [ "$f" -gt 0 ] || [ -n "$leak" ]; then echo "$1: caught ($f cases failed${leak:+, leak found})"
+      else echo "$1: ERROR, the run ended without a failed case: $(grep -v '^ok' "$dir/out.txt" | tail -1 | cut -c1-120)"; fi
+    fi > "$work/r$i" ) &
 }
-bad=0
 mutate exact-target   gate.mjs  's/if \(!exactTarget\(origin, req\.path\)\)/if (false)/'
 mutate override       gate.mjs  's/if \(overridesMethod\(/if (false \&\& overridesMethod(/'
 mutate query-in-card  gate.mjs  's/path: req\.path, body_sha256/path: pathOnly, body_sha256/'
@@ -57,6 +67,14 @@ mutate deny-bytes     grant.mjs 's/function readSegment\(s\) \{ try \{ return lo
 mutate deny-narrow    grant.mjs 's/if \(!p\.deny_paths\.every\(/if (false \&\& !p.deny_paths.every(/'
 mutate fields         server.mjs 's/const pass = t => fields \? fields\.push\(t\) : t/const pass = t => t/'
 mutate field-escapes  scrub.mjs 's/if \(e === \x27u\x27\) \{/if (false) {/'
+mutate sigv4-canon    gate.mjs  's/if \(!canonicalTarget\(req\.path\)\) return/if (false) return/'
+mutate sigv4-token    gate.mjs  's/if \(req\.headers\.some\(\(\[x\]\) => x\.toLowerCase\(\) === \x27x-amz-security-token\x27\)\) return/if (false) return/'
+mutate sigv4-scope    gate.mjs  's/m\[3\] !== region \|\| m\[4\] !== service/false/'
+mutate sigv4-date     gate.mjs  's/const drop = new Set\(\[\x27authorization\x27, \x27x-amz-date\x27, /const drop = new Set([\x27authorization\x27, /'
+wait
+cat "$work"/r* 
+grep -qv ': caught (' "$work"/r* && bad=1 || bad=0
+echo "$(grep -c ': caught (' "$work"/r* | awk -F: '{s+=$NF} END {print s}') of $n mutants caught"
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.
 exit $bad

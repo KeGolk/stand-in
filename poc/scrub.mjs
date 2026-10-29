@@ -85,9 +85,19 @@ export const WITHHELD_KEY = '[response withheld: it held a private key]'
 export const CREDENTIAL = '[credential]'
 export const SHAPES = [
   'gh[pousr]_[A-Za-z0-9]{36,252}', 'github_pat_[A-Za-z0-9_]{22,245}', 'glpat-[A-Za-z0-9_-]{20,250}',
-  'xox[abeoprs]-[A-Za-z0-9-]{10,251}', 'sk-(?:proj|svcacct|admin|ant)-[A-Za-z0-9_-]{20,248}', 'sk-[A-Za-z0-9]{48}',
+  'xox[abeoprs]-[A-Za-z0-9-]{10,251}', 'sk-(?:proj|svcacct|admin|ant|None)-[A-Za-z0-9_-]{20,248}', 'sk-[A-Za-z0-9]{48}',
   '[rs]k_(?:live|test)_[A-Za-z0-9]{16,248}', 'whsec_[A-Za-z0-9]{24,250}', 'AIza[0-9A-Za-z_-]{35}',
   'ya29\\.[0-9A-Za-z_-]{20,251}', 'npm_[A-Za-z0-9]{36}', 'hf_[A-Za-z0-9]{34}', 'dop_v1_[0-9a-f]{64}',
+  // Added in round 3 (2026-10-29): OpenRouter, Groq, Slack app, Shopify, SendGrid, Linear, more GitLab, Grafana,
+  // Docker Hub, PyPI, Figma, Replicate, xAI, Perplexity, Atlassian, Postman, Doppler, Pulumi, Sentry, Databricks,
+  // DigitalOcean OAuth, Netlify, Supabase, Mapbox secret, Square, HashiCorp Vault.
+  'sk-or-v1-[0-9a-f]{64}', 'gsk_[A-Za-z0-9]{52}', 'xapp-[A-Za-z0-9-]{10,251}', 'shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}',
+  'SG\\.[A-Za-z0-9_.-]{66}', 'lin_api_[A-Za-z0-9]{40}', 'lin_oauth_[0-9a-f]{64}', 'gl(?:ptt|dt|rt|soat|cbt|imt|agent|oas|ft)-[A-Za-z0-9_-]{20,245}',
+  'glsa_[A-Za-z0-9_]{32,64}', 'dckr_pat_[A-Za-z0-9_-]{20,64}', 'pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,230}', 'figd_[A-Za-z0-9_-]{30,100}',
+  'r8_[A-Za-z0-9]{30,40}', 'xai-[A-Za-z0-9]{60,100}', 'pplx-[A-Za-z0-9]{40,60}', 'ATATT3[A-Za-z0-9_=-]{50,250}', 'PMAK-[0-9a-f-]{59}',
+  'dp\\.(?:pt|st|ct|sa|scim|audit)\\.[A-Za-z0-9]{40,240}', 'pul-[0-9a-f]{40}', 'sntrys_[A-Za-z0-9+/=_-]{50,245}', 'sntryu_[0-9a-f]{64}',
+  'dapi[0-9a-f]{32}', 'do[or]_v1_[0-9a-f]{64}', 'nfp_[A-Za-z0-9]{36}', 'sbp_[0-9a-f]{40}', 'sk\\.eyJ[A-Za-z0-9_.-]{30,250}',
+  'sq0(?:atp|csp)-[A-Za-z0-9_-]{22,60}', 'hv[sbr]\\.[A-Za-z0-9_-]{24,250}',
 ]
 export const SHAPE_MAX = 256
 export const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/
@@ -310,6 +320,9 @@ function closing(s, i) {
 export class FieldCut {
   constructor(fields) {
     this.fields = new Set(fields.map(f => f.replace(/[A-Z]+/g, m => m.toLowerCase())))
+    // A quote followed by a character no field name starts with (in either case) and not by an escape opens no field:
+    // it is passed over without reading the member, which is most quotes in a JSON body.
+    this.first = new Set([...this.fields].flatMap(f => [f[0], f[0].toUpperCase()]))
     this.pending = ''
     this.inValue = false   // inside a withheld value: what arrives is dropped until it closes
     this.seen = {}
@@ -323,6 +336,7 @@ export class FieldCut {
       this.inValue = false; at = c   // the closing quote goes out with the rest
     }
     for (let i = p.indexOf('"', at); i >= 0; i = p.indexOf('"', i + 1)) {
+      if (i + 1 < p.length && p[i + 1] !== '\\' && !this.first.has(p[i + 1])) continue
       const o = opening(p, i)
       if (o === 'more') {
         if (final) continue

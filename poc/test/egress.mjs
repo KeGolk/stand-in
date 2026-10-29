@@ -13,12 +13,19 @@ import { Scrubber, StreamScrub } from '../scrub.mjs'
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 const run = n => [...randomBytes(n)].map(b => ALNUM[b % 62]).join('')
+const hex = n => randomBytes(n).toString('hex').slice(0, n)
 // One of each shape section 7.5 lists, as an upstream that mints keys would hand them back.
 const minted = () => [
   'gh' + 'p_' + run(36), 'gh' + 's_' + run(36), 'github' + '_pat_' + run(22) + '_' + run(59), 'gl' + 'pat-' + run(20),
   'xo' + 'xb-' + run(12) + '-' + run(24), 'sk' + '-proj-' + run(40), 'sk' + '-ant-api03-' + run(40), 'sk' + '-' + run(48),
   'sk' + '_live_' + run(24), 'rk' + '_test_' + run(24), 'wh' + 'sec_' + run(32), 'AI' + 'za' + run(35), 'ya' + '29.' + run(40),
-  'np' + 'm_' + run(36), 'h' + 'f_' + run(34), 'do' + 'p_v1_' + [...randomBytes(32)].map(b => b.toString(16).padStart(2, '0')).join(''),
+  'np' + 'm_' + run(36), 'h' + 'f_' + run(34), 'do' + 'p_v1_' + hex(64),
+  // Round 3 shapes.
+  'sk' + '-or-v1-' + hex(64), 'gs' + 'k_' + run(52), 'xa' + 'pp-1-' + run(30), 'sh' + 'pat_' + hex(32), 'S' + 'G.' + run(22) + '.' + run(43),
+  'li' + 'n_api_' + run(40), 'gl' + 'rt-' + run(20), 'gl' + 'sa_' + run(32) + '_' + hex(8), 'dc' + 'kr_pat_' + run(27), 'py' + 'pi-AgEIcHlwaS5vcmc' + run(70),
+  'fi' + 'gd_' + run(40), 'r' + '8_' + run(37), 'xa' + 'i-' + run(80), 'pp' + 'lx-' + run(48), 'AT' + 'ATT3' + run(180), 'PM' + 'AK-' + hex(24) + '-' + hex(34),
+  'd' + 'p.pt.' + run(43), 'pu' + 'l-' + hex(40), 'sn' + 'tryu_' + hex(64), 'da' + 'pi' + hex(32), 'do' + 'o_v1_' + hex(64), 'nf' + 'p_' + run(36),
+  'sb' + 'p_' + hex(40), 's' + 'k.eyJ' + run(60), 'sq' + '0atp-' + run(22), 'hv' + 's.' + run(90), 'sk' + '-None-' + run(40),
 ]
 const PEM_HEAD = '-----BEGIN ' + 'RSA PRIVATE' + ' KEY-----'
 
@@ -59,7 +66,7 @@ test('E1 a credential a key mints comes back as [credential], buffered', () => {
 
 test('E1 ordinary text with the prefixes in it is left alone', () => {
   const s = new Scrubber([{ name: 'K', value: 'pv_' + run(30) }])
-  const text = 'sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-'
+  const text = 'sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-, SG. Singapore, dapi docs, lin_api_ guide, hvs.example.com, xai-sdk, dp.pt.br, sk.eyJ, PMAK-1, r8_x'
   assert.equal(s.scrub(text), text)
 })
 

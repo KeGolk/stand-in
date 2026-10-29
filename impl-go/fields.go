@@ -131,6 +131,7 @@ func closingQuote(s []byte, i int) int {
 var credentialMarkBytes = []byte("[credential]")
 
 type fieldCut struct {
+	first   [256]bool // the bytes a field name can start with, either case
 	fields  map[string]bool
 	pending []byte
 	inValue bool
@@ -143,7 +144,12 @@ func newFieldCut(fields []string) *fieldCut {
 	}
 	f := &fieldCut{fields: map[string]bool{}}
 	for _, n := range fields {
-		f.fields[asciiLower(n)] = true
+		l := asciiLower(n)
+		f.fields[l] = true
+		f.first[l[0]] = true
+		if l[0] >= 'a' && l[0] <= 'z' {
+			f.first[l[0]-32] = true
+		}
 	}
 	return f
 }
@@ -166,6 +172,11 @@ func (f *fieldCut) run(final bool) []byte {
 		at = c
 	}
 	for i := indexFrom(p, at); i >= 0; i = indexFrom(p, i+1) {
+		// A quote followed by a byte no field name starts with, and not by an
+		// escape, opens no field.
+		if i+1 < len(p) && p[i+1] != '\\' && !f.first[p[i+1]] {
+			continue
+		}
 		vat, name, ok := opening(p, i)
 		if vat == openMore {
 			if final {
