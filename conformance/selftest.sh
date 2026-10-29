@@ -100,6 +100,7 @@ mutate gzip-trailing   gate.mjs  's/end \+ 8 !== body\.length/end + 8 > body.len
 mutate basic-shape     gate.mjs  's/if \(p\.value !== basicOf/if (false \&\& p.value !== basicOf/'
 mutate proxy-auth      server.mjs 's/ \|\| \/\^proxy-authorization\$\/i\.test\(req\.rawHeaders\[i\]\)//'
 mutate proxy-forward   server.mjs 's/\|proxy-authorization\)\$\/i/)\$\/i/'
+mutate sigv4-shape     gate.mjs  's/if \(!m \|\| m\[1\] !== k\.handle/if (m \&\& m[1] !== k.handle/'
 suite=cli
 mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'
 mutate run-path          runner.mjs 's/k\.programs\.find\(x => x\.path === p\.real\)/k.programs.find(x => basename(x.path) === basename(p.real))/'

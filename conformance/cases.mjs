@@ -1068,5 +1068,30 @@ export function cases(ctx) {
       }
       check(!(await ctx.starts([{ name: 'BAD_BASIC', value: plant() + '\n', locations: ['https://git.example.com'], site: { basic: { username: 'x' } } }])), 'started with a Basic value holding a line break')
     }],
+    // A key whose site the swap point computes (SigV4, Basic, minted) must never leave in a plain header: its value
+    // would go out as a bearer token. Every other shape of its handle is refused, and nothing reaches the upstream
+    // or a token endpoint.
+    ['C43', 'a SigV4, Basic or minted key\'s handle in any other shape (Bearer, bare, another header, another site\'s login, the query) is refused, and neither the value nor a minted token goes out', async () => {
+      const b64 = x => Buffer.from(x).toString('base64')
+      const keys = [['AWS_S3', 's3.eu-central-1.amazonaws.com', 'SigV4'], ['BASIC_KEY', 'git.example.com', 'Basic'], ['MINT_REFRESH', 'mint.example', 'Bearer'], ['MINT_GITHUB', 'mint.example', 'Bearer']]
+      for (const [name, host, own] of keys) {
+        const h = await A.handle(name), v = ctx.values[name] ?? A.config.keys.find(k => k.name === name).value
+        const shapes = [
+          ['Bearer', { authorization: `Bearer ${h}` }],
+          ['bare', { authorization: h }],
+          ['token', { authorization: `token ${h}` }],
+          ['another header', { 'x-api-key': h }],
+          ['Basic', { authorization: `Basic ${b64('x-access-token:' + h)}` }],
+          ['SigV4', { authorization: `AWS4-HMAC-SHA256 Credential=${h}/20261029/eu-central-1/s3/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}` }],
+          ['the query', {}, `?access_token=${h}`]].filter(([what]) => what !== own)
+        for (const [what, headers, query = ''] of shapes) {
+          up.clear()
+          const r = await A.call('GET', `/${host}/x${query}`, { headers })
+          check(r.status >= 400 && ['site-shape', 'handle-outside-site'].includes(r.refusal), `${name} as ${what}: got ${r.status} ${r.refusal ?? ''}`)
+          check(!up.seen.length, `${name} as ${what}: something reached the upstream or a token endpoint`)
+          check(!JSON.stringify(up.seen).includes(v), `${name} as ${what}: the value went out`)
+        }
+      }
+    }],
   ]
 }

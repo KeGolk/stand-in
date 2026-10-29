@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 55/55, MCP 7/7, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 55/55, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 56/56, MCP 7/7, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 56/56, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 100 of 100 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 101 of 101 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -1069,7 +1069,9 @@ and refused: another username, the handle with more after it, the handle as Bear
 a Basic handle in another header or in `Proxy-Authorization`, a second Basic handle in lower case, a handle or a
 method override inside a gzip body, gzip that does not decompress, gzip twice, two members, a member after zero
 bytes, a member with a file name, and gzip on a header site; `Proxy-Authorization` never sent on; the manifest site;
-and six bad sites or values that stop the start; R4 targets
+and six bad sites or values that stop the start; C43 the handle of a SigV4, a Basic and two minted keys in
+every shape but its own (Bearer, bare, `token`, another header, Basic, SigV4, the query) refused `site-shape` or
+`handle-outside-site`, with nothing reaching the upstream or a token endpoint; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1567,6 +1569,11 @@ gone stale with the new step 7 and was fixed. 100 of 100 mutants caught; HTTP 55
 with a stray `}` after it (its decoder's `More` is false before a closing bracket), and the two replaced invalid
 UTF-8 in a refresh token differently, so the next mint would have sent different bytes. Go now needs the end of
 the input after the value, and an answer that is not valid UTF-8 is no answer in both.
+
+GateCore's port found that its header lane took a SigV4 key's handle as `Authorization: Bearer HANDLE` and sent the
+secret access key as a bearer token. C37 already refused that one shape, but no case tried every key whose site
+the swap point computes in every other shape. C43 does, for SigV4, Basic and minted keys. Both implementations
+refuse each shape, and the mutant `sigv4-shape` is caught. 101 of 101 mutants caught; HTTP 56 of 56 on both.
 
 ## Appendix A. Wire examples
 
