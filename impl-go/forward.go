@@ -50,6 +50,21 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 			connListed[strings.ToLower(strings.TrimSpace(t))] = true
 		}
 	}
+	// A minted site's token is minted now, after the forward receipt, unless
+	// one is still good for a minute (section 5.2). Without one nothing goes
+	// out.
+	secretText := ""
+	if d.key != nil && d.key.Site.Mint != nil {
+		tok, err := sp.mintedToken(d.key, d.rn)
+		if err != nil {
+			debugf("mint %s: %s", d.key.Name, err.Error())
+			writeRefusal(bw, req, refuse("upstream", "the token endpoint gave no token for this key; nothing went to the upstream"))
+			return true
+		}
+		secretText = tok
+	} else if d.key != nil {
+		secretText = string(d.key.value)
+	}
 	var out []Header
 	placed := false
 	for _, h := range req.Headers {
@@ -59,7 +74,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		}
 		if d.key != nil && d.key.Site.SigV4 == nil && !d.key.Site.isQuery() && strings.EqualFold(h.Name, d.key.Site.Header) {
 			if !placed {
-				out = append(out, Header{d.key.Site.Header, strings.Replace(d.key.Site.Template, "{secret}", string(d.key.value), 1)})
+				out = append(out, Header{d.key.Site.Header, strings.Replace(d.key.Site.Template, "{secret}", secretText, 1)})
 				placed = true
 			}
 			continue
@@ -141,7 +156,10 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	// What the scrub met goes on record after the response (section 9), on
 	// every way out of here.
 	var fd found
-	st := sp.scrub.newStream()
+	// One scrubber for the whole response: a mint elsewhere may swap in a
+	// new one.
+	sc := sp.scrub.Load()
+	st := sc.newStream()
 	// A key's withheld fields are cut after the scrub, from what it releases.
 	var fc *fieldCut
 	if d.key != nil {
@@ -162,7 +180,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		if hopHeaders[ln] && ln != "dpop" || ln == "content-encoding" {
 			continue
 		}
-		if !sp.scrub.nameClean(n) {
+		if !sc.nameClean(n) {
 			fd.value = true
 			continue
 		}
@@ -173,7 +191,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 			continue
 		}
 		for _, v := range resp.Header[n] {
-			if sv, ok := sp.scrub.scrubHeaderFound(v, &fd); ok {
+			if sv, ok := sc.scrubHeaderFound(v, &fd); ok {
 				hdrs = append(hdrs, Header{n, sv})
 			}
 		}

@@ -108,6 +108,8 @@ up.stop(); approver.stop()
 
 // The leak check: every planted value, in every form, over what the agent saw, every receipts file and the IUT's
 // own output. The upstream is the positive control: it must have received the values, or the check proves nothing.
+// Tokens the upstream minted for minted sites are secrets too (section 5.2).
+allValues.push(...up.issued.map(x => x.token))
 const agentLeak = views.some(v => leaks(v, allValues))
 const fileLeaks = work.files().filter(f => !f.includes('config-') || f.endsWith('.log')).filter(f => leaks(work.read(f).toString('latin1'), allValues))
 const control = up.seen.some(r => r.headers.some(h => h.includes(values.GITHUB_TOKEN)))

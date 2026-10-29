@@ -264,11 +264,15 @@ func newScrubber(keys []*Key) *Scrubber {
 	var values [][]byte
 	var names []string
 	for _, k := range keys {
-		values = append(values, []byte(k.value))
-		names = append(names, k.Name)
 		rep := []byte("[secret " + k.Name + "]")
-		for _, f := range formsOf(k.value) {
-			forms = append(forms, form{b: []byte(f), rep: rep})
+		// A minted site's tokens and rotated-out values are scrubbed like
+		// the value (section 7.5).
+		for _, v := range append([]secret{k.value}, k.retired...) {
+			values = append(values, []byte(v))
+			names = append(names, k.Name)
+			for _, f := range formsOf(v) {
+				forms = append(forms, form{b: []byte(f), rep: rep})
+			}
 		}
 	}
 	sc := buildScrubber(forms, values, names)

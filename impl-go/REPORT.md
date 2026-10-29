@@ -214,3 +214,39 @@ that commit's binary. The suite is now 50 cases; this implementation passes all 
   `site-shape` (`queryAuth` in `sigv4.go`); a presigned URL with the handle in `X-Amz-Credential` was already
   `handle-outside-site`. C37 failed on this build first.
 - The MCP suite is 7 cases; this implementation passes all 7.
+
+## Fifth round (2026-10-29, SPEC 16.10)
+
+Minted sites (SPEC 5.2), written from the spec text. Before them, this build refused the suite's minted keys, the
+suite started it without them, and C38 to C40 failed. The suite is 53 cases; this implementation passes all 53.
+
+- `mint.go`: `parseMint` and `mintKeyPolicy` check the policy at start (an RSA key of 2048 bits or more, PKCS#1 or
+  PKCS#8, through `crypto/x509`). `tokenURL` takes a token URL only as the WHATWG parser writes it; it is stricter
+  on hosts (ASCII names or a dotted quad).
+- One `minter` per key: a cached token, and the mint under way. Requests that come during a mint wait on its
+  channel. The mint receipt line is written before the POST, and a rotated refresh token replaces the value before
+  the mint ends, so the next mint never sends the old one.
+- The scrubber is an `atomic.Pointer`, rebuilt under `scrubMu` with each key's value and its last minted tokens and
+  rotated-out values. `forward` takes one scrubber for the whole response.
+- `FuzzTokenURL` and `FuzzTokenOf` check these against the reference. They found two gaps in the reference (an
+  empty fragment and a dot segment the parser keeps were taken) and two here (an answer holding a number too large
+  for a float could not be read; a punycode host the parser refuses was taken). All four are fixed.
+
+## Sixth round (2026-10-29, SPEC 16.11)
+
+The run binding (SPEC 7.8), as `standin-go --config FILE run NAME... -- PROGRAM [ARGS...]` (`runner.go`). The run
+binding suite is 10 cases; this implementation passes all 10.
+
+- `loadRunConfig` and `parseBinding` refuse a bad config with exit 78: a path that is not absolute or not its own
+  real path, a pin that is not `sha256:` and 64 hex digits, a code runner bound at all, a listed program with no
+  commands, and an `env_allow` name that may never pass.
+- `decideRun` resolves the program to its real path, hashes the file and compares the pin, checks the commands and
+  the program's own rules (`listedRefusal`), and gives each refusal its code. A refusal exits 77 with
+  `stand-in: refused CODE: DETAIL` and a receipt line; a run writes its receipt line before the program starts.
+- The environment is built from nothing: the names SPEC 7.8 passes, the system `PATH` and the program's folders,
+  `env_allow`, the forced settings (git's config pairs through `GIT_CONFIG_COUNT`, mysql's `--no-defaults`,
+  sqlite3's `-safe -init /dev/null`), then the values under their key names.
+- stdout and stderr each go through the stream scrubber; the exit status is the program's, or 128 plus the signal.
+- `FuzzListedRefusal` checks the program rules against the reference through `conformance/oracle.mjs` (op
+  `listed`). It found the two folding differences (`ſ` and the Kelvin sign); both implementations now fold case in
+  ASCII only.

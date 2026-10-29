@@ -63,8 +63,10 @@ async function httpRequest(a) {
   else headers.push([k.site.header, k.site.template.replace('{secret}', () => k.site.prefix + k.handle)])
   const d = await gate.decide({ method, host: u.host, path: target, headers, body, reason: a.reason ?? null })
   if (d.refuse) return toolError(d.refuse.problem)
+  let fwd
+  try { fwd = await gate.prepare(d.forward) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream', status: 502, detail: 'the token endpoint gave no token for this key; nothing went to the upstream' }) }
   let up
-  try { up = await sendUpstream(d.forward, { method, body, dial }) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream unreachable', status: 502, detail: 'the upstream did not answer' }) }
+  try { up = await sendUpstream(fwd, { method, body, dial }) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream unreachable', status: 502, detail: 'the upstream did not answer' }) }
   const seen = {}
   const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name, seen), body: cutFields(gate.scrubber.scrub(Buffer.from(await up.arrayBuffer()).toString('utf8'), seen), d.forward.fields, seen) }
   noticeOf(gate, d.forward, seen)

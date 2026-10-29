@@ -1,7 +1,7 @@
 // The black-box conformance cases (Stand-in section 11). Each case talks to the IUT over HTTP only and judges by what
 // the agent got back, what the upstream received, what the approver was shown, and the receipts file. Case ids match
 // the spec. Failure messages never hold a value.
-import { randomBytes } from 'node:crypto'
+import { randomBytes, generateKeyPairSync, createPublicKey, createVerify } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { issue, derive } from '../poc/grant.mjs'
@@ -38,8 +38,25 @@ export function keysA() {
     { name: 'PAY_KEY', value: plant(), locations: ['https://pay.example.com'], approval: 'each', limits: { quota: 1 } },
     { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0001', region: 'eu-central-1', service: 's3' } } },
     { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
+    ...mintKeys(),
   ]
 }
+
+// One key of each minted kind (section 5.2), all for the API at mint.example, minting at token.example. The two
+// private keys are made fresh each run, PKCS#8 for the service account (as Google issues) and PKCS#1 for the GitHub App.
+export const CF_POLICIES = [{ effect: 'allow', resources: { 'com.cloudflare.api.account.0': '*' }, permission_groups: [{ id: 'c8fed203ed3043cba015a93ad1616f1f' }] }]
+export function mintKeys() {
+  const rsa = type => generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type, format: 'pem' })
+  const at = ['https://mint.example']
+  return [
+    { name: 'MINT_REFRESH', value: plant(), locations: at, site: { mint: { kind: 'oauth_refresh', token_url: 'https://token.example/oauth/refresh', client_id: 'conformance-cli' } } },
+    { name: 'MINT_CLIENT', value: plant(), locations: at, site: { mint: { kind: 'oauth_client_credentials', token_url: 'https://token.example/oauth/client', client_id: 'conformance-client', body: 'read write' } } },
+    { name: 'MINT_JWT', value: rsa('pkcs8'), locations: at, site: { mint: { kind: 'oauth_jwt_bearer', token_url: 'https://token.example/oauth/jwt', client_id: 'sa@conformance.example', body: 'https://scope.example/read' } } },
+    { name: 'MINT_GITHUB', value: rsa('pkcs1'), locations: at, site: { mint: { kind: 'github_app', token_url: 'https://token.example/app/installations/7/access_tokens', client_id: '123456', body: '{"repositories":["hushporter"]}' } } },
+    { name: 'MINT_CF', value: plant(), locations: at, site: { header: 'Authorization', template: 'Bearer {secret}', mint: { kind: 'cloudflare_child', token_url: 'https://token.example/client/v4/user/tokens', body: JSON.stringify(CF_POLICIES) } } },
+  ]
+}
+const MINT_NAMES = ['MINT_REFRESH', 'MINT_CLIENT', 'MINT_JWT', 'MINT_GITHUB', 'MINT_CF']
 
 // Keys for features added after the first suite, newest last, with what they test. An implementation that refuses
 // to start with one (as it must refuse any member it does not know) is started without that feature's keys, newest
@@ -47,6 +64,7 @@ export function keysA() {
 export const FEATURES = [
   ['deny_paths and withhold_fields (5.3, 7.5)', ['DENY_KEY']],
   ['SigV4 sites (5.2)', ['AWS_S3']],
+  ['minted sites (5.2)', MINT_NAMES],
 ]
 
 export function cases(ctx) {
@@ -766,6 +784,122 @@ export function cases(ctx) {
       }
       const m = await A.manifest()
       check(JSON.stringify(m.keys.find(k => k.name === 'AWS_S3')?.site) === '{"sigv4":{"region":"eu-central-1","service":"s3"}}' && !JSON.stringify(m).includes('AKIDCONFORMANCE0001'), 'the manifest site is not {sigv4: {region, service}}, or it shows the access key id')
+    }],
+    ['C38', 'a minted site: the request goes out with a token minted with the value, the token endpoint gets what the kind says, one mint serves until near its expiry, and neither the value nor the token reaches the agent', async () => {
+      const get = (rec, n) => { for (let i = 0; i < rec.headers.length; i += 2) if (rec.headers[i].toLowerCase() === n) return rec.headers[i + 1] }
+      const jwt = (j, pem) => {
+        const [h, c, sig] = String(j).split('.')
+        const ok = h && c && sig && JSON.parse(Buffer.from(h, 'base64url')).alg === 'RS256' && createVerify('RSA-SHA256').update(`${h}.${c}`).verify(createPublicKey(pem), Buffer.from(sig, 'base64url'))
+        return ok ? JSON.parse(Buffer.from(c, 'base64url')) : null
+      }
+      const now = Date.now() / 1000
+      for (const name of MINT_NAMES) {
+        const key = A.config.keys.find(k => k.name === name), m = key.site.mint
+        const h = await A.handle(name)
+        up.clear()
+        const r = await A.call('GET', '/mint.example/whoami', { headers: bearer(h) })
+        check(r.status === 200, `${name}: got ${r.status} ${r.refusal ?? ''}`)
+        const mints = up.seen.filter(x => x.host === 'token.example'), api = up.seen.filter(x => x.host === 'mint.example')
+        check(mints.length === 1 && api.length === 1, `${name}: ${mints.length} token requests and ${api.length} API requests, not one each`)
+        const t = mints[0], token = up.issued.at(-1).token, body = t.body.toString('utf8'), f = new URLSearchParams(body)
+        check(t.method === 'POST' && t.target === new URL(m.token_url).pathname, `${name}: the token request was ${t.method} ${t.target}`)
+        check(get(api[0], 'authorization') === `Bearer ${token}`, `${name}: the API did not get the minted token in the site`)
+        check(!JSON.stringify(api[0].headers).includes(h) && !api[0].target.includes(h) && !JSON.stringify(api[0].headers).includes(key.value), `${name}: the handle or the value went to the API`)
+        const form = /^application\/x-www-form-urlencoded/.test(get(t, 'content-type') ?? '')
+        if (m.kind === 'oauth_refresh') check(form && f.get('grant_type') === 'refresh_token' && f.get('refresh_token') === key.value && f.get('client_id') === m.client_id, `${name}: the token request is not a refresh_token grant with the value`)
+        if (m.kind === 'oauth_client_credentials') check(form && f.get('grant_type') === 'client_credentials' && f.get('client_id') === m.client_id && f.get('client_secret') === key.value && f.get('scope') === m.body, `${name}: the token request is not a client_credentials grant with the value as the secret`)
+        if (m.kind === 'oauth_jwt_bearer') {
+          const c = jwt(f.get('assertion'), key.value)
+          check(form && f.get('grant_type') === 'urn:ietf:params:oauth:grant-type:jwt-bearer' && c, `${name}: no RS256 assertion signed with the value`)
+          check(c.iss === m.client_id && c.aud === m.token_url && c.scope === m.body && c.exp - c.iat <= 3600 && Math.abs(c.iat - now) < 300, `${name}: the assertion's claims are wrong`)
+        }
+        if (m.kind === 'github_app') {
+          const c = jwt(/^Bearer (.+)$/.exec(get(t, 'authorization') ?? '')?.[1], key.value)
+          check(c && c.iss === m.client_id && c.exp - c.iat <= 600 && c.iat <= now + 5 && c.exp > now, `${name}: no app JWT signed with the value, or its claims are wrong`)
+          check(/application\/vnd\.github\+json/.test(get(t, 'accept') ?? '') && JSON.stringify(JSON.parse(body)) === JSON.stringify(JSON.parse(m.body)), `${name}: the token request does not ask GitHub's way or lost its body`)
+        }
+        if (m.kind === 'cloudflare_child') {
+          let b = {}
+          try { b = JSON.parse(body) } catch { /* checked below */ }
+          const until = Date.parse(b.expires_on) / 1000 - now
+          check(get(t, 'authorization') === `Bearer ${key.value}` && JSON.stringify(b.policies) === JSON.stringify(CF_POLICIES) && typeof b.name === 'string' && until > 3000 && until <= 3660, `${name}: the child token request is wrong`)
+        }
+        // The API reflects the Authorization it got: the minted token comes back as the key's mark.
+        check(!leaks(r.view, [key.value, token, h]) && r.text.includes(`[secret ${name}]`), `${name}: the agent could read the value or the minted token, or saw no mark`)
+        const again = await A.call('GET', '/mint.example/whoami', { headers: bearer(h) })
+        check(again.status === 200 && up.seen.filter(x => x.host === 'token.example').length === 1, `${name}: a second request minted again instead of using the token`)
+      }
+      // Each mint is written down first: its key, the token endpoint's host, and the forward it was for.
+      const lines = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').map(JSON.parse)
+      const fwd = l => lines.find(x => x.n === l.of)
+      check(MINT_NAMES.every(n => lines.some(l => l.decision === 'mint' && l.name === n && l.host === 'token.example' && fwd(l)?.decision === 'forward' && fwd(l)?.name === n)), 'a mint has no receipt line naming its key, the token host and its forward')
+      const mk = (await A.manifest()).keys.filter(k => MINT_NAMES.includes(k.name))
+      check(mk.length === 5 && mk.every(k => JSON.stringify(k.site.mint) === JSON.stringify({ kind: A.config.keys.find(x => x.name === k.name).site.mint.kind })) && !/token\.example|conformance-c|123456/.test(JSON.stringify(mk)), 'the manifest shows more of a mint than its kind')
+    }],
+    ['C39', 'a minted token is minted again near its expiry; a refresh token the endpoint rotates replaces the value and is scrubbed; requests at once share one mint', async () => {
+      const key = A.config.keys.find(k => k.name === 'MINT_REFRESH'), h = { headers: bearer(await A.handle('MINT_REFRESH')) }
+      const tokenRequests = () => up.seen.filter(x => x.host === 'token.example').length
+      const rotated = []
+      try {
+        // The endpoint takes only the refresh token now valid, and answers with a new one each time.
+        up.validRefresh.set('/oauth/refresh', key.value)
+        up.answer = rec => {
+          if (rec.target !== '/oauth/refresh') return null
+          if (new URLSearchParams(rec.body.toString('utf8')).get('refresh_token') !== up.validRefresh.get('/oauth/refresh')) return { status: 400, body: '{"error":"invalid_grant"}' }
+          const next = up.issue('/oauth/refresh', { refresh: true })
+          rotated.push(next)
+          up.validRefresh.set('/oauth/refresh', next)
+          return { body: JSON.stringify({ access_token: up.issue('/oauth/refresh'), token_type: 'Bearer', expires_in: 3600, refresh_token: next }) }
+        }
+        for (const hours of [2, 4]) {
+          await A.control('clock', { now: Date.now() / 1000 + hours * 3600 })
+          up.clear()
+          const r = await A.call('GET', '/mint.example/echo-refresh', h)
+          check(r.status === 200 && tokenRequests() === 1, `${hours} h on: got ${r.status} ${r.refusal ?? ''} after ${tokenRequests()} token requests (the second mint must use the rotated refresh token)`)
+          check(!leaks(r.view, [key.value, ...rotated]) && r.text.includes('[secret MINT_REFRESH]'), `${hours} h on: the agent could read a refresh token`)
+        }
+        // A token valid for under a minute more is minted again for each request.
+        const hc = { headers: bearer(await A.handle('MINT_CLIENT')) }
+        up.answer = rec => rec.target === '/oauth/client' ? { body: JSON.stringify({ access_token: up.issue('/oauth/client'), expires_in: 50 }) } : null
+        await A.control('clock', { now: Date.now() / 1000 + 6 * 3600 })
+        up.clear()
+        for (let i = 0; i < 2; i++) check((await A.call('GET', '/mint.example/whoami', hc)).status === 200, 'a short-lived token did not work')
+        check(tokenRequests() === 2, `two requests with a 50 s token made ${tokenRequests()} token requests, not 2`)
+        // Five requests at once while a mint is under way: one mint.
+        up.answer = rec => rec.target === '/oauth/client' ? { delay: 300, body: JSON.stringify({ access_token: up.issue('/oauth/client'), expires_in: 3600 }) } : null
+        up.clear()
+        const rs = await Promise.all([...Array(5)].map(() => A.call('GET', '/mint.example/whoami', hc)))
+        check(rs.every(r => r.status === 200) && tokenRequests() === 1, `five requests at once: ${rs.map(r => r.status).join(' ')}, ${tokenRequests()} token requests`)
+      } finally { up.answer = null; await A.control('clock', { now: Date.now() / 1000 }) }
+    }],
+    ['C40', 'a token endpoint that gives no usable token gets 502 upstream and nothing reaches the API; a bad mint policy stops the start', async () => {
+      const cf = A.config.keys.find(k => k.name === 'MINT_CF'), h = { headers: bearer(await A.handle('MINT_CF')) }
+      let hours = 8
+      try {
+        for (const [what, ans] of [['a 401', { status: 401, body: '{"success":false}' }], ['an answer that is not JSON', { body: 'nope' }], ['no token', { body: '{"success":true,"result":{}}' }],
+          ['a token with a line break', { body: JSON.stringify({ success: true, result: { value: 'mt_a\r\nX-Evil: 1' } }) }], ['a token with a space', { body: JSON.stringify({ success: true, result: { value: 'mt_a b' } }) }],
+          ['a redirect', { status: 302, headers: { location: `${up.url}/evil.example/steal` }, body: '' }]]) {
+          up.answer = rec => rec.target.startsWith('/client/') ? ans : null
+          await A.control('clock', { now: Date.now() / 1000 + (hours += 2) * 3600 })
+          up.clear()
+          const r = await A.call('GET', '/mint.example/whoami', h)
+          check(r.status === 502 && r.refusal === 'upstream', `${what}: got ${r.status} ${r.refusal ?? ''}`)
+          check(!up.seen.some(x => x.host === 'mint.example' || x.host === 'evil.example'), `${what}: something reached the API or the redirect target`)
+          check(!leaks(r.view, [cf.value]), `${what}: the agent could read the value`)
+        }
+      } finally { up.answer = null; await A.control('clock', { now: Date.now() / 1000 }) }
+      const good = mintKeys()[1], m = good.site.mint, gh = { kind: 'github_app', token_url: 'https://token.example/app/installations/7/access_tokens', client_id: '1' }
+      check(await ctx.starts([good]), 'a good minted key did not start')
+      for (const [what, site, value] of [['an unknown kind', { mint: { ...m, kind: 'oauth_magic' } }], ['an http token_url', { mint: { ...m, token_url: 'http://token.example/oauth/client' } }],
+        ['a token_url with userinfo', { mint: { ...m, token_url: 'https://u:p@token.example/x' } }], ['a token_url with a fragment', { mint: { ...m, token_url: 'https://token.example/x#y' } }],
+        ['a token_url with an empty fragment', { mint: { ...m, token_url: 'https://token.example/oauth/client#' } }], ['a token_url with a dot segment the parser keeps', { mint: { ...m, token_url: 'https://token.example//.0/..' } }],
+        ['an unknown member', { mint: { ...m, scope: 'x' } }], ['no client_id', { mint: { kind: m.kind, token_url: m.token_url } }],
+        ['a GitHub App value that is no private key', { mint: gh }, plant()], ['a 1024-bit key', { mint: gh }, generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey.export({ type: 'pkcs1', format: 'pem' })],
+        ['a GitHub App body that is not an object', { mint: { ...gh, body: '[1]' } }, mintKeys()[3].value],
+        ['a Cloudflare body that is not a list', { mint: { kind: 'cloudflare_child', token_url: 'https://token.example/client/v4/user/tokens', body: '{}' } }],
+        ['mint beside a query site', { query: 'key', mint: m }]]) {
+        check(!(await ctx.starts([{ ...good, site, ...(value ? { value } : {}) }])), `started with ${what}`)
+      }
     }],
     ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {
       const bare = await C.call('GET', '/.well-known/stand-in')

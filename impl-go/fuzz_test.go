@@ -66,15 +66,6 @@ func ask(t *testing.T, q map[string]any, into any) {
 
 var b64 = base64.StdEncoding.EncodeToString
 
-func printable(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x21 || s[i] > 0x7e {
-			return false
-		}
-	}
-	return true
-}
-
 func FuzzDenied(f *testing.F) {
 	for _, s := range [][2]string{{"/v1/tokens", "/v1/tokens"}, {"/V1/%54okens;x/y", "/v1/tokens"}, {"/a/b/c?q=/v1/tokens", "/a/*/c"},
 		{"/v1/%zz", "/v1/tokens"}, {"/v1/%C0%80", "/v1/x"}, {"/v1/%E2%82%AC", "/v1/x"}, {"/v1/tokens-x", "/v1/tokens"}, {"//v1//tokens/", "/v1/tokens"}} {

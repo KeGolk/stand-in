@@ -9,13 +9,19 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # that does not start) proves nothing about the check, so it is an error.
 JOBS=${JOBS:-4}
 n=0
+# The HTTP gate mutants run against run.mjs; the run binding mutants (suite=cli, below) against cli.mjs.
+suite=run
+iut() { # dir
+  if [ "$suite" = cli ]; then node cli.mjs -- "$(command -v node)" "$1/poc/standin-run.mjs" --config {config}
+  else node run.mjs -- node "$1/poc/standin-gate.mjs" --config {config}; fi
+}
 mutate() { # name file perl-expression
   n=$((n + 1)); local i=$(printf %03d $n) dir="$work/m$n"
   mkdir -p "$dir"; cp -R ../poc "$dir/poc"
   perl -0pi -e "$3" "$dir/poc/$2"
   if cmp -s "../poc/$2" "$dir/poc/$2"; then echo "$1: mutation not applied" > "$work/r$i"; return; fi
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-  ( if node run.mjs -- node "$dir/poc/standin-gate.mjs" --config {config} > "$dir/out.txt" 2>&1; then echo "$1: NOT caught"
+  ( if iut "$dir" > "$dir/out.txt" 2>&1; then echo "$1: NOT caught"
     else
       f=$(grep -c '^not ok' "$dir/out.txt"); leak=$(grep -q 'hits FOUND\|hits [1-9]' "$dir/out.txt" && echo yes)
       if [ "$f" -gt 0 ] || [ -n "$leak" ]; then echo "$1: caught ($f cases failed${leak:+, leak found})"
@@ -73,6 +79,33 @@ mutate sigv4-scope    gate.mjs  's/m\[3\] !== region \|\| m\[4\] !== service/fal
 mutate sigv4-date     gate.mjs  's/const drop = new Set\(\[\x27authorization\x27, \x27x-amz-date\x27, /const drop = new Set([\x27authorization\x27, /'
 mutate sigv4-query    gate.mjs  's/\.some\(x => QUERY_AUTH\.test\(x\.split\(\x27=\x27\)\[0\]\)\)\) return/.some(x => false)) return/'
 mutate shape-dropped  scrub.mjs 's/\x27sntrys_[^\x27]*\x27, //'
+mutate mint-cache     mint.mjs  's/if \(this\.token && this\.until - MARGIN > now\) return this\.token/if (false) return this.token/'
+mutate mint-rotate    gate.mjs  's/if \(refresh\) \{ key\.retired/if (false) { key.retired/'
+mutate mint-scrub     gate.mjs  's/key\.retired = \[\.\.\.key\.retired, token\]\.slice\(-8\)/void token/'
+mutate mint-receipt   mint.mjs  's/this\.log\(\{ decision: \x27mint\x27, of, name: this\.key\.name, host: new URL\(m\.token_url\)\.host \}\)/void of/'
+mutate mint-flight    mint.mjs  's/if \(!this\.inflight\) this\.inflight = /this.inflight = /'
+mutate mint-margin    mint.mjs  's/export const MARGIN = 60/export const MARGIN = 0/'
+mutate mint-app-jwt   mint.mjs  's/exp: t \+ 540/exp: t + 3600/'
+mutate mint-token     mint.mjs  's/export const TOKEN = .*/export const TOKEN = \/^[^\\r\\n]+\$\//'
+mutate mint-pem       mint.mjs  's/if \(PEM_KEY\.has\(m\.kind\)\) \{/if (false) {/'
+mutate mint-url       mint.mjs  's/!s\.includes\(.#.\) && //'
+suite=cli
+mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'
+mutate run-path          runner.mjs 's/k\.programs\.find\(x => x\.path === p\.real\)/k.programs.find(x => basename(x.path) === basename(p.real))/'
+mutate run-commands      runner.mjs 's/if \(b\.commands && !b\.commands\.some\(/if (false \&\& !b.commands.some(/'
+mutate run-env           runner.mjs 's/if \(PASSED\.test\(k\)\) out\[k\] = v/out[k] = v/'
+mutate run-git-c         runner.mjs 's/if \(a === \x27-c\x27 \|\| \/\^--\(\?:config-env/if (\/^--(?:config-env/'
+mutate run-psql-attached runner.mjs 's/const readings = a => \[a, .*/const readings = a => [a]/'
+mutate run-mysql-prefix  runner.mjs 's/o\.startsWith\(long\) \|\| //'
+mutate run-sqlite-dot    runner.mjs 's/if \(\/\(\?:\^\|\[;\\n\]\)\\s\*\\\.\/\.test\(a\)\)/if (\/(?:^|[;\\n])\\s*\\.(?:shell|system)\\b\/.test(a))/'
+mutate run-sqlite-safe   runner.mjs 's/sqlite3: \[\x27-safe\x27, \x27-init\x27, \x27\/dev\/null\x27\]/sqlite3: [\x27-init\x27, \x27\/dev\/null\x27]/'
+mutate run-typed         runner.mjs 's/if \(runsCode\(typed\)\) return refuse/if (false) return refuse/'
+mutate run-receipt       runner.mjs 's/  try \{\n    receipts\.write\(/  try {\n    if (d.refuse) receipts.write(/'
+mutate run-scrub         runner.mjs 's/new Scrubber\(d\.keys\.map\(k => \(\{ name: k\.name, value: k\.value \}\)\)\)/new Scrubber([])/'
+mutate run-never         runner.mjs 's/export const NEVER_ALLOWED = .*/export const NEVER_ALLOWED = \/^\$\//'
+mutate run-signal        runner.mjs 's/done\(signal \? 128 \+ \(os\.signals\[signal\] \?\? 0\) : code\)/done(signal ? 1 : code)/'
+mutate run-git-config    runner.mjs 's/\[\x27gpg\.x509\.program\x27, \x27false\x27\], \[\x27http\.sslVerify\x27, \x27true\x27\]\]/[\x27gpg.x509.program\x27, \x27false\x27]]/'
+mutate run-listed-empty  runner.mjs 's/if \(LISTED\.has\(name\) && !p\.commands\?\.length\) throw/if (false) throw/'
 wait
 cat "$work"/r* 
 grep -qv ': caught (' "$work"/r* && bad=1 || bad=0

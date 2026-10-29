@@ -38,7 +38,8 @@ approver.answer = c => {
   return { body: { decision: createHash('sha256').update(said).digest()[0] % 2 ? 'deny' : 'allow', digest: c?.digest } }
 }
 
-const keys = keysA()
+// Minted sites are left out: each implementation mints its own token, so their upstream bytes always differ.
+const keys = keysA().filter(k => !k.site?.mint)
 const values = Object.fromEntries(keys.map(k => [k.name, k.value]))
 const config = name => ({
   standin_harness: 1, audience: 'https://diff.gate.example', public_url: 'https://diff.gate.example', relay: false, test_control: true, upstream: up.url,

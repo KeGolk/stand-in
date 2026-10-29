@@ -29,12 +29,42 @@ export class Upstream {
   stop() { this.server.closeAllConnections?.(); this.server.close() }
   clear() { this.seen = [] }
 
+  // Token endpoints for minted sites (section 5.2), on token.example: /oauth for the three OAuth kinds,
+  // /app/installations/7/access_tokens as GitHub's, /client/v4/user/tokens as Cloudflare's. Each issues a fresh
+  // token (kept in `issued`, which the leak check searches too). `answer(rec)` may return { status, body, delay }
+  // instead; `validRefresh` holds, by path, the one refresh token a rotating endpoint takes.
+  answer = null
+  issued = []
+  validRefresh = new Map()
+  async #token(rec, q, s) {
+    const custom = this.answer?.(rec)
+    if (custom?.delay) await new Promise(r => setTimeout(r, custom.delay))
+    if (custom) { s.writeHead(custom.status ?? 200, { 'content-type': 'application/json', ...(custom.headers ?? {}) }); return s.end(custom.body ?? '') }
+    const token = 'mt_' + randomBytes(24).toString('base64url')
+    this.issued.push({ token, path: rec.target })
+    s.writeHead(200, { 'content-type': 'application/json' })
+    if (rec.target.startsWith('/app/')) return s.end(JSON.stringify({ token, expires_at: new Date(Date.now() + 3600e3).toISOString().replace(/\.\d{3}Z$/, 'Z') }))
+    if (rec.target.startsWith('/client/')) return s.end(JSON.stringify({ success: true, result: { id: 'x', value: token } }))
+    return s.end(JSON.stringify({ access_token: token, token_type: 'Bearer', expires_in: 3600 }))
+  }
+  issue(path, extra = {}) { const token = 'mt_' + randomBytes(24).toString('base64url'); this.issued.push({ token, path, ...extra }); return token }
+
   async #handle(q, s) {
     const chunks = []
     for await (const c of q) chunks.push(c)
     const m = q.url.match(/^\/([^/]+)(\/.*)?$/) ?? []
     const rec = { method: q.method, host: m[1], target: m[2] ?? '/', headers: q.rawHeaders, body: Buffer.concat(chunks) }
     this.seen.push(rec)
+    if (rec.host === 'token.example') return this.#token(rec, q, s)
+    if (rec.host === 'mint.example') {
+      // The API a minted token unlocks: 200 with the Authorization it got (reflected, so the scrub must catch the
+      // token) for a token this upstream issued and has not seen expire, 401 for anything else. echo-refresh hands
+      // back the refresh token now valid, which the swap point must scrub too.
+      const t = /^Bearer (\S+)$/.exec(q.headers.authorization ?? '')?.[1]
+      const live = t && this.issued.find(x => x.token === t && !x.refresh)
+      s.writeHead(live ? 200 : 401, { 'content-type': 'application/json' })
+      return s.end(JSON.stringify(live ? { you: q.headers.authorization, ...(rec.target.startsWith('/echo-refresh') ? { refresh: this.validRefresh.get(live.path) } : {}) } : { message: 'Bad credentials' }))
+    }
     const cred = ['authorization', 'x-api-key'].map(h => q.headers[h]).find(Boolean) ?? ''
     const path = rec.target.split('?')[0], form = new URLSearchParams(rec.target.split('?')[1] ?? '').get('form')
     if (path.endsWith('/status/401')) { s.writeHead(401, { 'content-type': 'application/json' }); return s.end('{"message":"Bad credentials"}') }

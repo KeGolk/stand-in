@@ -7,6 +7,7 @@ import { ProofChecker } from './dpop.mjs'
 import { verifyJWS, newKey, thumbprint } from './jose.mjs'
 import { Scrubber, FIELD_NAME } from './scrub.mjs'
 import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
+import { Minter, mintPolicy } from './mint.mjs'
 
 export const REFUSALS = {
   'bad-host': 400, 'host-not-bound': 403, 'handle-outside-site': 403, 'unknown-handle': 403, 'site-shape': 403,
@@ -114,12 +115,12 @@ const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'p
 // SigV4 query signing parameters. A request with any of them is refused: AWS takes one way of signing per request,
 // and the swap point's signature would sit in a URL an upstream may echo back (section 5.2).
 const QUERY_AUTH = /^x-amz-(?:algorithm|credential|date|expires|signedheaders|signature|security-token)$/i
-const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query', 'sigv4'])
+const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query', 'sigv4', 'mint'])
 const SIGV4_MEMBERS = ['access_key_id', 'region', 'service']
 function keyPolicy(k) {
   const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
   if (bad.length) throw new Error(`${k.name}: unknown member ${bad[0]}`)
-  if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined)))) throw new Error(`${k.name}: bad site`)
+  if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined || k.site.mint !== undefined)))) throw new Error(`${k.name}: bad site`)
   // A SigV4 site is the whole site: the access key id (not secret), the region and the service it signs for.
   const v4 = k.site?.sigv4
   if (v4 !== undefined && (Object.keys(k.site).length !== 1 || typeof v4 !== 'object' || Object.keys(v4).length !== 3 || !SIGV4_MEMBERS.every(m => typeof v4[m] === 'string') ||
@@ -161,7 +162,8 @@ export class Gate {
   // `sti-approval+jwt` from one of them. `handleTTL`: seconds a handle lives before `rotate` must mint a new one.
   // `publicURL`: where remote consumers reach this swap point; DPoP proofs must name it. Defaults to the audience.
   // `maxBody`: the largest request body taken, in bytes (section 7.1); a larger one gets 413 `too-large`.
-  constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date(), maxBody = 16 << 20 }) {
+  // `post(url, { headers, body })`: how minted sites (section 5.2) reach a token endpoint; returns { status, text }.
+  constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date(), maxBody = 16 << 20, post = null }) {
     if (!Number.isInteger(maxBody) || maxBody < 1 << 20 || maxBody > 64 << 20) throw new Error('maxBody is 1 MiB to 64 MiB')
     Object.assign(this, { audience, publicURL, anchor, approver, approverKeys, handleTTL, receipts, clock, maxBody, proofs: new ProofChecker() })
     // Once device keys are in use, only signed approvals count, even if a later device list is empty: removing the
@@ -178,17 +180,30 @@ export class Gate {
         return `https://${h}`
       })
       // Two kinds of site (section 5.2): a header with a template, or one query parameter (Google's `key=`).
+      // A minted site (section 5.2) is a header site whose secret is a token minted with the value; the manifest shows
+      // only its kind.
       const site = k.site?.sigv4 ? { sigv4: { region: k.site.sigv4.region, service: k.site.sigv4.service } }
-        : k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site }
+        : k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site, ...(k.site?.mint ? { mint: { kind: k.site.mint?.kind } } : {}) }
+      if (k.site?.mint !== undefined) mintPolicy(k.name, k.site.mint, k.value)
       if (site.sigv4 && /[\x00-\x1f\x7f]/.test(k.value)) throw new Error(`${k.name}: a value holds a control character`)
       if (site.query !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(site.query)) throw new Error(`${k.name}: a query site names one plain parameter`)
       if (site.query === undefined && !site.sigv4 && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
       // A header carries no control character: CR or LF would start another header, and HTTP stacks that refuse them
       // would fail the request only after its receipt was written. A query site percent-encodes the value instead.
-      if (site.query === undefined && !site.sigv4 && /[\x00-\x1f\x7f]/.test(k.value + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
+      if (site.query === undefined && !site.sigv4 && /[\x00-\x1f\x7f]/.test((site.mint ? '' : k.value) + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
       if (!site.sigv4 && !/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
-      const key = { accessKeyId: k.site?.sigv4?.access_key_id, approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
+      const key = { accessKeyId: k.site?.sigv4?.access_key_id, mint: k.site?.mint, retired: [], approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
       this.#keys.set(k.name, key)
+      if (key.mint) {
+        if (!post) throw new Error(`${k.name}: a minted site needs a way to reach its token endpoint`)
+        // A minted token, and a refresh token the endpoint rotated in, are scrubbed like the value from then on; the
+        // last eight of each are kept for that (section 7.5).
+        key.minter = new Minter(key, { post, clock: this.clock, log: e => this.#log(e), onToken: ({ token, refresh }) => {
+          key.retired = [...key.retired, token].slice(-8)
+          if (refresh) { key.retired = [...key.retired, key.value].slice(-16); key.value = refresh }
+          this.scrubber = new Scrubber(this.secrets())
+        } })
+      }
       this.rotate(k.name)
     }
     // A key's quota counts what was sent before a restart (section 9): one for each `forward` receipt with its name in
@@ -269,7 +284,16 @@ export class Gate {
     return { ...m, keys: m.keys.filter(k => named.has(k.name)) }
   }
 
-  secrets() { return [...this.#keys.values()].map(k => ({ name: k.name, value: k.value })) }
+  secrets() { return [...this.#keys.values()].flatMap(k => [k.value, ...k.retired].map(value => ({ name: k.name, value }))) }
+
+  // What a forward still needs before it goes out: a minted site's token (section 5.2), minted now unless one is
+  // still good for a minute. Throws when the token endpoint gives none; the caller answers 502 upstream.
+  async prepare(forward) {
+    if (!forward.mint) return forward
+    const k = this.#keys.get(forward.name)
+    const token = await k.minter.current(forward.receipt)
+    return { ...forward, headers: [...forward.headers, [k.site.header, k.site.template.replace('{secret}', () => token)]] }
+  }
 
   #log(entry) { this.receipts.write(entry) }
 
@@ -526,6 +550,7 @@ export class Gate {
       return { forward: { url: origin + req.path, headers: hs, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
     }
     const headers = kept.filter(([h]) => h.toLowerCase() !== p.header.toLowerCase())
+    if (k.mint) return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1, mint: true } }
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
     headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
     return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }

@@ -6,11 +6,16 @@
 //   {"op":"handles","text":B64}                     [[start, end, valid], ...]
 //   {"op":"cut","body":B64,"fields":[...],"chunks":[n, ...]}   {"out":B64,"found":bool}
 //   {"op":"canonical","target":B64}                 true or false
+//   {"op":"tokenurl","url":STRING}                  true or false
+//   {"op":"tokenof","kind":K,"text":B64,"now":SECONDS}   {"token","life","refresh"} or null (text read as UTF-8)
+//   {"op":"listed","name":PROGRAM,"args":[...]}    true when the run binding refuses those arguments (7.8)
 import { createInterface } from 'node:readline'
 import { denied } from '../poc/grant.mjs'
 import { HANDLE, checksum } from '../poc/handle.mjs'
 import { FieldCut } from '../poc/scrub.mjs'
 import { canonicalTarget } from '../poc/sigv4.mjs'
+import { tokenURLOK, tokenOf } from '../poc/mint.mjs'
+import { listedRefusal } from '../poc/runner.mjs'
 
 const str = b => Buffer.from(b, 'base64').toString('latin1')
 const ops = {
@@ -24,6 +29,13 @@ const ops = {
     return { out: Buffer.from(out, 'latin1').toString('base64'), found: !!f.seen.credential }
   },
   canonical: q => canonicalTarget(str(q.target)),
+  tokenurl: q => tokenURLOK(q.url),
+  listed: q => listedRefusal(q.name, q.args, '/nonexistent') !== null,
+  tokenof: q => {
+    let json = null
+    try { json = JSON.parse(Buffer.from(q.text, 'base64').toString('utf8')) } catch { /* not JSON */ }
+    return tokenOf({ kind: q.kind }, json, q.now)
+  },
 }
 createInterface({ input: process.stdin }).on('line', l => {
   let r

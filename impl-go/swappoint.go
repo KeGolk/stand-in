@@ -40,7 +40,8 @@ type SwapPoint struct {
 	handles    map[string]*handleRec
 	current    map[string]string
 	currentExp map[string]int64
-	scrub      *Scrubber
+	scrub      atomic.Pointer[Scrubber]
+	scrubMu    sync.Mutex // held while a mint changes a key's value or retired list and rebuilds the scrubber
 
 	revoked      map[string]bool
 	devices      []*pubKey
@@ -73,7 +74,9 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 		budgets: map[string]*budget{}, pending: map[string]bool{}, rprev: "start",
 	}
 	for _, k := range cfg.Keys {
-		if !k.Site.isQuery() {
+		// A minted site's value goes to its token endpoint, not in the header;
+		// the mint policy checks the kinds that put it in one.
+		if !k.Site.isQuery() && k.Site.Mint == nil {
 			for _, c := range []byte(k.value) {
 				if c < 0x20 || c == 0x7f {
 					return nil, errors.New("key " + k.Name + ": a header-site value holds a control character")
@@ -87,7 +90,7 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 		sp.devices = cfg.DeviceKeys
 		sp.hadDevices = true
 	}
-	sp.scrub = newScrubber(cfg.Keys)
+	sp.scrub.Store(newScrubber(cfg.Keys))
 	var err error
 	if sp.exportKey, err = newPrivKey(); err != nil {
 		return nil, err
@@ -579,9 +582,10 @@ var dropCRLF = strings.NewReplacer("\r", "", "\n", "")
 
 func (sp *SwapPoint) cleanStr(s string) string {
 	s = dropCRLF.Replace(s)
-	for i, v := range sp.scrub.values {
+	sc := sp.scrub.Load()
+	for i, v := range sc.values {
 		if strings.Contains(s, string(v)) {
-			s = strings.ReplaceAll(s, string(v), "[secret "+sp.scrub.names[i]+"]")
+			s = strings.ReplaceAll(s, string(v), "[secret "+sc.names[i]+"]")
 		}
 	}
 	return s

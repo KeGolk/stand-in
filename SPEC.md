@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 50/50, MCP 7/7 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 50/50, MCP 7/7 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 53/53, MCP 7/7, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 53/53, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 51 of 51 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 77 of 77 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -197,8 +197,45 @@ since which one the upstream reads is up to the upstream.
 shape (`sk-proj-`, `ghp_`) accepts the handle. A query parameter name is 1 to 64 characters `[A-Za-z0-9_.-]`.
 
 Signers and minters are site processors: the request names the handle in a site and the swap point computes what
-goes upstream. One is specified, the SigV4 site; the rest (HMAC, OAuth refresh, GitHub App, Cloudflare child
-tokens) are outside this version and are described in Hushporter's grant fields.
+goes upstream. Two are specified, minted sites and the SigV4 site; others (HMAC request signing, say) are outside
+this version.
+
+A minted site is a header site with a `mint` member: `{"header": "Authorization", "template": "Bearer {secret}",
+"mint": {"kind": "github_app", "token_url": "https://api.github.com/app/installations/7/access_tokens",
+"client_id": "123456", "body": "{\"repositories\":[\"hushporter\"]}"}}`. The key's value is long-lived and never
+goes to the upstream the key is for; what does is a short-lived token the swap point mints with it, which takes the
+value's place in the template. The consumer sends the handle exactly as for a header site, and every header-site
+rule holds (one header, the exact template, `site-shape` otherwise). `mint` is closed world: `kind` (below),
+`token_url` (an `https` URL of at most 2048 printable ASCII characters, written as the WHATWG parser writes it, with
+no userinfo, no fragment (not even an empty one) and no dot segment; its host need not be in `locations`), `client_id` (1 to 256 printable ASCII characters)
+and `body` (1 to 4096 characters). The manifest shows `"mint": {"kind": ...}` and nothing else of it. The kinds, and
+what the swap point POSTs to `token_url` (form fields percent-encoded, unreserved characters plain):
+
+| `kind` | The value | The token request | The token in a 2xx JSON answer |
+| --- | --- | --- | --- |
+| `oauth_refresh` | A refresh token | Form `grant_type=refresh_token`, `refresh_token` the value, `client_id` if given | `access_token`; `expires_in` (default 3600); a `refresh_token` replaces the value |
+| `oauth_client_credentials` | A client secret | Form `grant_type=client_credentials`, `client_id`, `client_secret` the value, `scope` the body if given | `access_token`; `expires_in` |
+| `oauth_jwt_bearer` (RFC 7523) | An RSA private key, PEM | Form `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion` an RS256 JWT `{iss: client_id, aud: token_url, scope: body if given, iat, exp: iat + 3600}` | `access_token`; `expires_in` |
+| `github_app` | The app's RSA private key, PEM | `Authorization: Bearer` an RS256 JWT `{iat: now - 60, exp: now + 540, iss: client_id}`, `Accept: application/vnd.github+json`, the body (a JSON object) if given | `token`; `expires_at` (RFC 3339, default an hour) |
+| `cloudflare_child` | A token that may only make tokens | `Authorization: Bearer` the value, JSON `{name, policies: the body (a non-empty JSON array), expires_on: now + 3600 (RFC 3339, whole seconds)}` | `result.value`; an hour |
+
+`client_id` is required for `oauth_client_credentials`, `oauth_jwt_bearer` and `github_app`. A PEM value MUST be an
+RSA private key of at least 2048 bits (PKCS#1 or PKCS#8), and a `cloudflare_child` value holds no control character
+(it goes in a header). A policy that breaks any of this MUST stop the swap point from starting. The token request
+asks `Accept: application/json` unless the kind says otherwise, follows no redirect, and fails after 15 seconds or
+an answer over 64 KiB.
+
+The token is minted at step 11, after the forward's receipt, and only when the swap point holds none valid for at
+least 60 more seconds by its clock; one mint serves every request until then, and requests that arrive while a mint is
+under way wait for it, so concurrent requests make one mint. Before the token request goes out the swap point writes a
+receipt line `{"decision": "mint", "of": M, "name": NAME, "host": TOKEN_HOST}` (`of` the forward it is minting for). An
+answer that is not 2xx, not JSON, or without a token of 1 to 4096 printable ASCII characters (`expires_in` a
+positive integer, `expires_at` a date, when present) fails the mint: the request gets 502 `upstream` and nothing
+reaches the upstream. The minted token, and a refresh token the endpoint rotates in, are held in memory only, are
+secrets like the value from then on (the scrub of 7.5 covers each, under the key's name, as do receipts and logs), and
+the swap point SHOULD keep the last eight of each in its scrub after they are replaced. A rotated refresh token
+replaces the value for the next mint, and the swap point SHOULD hand it to the custodian at once, since the provider
+has already let the old one go. The exposure class stays E0: the agent holds neither the value nor the token.
 
 A SigV4 site (AWS Signature Version 4) is the whole site: `{"sigv4": {"access_key_id": "AKIA...", "region":
 "eu-central-1", "service": "s3"}}`, the access key id 16 to 128 of `A-Z 0-9`, region and service 1 to 32 of `a-z 0-9
@@ -510,7 +547,8 @@ writes a receipt (section 9).
    child's `jti`, and could pick a sibling's to spend that sibling's counters.
 9. Approval (section 8), when the key or any link asks for it: the strictest of them applies.
 10. Write the receipt. If that fails, refuse (`audit-failed`) and send nothing.
-11. Put the value in the site, literally (no template expansion of `$` or anything else in the value), drop every
+11. Put the value in the site (for a minted site, the token, minted now if need be: 5.2), literally (no template
+    expansion of `$` or anything else in the value), drop every
     `STI-*` header, `DPoP`, and any `Range` or `If-Range`, and forward. Never follow a redirect. (A local request
     with no handle went out at step 4 with only `STI-*` headers dropped: it carries no value.) If the upstream
     cannot be reached, answer 502 `upstream`; the receipt already says the request was sent.
@@ -663,6 +701,7 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `audit-failed` | 503 | Stop; nothing was sent |
 | `upstream` | 502 | The request was sent and written down; the upstream did not answer |
 | `bad-statement` | 400 | (custodian) Fix the statement |
+| `unknown-key`, `code-runner`, `program-not-bound`, `program-changed`, `command-not-listed`, `command-refused` | exit 77 | (run binding, 7.8) Stop, or ask the user to bind the program or list the command |
 
 ### 7.7 Egress
 
@@ -676,6 +715,90 @@ point's connection at a proxy it controls, or make it trust a CA it made, reads 
 proxy setting the user made is the user's choice; one the agent could have made is not. The harness's plain-HTTP
 upstream (section 11.1) is the only exception, under `test_control`. The suite cannot test this clause over HTTP;
 a swap point states how it meets it (Hushporter: section 12).
+
+### 7.8 Run binding (exposure E2)
+
+Some keys are used by a command-line program, with no HTTP request to put a handle in: a database password for
+`psql`, a token for `git` or `gh`, an AWS key pair for `aws`. In the run binding the agent names the keys and the
+program, and a runner starts the program with the values in its environment. The program holds the values, so the
+exposure class is E2 (section 10): the runner bounds which program runs, how, and what it prints, but it cannot
+bound where the program sends what it holds. This binding is OPTIONAL; a runner that offers it MUST meet all of this
+section.
+
+```
+RUNNER --config FILE run NAME... -- PROGRAM [ARGS...]
+```
+
+A key for programs has `name` and `value` as in section 5 and a `programs` member: 1 to 64 bindings, each
+`{"path": ..., "pin": ..., "commands": [...]}`, closed world. `path` is the program's absolute real path (no symlink
+in it). `pin` is `sha256:` and the 64 lowercase hex digits of the file's SHA-256; a runner MAY accept other pins of
+its own, such as a code signature hash. `commands` (optional, up to 64) lists the runs the key allows, each 1 to 256
+printable ASCII characters, words apart by one space: a run's arguments MUST begin with every word of one entry, in
+order, so `push` allows `git push origin main` and not `git -C . push` or `git pushx`. A key MAY have `env_allow`,
+names of variables the caller's environment may pass to the program. The runner MUST refuse to run anything (exit
+78) when a binding names a code runner (below), names a listed program without `commands`, has a path that is
+relative or not real, or has a malformed pin, or when `env_allow` names `DYLD_*`, `LD_*` or `NODE_OPTIONS`.
+
+For each run, in this order, the runner MUST:
+
+1. Refuse `unknown-key` for a name that is not a key with `programs`.
+2. Refuse `code-runner` when the program's name as typed, or its real path's file name, is a code runner: a
+   program that runs code it is given, so a key bound to it could go anywhere. The list is Hushporter's: shells
+   (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`, `tcsh`, `csh`, `nu`, `pwsh`), interpreters (`python`, `perl`, `ruby`,
+   `node`, `deno`, `bun`, `php`, `lua`, `luajit`, `tclsh`, `wish`, `osascript`, `swift`, `java`, `jshell`, `irb`, `R`,
+   `Rscript`, `julia`, `expect`, `tsx`, `ts-node`, `zx`), programs that start another (`env`, `xargs`, `find`,
+   `nohup`, `sudo`, `doas`, `su`, `script`, `time`, `nice`, `timeout`, `caffeinate`, `open`, `watch`, `parallel`,
+   `entr`, `launchctl`, `tmux`, `screen`, `arch`, `xcrun`, `taskpolicy`, `sandbox-exec`, `stdbuf`, `unbuffer`,
+   `chroot`, `busybox`, `eval`, `exec`, `ssh`, `docker`), text tools that run commands (`awk`, `gawk`, `mawk`,
+   `nawk`, `sed`, `gsed`), builders and package tools that run hooks (`make`, `gmake`, `npx`, `npm`, `pnpm`,
+   `yarn`, `corepack`, `bunx`, `uv`, `uvx`, `pip`, `pipx`, `pipenv`, `poetry`, `pdm`, `hatch`, `conda`, `mamba`,
+   `cargo`, `go`, `gem`, `bundle`, `bundler`, `rake`, `mvn`, `gradle`, `gradlew`, `dotnet`, `composer`), debuggers
+   (`lldb`, `gdb`), editors and pagers (`vim`, `vi`, `nvim`, `emacs`, `less`, `more`, `man`), and the files the
+   package runners resolve to (`npx-cli.js`, `npm-cli.js`, `pnpm.cjs`, `pnpm.js`, `yarn.js`, `yarn.cjs`). A name
+   matches with or without a trailing version (`python3.12`).
+3. Find the program: a name with a `/` is that path (relative to the working directory); a bare name is looked up on
+   the caller's `PATH`. Its real path MUST be the `path` of a binding of every named key, else `program-not-bound`;
+   another file of the same name earlier on `PATH` is a different program. The file's SHA-256 MUST equal the pin,
+   else `program-changed`. The runner SHOULD start the bytes it hashed (on Linux, `fexecve` of the descriptor it
+   read), and MUST keep the time between the hash and the start short.
+4. Refuse `command-not-listed` when a binding has `commands` and the arguments begin with none of them.
+5. For the listed programs, refuse `command-refused` for what the table below names. They are listed because each
+   can run a shell or another program from its arguments, its configuration or the SQL it is given.
+6. Build the program's environment, never filter the caller's: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TERM`,
+   `TMPDIR` and `TZ` from the caller; `PATH` set to `/usr/bin:/bin:/usr/sbin:/sbin`, then the folder the program
+   was found in and the folder its real path is in; the variables the keys' `env_allow` name, from the caller;
+   the program's settings from the table; and each value in a variable named like its key, last. Nothing else the
+   caller set reaches the program: not `GIT_EDITOR`, `GIT_EXTERNAL_DIFF`, `PAGER`, `EDITOR`, `LD_PRELOAD`, a proxy,
+   or a base URL. (A list of variables to remove is not enough: `GIT_EDITOR` beats a forced `core.editor`, which
+   was found on a product that filtered.)
+7. Write the receipt before the program starts: `{"decision": "run", "names": [...], "program": REAL_PATH,
+   "argv_sha256": HEX, "exposure": "E2"}`, with `argv_sha256` the SHA-256 of the arguments as the agent gave them,
+   each followed by a NUL byte. The arguments can hold data (SQL, a commit message), so they are not written. A
+   refusal is written too: `{"decision": "refuse", "code": CODE, "names": [...], "program": AS_TYPED}`. When the
+   receipt cannot be written nothing runs (`audit-failed`). Lines are chained as section 9 says.
+8. Start the program with the listed program's arguments first (table), then the agent's, and `argv[0]` as typed.
+   Its standard input is the caller's.
+9. Pass its standard output and error through the stream scrub of section 7.5, each on its own, with the run's
+   values. A value still readable after the scrub stops that stream where it stands, and the runner then writes
+   `[output withheld: a secret was still readable in it after scrubbing]` on standard error.
+10. Exit with the program's status, or 128 plus the signal that ended it.
+
+A refusal exits 77 and writes `stand-in: refused CODE: DETAIL` on standard error, before anything else.
+
+| Program | Arguments first | Settings | Refused |
+| --- | --- | --- | --- |
+| `git` | | `GIT_CONFIG_COUNT` and the pairs `core.hooksPath=/dev/null`, `core.sshCommand=ssh`, `core.pager=cat`, `core.askPass=`, `core.fsmonitor=false`, `credential.helper=`, `diff.external=`, `protocol.ext.allow=never`, `protocol.file.allow=never`, `sequence.editor=true`, `core.editor=true`, `gpg.program=false`, `gpg.ssh.program=false`, `gpg.x509.program=false`, `http.sslVerify=true`, in this order; `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, `GIT_CONFIG_NOSYSTEM=1` | `-c`, `--config-env`, `--exec-path`, `--upload-pack`, `--receive-pack`, `--exec`, alone or with `=` |
+| `psql` | | `PSQLRC=/dev/null`, `PAGER=cat`, `PSQL_PAGER=cat`, `PSQL_EDITOR=false` | A run with no `-c` or `-f` (it would read commands typed in). In any argument, or in the value after `=` or after the letter of an attached option: `\!`, `\setenv`, `\i`, `\ir`, `\include`, `\include_relative`, `\e`, `\edit`, `\ef`, `\ev`, a meta-command with a `\|` after it on its line, `\copy ... program`. A file given to `-f` (in any form) that is `-`, cannot be read, or holds one of those. An output starting with `\|`. A cluster of short options that hides `c`, `f` or `o` (`-Xf`) |
+| `mysql` | `--no-defaults` | `MYSQL_HISTFILE=/dev/null`, `PAGER=cat` | A run with no `-e`. In any argument or value: `\!`, `\P`, `\.`, `\e`, `\T`, and `system`, `pager`, `source`, `edit`, `tee` at the start or after a `;`. A long option that is, or is a prefix of, `pager`, `tee`, `defaults-file`, `defaults-extra-file`, `defaults-group-suffix`, `plugin-dir`, `default-auth`, `login-path` (`_` read as `-`) |
+| `sqlite3` | `-safe -init /dev/null` | | Fewer than a database and one SQL argument. `-cmd`, `-init`, `-unsafe-testing`, `-nonce`, `-archive`, `-A`, with one or two dashes. In a SQL argument: a dot command (a `.` at the start or after a `;` or line break, so `.sh` as well as `.shell`), `edit(`, `load_extension(`, `readfile(`, `writefile(`, `fts3_tokenizer(` |
+| `gh` | | `GH_PAGER=cat`, `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1` | `alias`, `extension`, `extensions`, `ext` as the first argument |
+| `aws` | | `AWS_PAGER=` | `configure` as the first argument |
+
+What this does not stop, beyond E2 itself: a git repository whose own config the agent can write can still name a
+filter, a diff driver or a URL-scoped TLS setting that git obeys, since git has no switch to ignore a repository's
+config; bind a git key only where the agent cannot write the repository's `.git/config`, or prefer an HTTP site.
+A runner that is itself an interpreter (the Node reference) can be steered by the caller's environment
+(`NODE_OPTIONS`) before it reads any of this; a runner SHOULD be a native program that ignores such variables.
 
 ## 8. Approval
 
@@ -730,7 +853,7 @@ One JSON line per decision, refusals included, written before the request leaves
  "decision":"forward","exposure":"E0","body_sha256":"e3b0...","prev":"9d1f..."}
 ```
 
-`v`, `n`, `ts`, `decision` (`forward`, `refuse` or `notice`) and `prev` are always present; `method`, `host`, `path` (the
+`v`, `n`, `ts`, `decision` (`forward`, `refuse`, `notice` or `mint`, 5.2) and `prev` are always present; `method`, `host`, `path` (the
 whole target, query included, as on the card) and `consumer` (`local`, `remote` when the grant or proof did not
 verify, or the card's `grant:` form; over HTTP it is known from the start, `remote` for a request with `STI-Grant`
 or on a relay) whenever they are known; `name` once the handle was looked up; `code` on a refusal; `approved` (the digest) and `approval`
@@ -779,13 +902,14 @@ Every key in a manifest and every receipt states how close the value came to the
 | --- | --- | --- |
 | E0 | Only in the custodian and swap point | Header or query swap, SigV4 re-signing, minted token kept at the swap point |
 | E1 | The consumer holds a derived credential, scoped and at most one hour | GitHub App installation token, Cloudflare child token handed out |
-| E2 | A child process the agent started holds the value; its output is scrubbed | `hushporter run NAME -- gh` |
+| E2 | A child process the agent started holds the value; its output is scrubbed | The run binding (7.8): `hushporter run NAME -- gh` |
 | E3 | The agent holds the value | Not conforming |
 
 ## 11. Conformance
 
 An implementation conforms to Stand-in 1.0 when the black-box suite in `protocol/conformance` judges it
-`CONFORMS`, and, if it offers the MCP binding, the MCP suite does too. The suite plays every party around the
+`CONFORMS`, and, if it offers the MCP binding or the run binding, the MCP suite (`mcp.mjs`) or the run binding
+suite (`cli.mjs`) does too. The suite plays every party around the
 implementation under test: the agent and consumer over HTTP, the upstream (a loopback server that records and
 reflects), the custodian (grants and statements) and the approver. It ends with a leak check over everything the
 agent saw, every receipts file and the implementation's own output, with the upstream as the positive control.
@@ -795,7 +919,14 @@ missed by the judge too. `selftest.sh` runs the suite against broken copies of t
 ```
 node run.mjs -- ./your-swap-point --config {config}
 node mcp.mjs -- ./your-mcp-server --config {config}
+node cli.mjs -- ./your-runner --config {config}
 ```
+
+The run binding suite appends `run NAME... -- PROGRAM [ARGS...]` to the command (section 7.8). Its config holds
+`standin_harness`, `receipts` and `keys`, each key with its `programs` and `env_allow`, and its programs are fakes
+named `git`, `psql`, `mysql`, `sqlite3`, `gh`, `aws` and `deploytool` that write down what they were started with.
+Its leak check reads everything the agent saw and every receipt, with the fakes' own records as the positive
+control.
 
 `{config}` is one argument that the suite replaces with the config's path. It has to reach the suite as written:
 quote it (`'{config}'`) in a shell that may expand braces, such as zsh with some options set.
@@ -811,7 +942,7 @@ value anywhere.
 | `standin_harness` | 1 |
 | `audience`, `public_url` | As in sections 6 and 7.2 |
 | `relay` | true: every request needs a grant (section 7.1) |
-| `upstream` | `http://127.0.0.1:PORT`. Send what would go to `https://H` to `{upstream}/H{target}` instead, over plain HTTP; the `Host` header sent there is not judged |
+| `upstream` | `http://127.0.0.1:PORT`. Send what would go to `https://H` to `{upstream}/H{target}` instead, over plain HTTP, a minted site's token requests included; the `Host` header sent there is not judged |
 | `custodian` | `{ id, jwk }`, the trust anchor; absent in the MCP suite |
 | `approver` | `{ url, device_keys }`, `device_keys` a list of public JWKs. POST each card as JSON to `url`; a 200 JSON body is the answer, anything else a timeout. Absent in the MCP suite |
 | `receipts` | `{ path, key_hex, head }`: where to write receipts, the receipt key, and (when present) the head `{count, last}` the log must match at start (section 9) |
@@ -866,11 +997,25 @@ dot segments, never forwarded, and four near misses forwarded; C36 `withhold_fie
 pieces (nested, spaced, an escaped name), another key's response untouched, a notice line; C37 a SigV4 key: the
 upstream request signed with the real access key id and value (checked with the reference signer, which botocore
 agrees with), a fresh `X-Amz-Date`, the body's hash, no value or handle on the wire, and fifteen other shapes
-refused (a presigned URL, and each SigV4 query parameter beside `Authorization`); R4 targets
+refused (a presigned URL, and each SigV4 query parameter beside `Authorization`); C38 five minted keys, one of each
+kind: the token request each kind makes (form fields, an RS256 JWT checked with the public key and its claims, the
+Cloudflare body), the minted token in the site, one mint for two requests, a mint receipt line before its token
+request, the manifest showing only the kind, and neither value nor token reaching the agent; C39 a token minted again
+after its life, a rotated refresh token used for the next mint and scrubbed, a token under a minute from expiry
+minted again per request, and five requests at once sharing one mint; C40 six bad token answers (401, not JSON, no
+token, a token with a line break or a space, a redirect) each 502 `upstream` with nothing at the API or the redirect
+target, and thirteen bad mint policies that stop the start; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
 not JSON, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed again.
+Run binding: X1 a listed run with the value in the environment only, the exit status passed through, the output
+scrubbed in five encodings and the receipt written first; X2 commands that are not listed; X3 only the bound file (not
+another of the same name, not a changed one, a symlink to it allowed, a code runner never); X4 the environment built
+from nothing, `env_allow`, and each program's forced settings; X5 git options that run another program; X6 psql
+meta-commands in every spelling, attached and after `=`; X7 mysql client commands and options, abbreviated too; X8
+sqlite3 dot commands in any abbreviation and functions that reach outside the database; X9 configs that break the
+rules; X10 chained, value-free receipts, nothing run when the receipt cannot be written, and 128 plus the signal.
 
 The reference also has unit cases for what HTTP cannot reach (the Kelvin-sign host never gets past Node's HTTP
 parser), and seeded property tests: P1 20000 generated requests, P2 3000 derived grants, P3 1500 one-byte changes to
@@ -1215,6 +1360,55 @@ Declined: presigned SigV4 requests. They are refused, not signed again: AWS read
 S3 presigned URL leaves the body unsigned, and the swap point's signature in a URL can come back in a redirect or an
 error page and be replayed at AWS without the swap point until it expires. Header signing does everything an SDK
 needs. 51 of 51 mutants caught.
+
+### 16.10 Fifth round: minted sites (2026-10-29)
+
+Keys that only make short-lived tokens (an OAuth refresh token or client secret, a service account key, a GitHub
+App key, a Cloudflare token that may only make tokens) could not be used at all: 5.2 named minted sites and said
+nothing more. They are specified now, in both implementations, with C38 to C40 and nine mutants (`mint-cache`,
+`mint-rotate`, `mint-scrub`, `mint-receipt`, `mint-flight`, `mint-margin`, `mint-app-jwt`, `mint-token`,
+`mint-pem`, and `mint-url` below). Each case failed on both implementations before the feature, and an implementation without it is now
+scored without the five keys instead of failing to start (`FEATURES` in `cases.mjs`).
+
+Two Go fuzz targets check the token URL rule and the reading of a token answer against the reference. In a few
+minutes they found:
+
+| Finding | Where | Fix |
+| --- | --- | --- |
+| The reference took a token URL ending in an empty fragment (`https://a/x#`): the parser keeps the `#` and reports no hash | Reference | Any `#` refuses |
+| The reference took a dot segment the parser keeps (`https://a//.0/..`), which another reader may resolve | Reference | Any dot segment refuses, in any escape |
+| Go could not read an answer holding a number too large for a float anywhere in it | Go | Numbers stay exact until read |
+| Go took a punycode host the parser refuses (`xn--0`) | Go | Go refuses punycode labels |
+
+Go stays stricter than the parser on hosts (no trailing dot, `_`, IPv6 literal or punycode), so it refuses a few
+token URLs the reference takes; it never takes one the reference refuses. C40 now holds both reference gaps, and
+mutant `mint-url` puts the first back. 61 of 61 mutants caught.
+
+### 16.11 Sixth round: keys for command-line tools (2026-10-29)
+
+A database password for `psql`, a token for `git` or `gh` and an AWS key pair for `aws` had no binding: there is no
+HTTP request to put a handle in. Section 7.8 now gives them one, the run binding, at exposure E2, in both
+implementations (`poc/runner.mjs`, `impl-go/runner.go`), with X1 to X10 in `conformance/cli.mjs` and sixteen mutants.
+Each rule is held by a case: a copy of the reference without it fails (`selftest.sh`).
+
+Found while writing it, each by running it:
+
+| Finding | Where | Fix |
+| --- | --- | --- |
+| psql ran a shell from `-c'\! cmd'` and `--command='\! cmd'` (psql 16, a real server) | Program rules | Every argument is read whole, after `=` and after the letter of an attached option |
+| `GIT_EDITOR` and `GIT_EXTERNAL_DIFF` beat the forced git config | Program rules | The environment is built, not filtered; only locale and terminal names pass |
+| mysql `--execute=system id` was not seen as a client command | Program rules | Read as above |
+| `programName` read `sqlite3` as `sqlite` | Both | Listed programs are named by the exact file name |
+| A Node runner was stopped by `NODE_OPTIONS` set for the program | Reference | The spec says a runner SHOULD be a native binary; the reference is a model only |
+| `ſ` and the Kelvin sign folded to `s` and `k` in one implementation only | Both | Case is folded in ASCII only |
+
+A Go fuzz target (`FuzzListedRefusal`) checks the program rules against the reference: 90 seconds, no difference.
+The mysql and sqlite3 rules are from their documentation only; neither program was run here.
+
+The harness also left an implementation running when the suite was stopped by a signal or an error (Hushporter's
+`hushporter gate` ignored SIGTERM). Each implementation now runs as its own process group, stopped with SIGTERM and
+then SIGKILL on every way out, and `conformance/test/orphans.mjs` proves it for seven ways out. 77 of 77 mutants
+caught.
 
 ## Appendix A. Wire examples
 

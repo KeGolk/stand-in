@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { Gate } from './gate.mjs'
 import { Receipts } from './receipts.mjs'
+import { tokenPost } from './server.mjs'
 
 export function fromConfig(path) {
   const cfg = JSON.parse(readFileSync(path, 'utf8'))
@@ -20,9 +21,12 @@ export function fromConfig(path) {
 
   // A relay syncs every receipt to disk (section 9). `head`: what the custodian kept of the log, checked at start.
   const receipts = new Receipts(cfg.receipts.path, { key: cfg.receipts.key_hex ? Buffer.from(cfg.receipts.key_hex, 'hex') : null, head: cfg.receipts.head ?? null, sync: !!cfg.relay })
+  // Every origin goes to the harness upstream at `{upstream}/{host}`, token endpoints included.
+  const upstream = cfg.upstream?.replace(/\/$/, '')
+  const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o
   const gate = new Gate({
     audience: cfg.audience, publicURL: cfg.public_url ?? cfg.audience, keys: cfg.keys, anchor: cfg.custodian ?? null,
-    approver, approverKeys: cfg.approver?.device_keys ?? [], handleTTL: cfg.handle_ttl ?? 0, receipts, clock,
+    approver, approverKeys: cfg.approver?.device_keys ?? [], handleTTL: cfg.handle_ttl ?? 0, receipts, clock, post: tokenPost(dial),
   })
-  return { cfg, gate, receipts, setNow: now => { offset = now - Date.now() / 1000 }, clock }
+  return { cfg, gate, receipts, dial, setNow: now => { offset = now - Date.now() / 1000 }, clock }
 }

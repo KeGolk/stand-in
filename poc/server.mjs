@@ -18,6 +18,16 @@ export function sendUpstream(forward, { method, body, dial = o => o }) {
   return fetch(dial(target.origin) + target.pathname + target.search, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' })
 }
 
+// A minted site's token request (section 5.2): a POST to the token endpoint, never redirected, answered within 15
+// seconds and in at most 64 KiB, or it fails.
+export const tokenPost = (dial = o => o) => async (url, { headers, body }) => {
+  const u = new URL(url)
+  const all = headers.some(([h]) => h.toLowerCase() === 'accept') ? headers : [['Accept', 'application/json'], ...headers]
+  const r = await fetch(dial(u.origin) + u.pathname + u.search, { method: 'POST', headers: all, body, redirect: 'manual', signal: AbortSignal.timeout(15000) })
+  const b = Buffer.from(await r.arrayBuffer())
+  return { status: r.status, text: b.length <= 65536 ? b.toString('utf8') : '' }
+}
+
 // Response headers that hand the agent a credential of its own (section 7.5): a session cookie, or a token header
 // such as OpenStack's X-Subject-Token. With one the agent could call the upstream again with nothing bounding or
 // recording it, through the swap point or around it.
@@ -106,8 +116,13 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
       return send(d.refuse.status, { 'content-type': 'application/problem+json', 'sti-refusal': d.refuse.code, ...extra }, JSON.stringify(d.refuse.problem))
     }
 
+    let fwd
+    try { fwd = await gate.prepare(d.forward) } catch {
+      const { refuse } = refusal('upstream', 'the token endpoint gave no token for this key; nothing went to the upstream')
+      return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
+    }
     let up
-    try { up = await sendUpstream(d.forward, { method: req.method, body, dial }) } catch {
+    try { up = await sendUpstream(fwd, { method: req.method, body, dial }) } catch {
       const { refuse } = refusal('upstream', 'the upstream did not answer; the receipt says the request was sent')
       return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
     }

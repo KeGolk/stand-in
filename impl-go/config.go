@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rsa"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -44,6 +45,7 @@ type Site struct {
 	Template string
 	Prefix   string
 	SigV4    *SigV4Site // set for a SigV4 site
+	Mint     *MintSite  // set for a minted site: a header site whose secret is a token minted with the value
 }
 
 func (s Site) isQuery() bool { return s.Query != "" }
@@ -55,7 +57,12 @@ func (s Site) json() []byte {
 	if s.isQuery() {
 		return newObj().str("query", s.Query).str("prefix", s.Prefix).bytes()
 	}
-	return newObj().str("header", s.Header).str("template", s.Template).str("prefix", s.Prefix).bytes()
+	o := newObj().str("header", s.Header).str("template", s.Template).str("prefix", s.Prefix)
+	if s.Mint != nil {
+		// The manifest shows only a mint's kind (section 5.2).
+		o.raw("mint", newObj().str("kind", s.Mint.Kind).bytes())
+	}
+	return o.bytes()
 }
 
 type Key struct {
@@ -68,6 +75,12 @@ type Key struct {
 	HasNote bool
 	Policy  *Detail
 	Fields  []string // withhold_fields: JSON fields whose string values its responses never show
+
+	// A minted site's state: the RSA key a JWT kind signs with, the cached
+	// token, and the minted tokens and rotated-out values still scrubbed.
+	rsaKey  *rsa.PrivateKey
+	minter  *minter
+	retired []secret
 }
 
 type Config struct {
@@ -352,6 +365,7 @@ func parseSite(v any) (Site, error) {
 		return Site{}, errors.New("site is not an object")
 	}
 	var s Site
+	mv, hasMint := m["mint"]
 	if v4, ok := m["sigv4"]; ok {
 		o, ok := v4.(map[string]any)
 		if !ok || len(m) != 1 || len(o) != 3 {
@@ -367,10 +381,26 @@ func parseSite(v any) (Site, error) {
 	}
 	_, isQ := m["query"]
 	_, isH := m["header"]
+	if hasMint {
+		// A minted site is a header site; its header defaults like the template.
+		if isQ {
+			return Site{}, errors.New("a query site has no mint")
+		}
+		isH = true
+		s.Header = "Authorization"
+		mt, err := parseMint(mv)
+		if err != nil {
+			return Site{}, err
+		}
+		s.Mint = mt
+	}
 	if isQ == isH {
 		return Site{}, errors.New("site names neither or both of header and query")
 	}
 	for k, x := range m {
+		if k == "mint" {
+			continue
+		}
 		str, ok := asStr(x)
 		if !ok {
 			return Site{}, fmt.Errorf("site.%s", k)
@@ -479,23 +509,8 @@ func loadConfig(path string) (*Config, error) {
 			}
 		}
 	}
-	rc, ok := m["receipts"].(map[string]any)
-	if !ok {
-		return nil, errors.New("receipts")
-	}
-	c.ReceiptsPath, _ = asStr(rc["path"])
-	kh, _ := asStr(rc["key_hex"])
-	c.ReceiptKey, err = hex.DecodeString(kh)
-	if err != nil || len(c.ReceiptKey) < 32 || c.ReceiptsPath == "" {
-		return nil, errors.New("receipts.path or receipts.key_hex (at least 32 bytes)")
-	}
-	if h, ok := rc["head"].(map[string]any); ok {
-		n, ok1 := asInt(h["count"])
-		last, ok2 := asStr(h["last"])
-		if !ok1 || !ok2 || n < 0 {
-			return nil, errors.New("receipts.head is {count, last}")
-		}
-		c.ReceiptsHead = &receiptsHead{n, last}
+	if err := parseReceipts(m, c); err != nil {
+		return nil, err
 	}
 	if t, has := m["handle_ttl"]; has {
 		n, ok := asInt(t)
@@ -535,6 +550,31 @@ func loadConfig(path string) (*Config, error) {
 	return c, nil
 }
 
+// parseReceipts reads the receipts member: the log's path, its HMAC key and,
+// when the custodian kept one, its head.
+func parseReceipts(m map[string]any, c *Config) error {
+	rc, ok := m["receipts"].(map[string]any)
+	if !ok {
+		return errors.New("receipts")
+	}
+	c.ReceiptsPath, _ = asStr(rc["path"])
+	kh, _ := asStr(rc["key_hex"])
+	var err error
+	c.ReceiptKey, err = hex.DecodeString(kh)
+	if err != nil || len(c.ReceiptKey) < 32 || c.ReceiptsPath == "" {
+		return errors.New("receipts.path or receipts.key_hex (at least 32 bytes)")
+	}
+	if h, ok := rc["head"].(map[string]any); ok {
+		n, ok1 := asInt(h["count"])
+		last, ok2 := asStr(h["last"])
+		if !ok1 || !ok2 || n < 0 {
+			return errors.New("receipts.head is {count, last}")
+		}
+		c.ReceiptsHead = &receiptsHead{n, last}
+	}
+	return nil
+}
+
 func parseKey(m map[string]any) (*Key, error) {
 	k := &Key{}
 	name, _ := asStr(m["name"])
@@ -552,6 +592,12 @@ func parseKey(m map[string]any) (*Key, error) {
 		return nil, err
 	}
 	k.Site = site
+	if site.Mint != nil {
+		if k.rsaKey, err = mintKeyPolicy(site.Mint, val); err != nil {
+			return nil, err
+		}
+		k.minter = &minter{}
+	}
 	if e, has := m["exp"]; has && e != nil {
 		n, ok := asInt(e)
 		if !ok {

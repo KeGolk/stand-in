@@ -24,6 +24,21 @@ func main() {
 			mcp = true
 		case "--http":
 			http = true
+		case "run":
+			// The run binding (section 7.8): run NAME... -- PROGRAM [ARGS...].
+			rest := args[i+1:]
+			dash := -1
+			for j, a := range rest {
+				if a == "--" {
+					dash = j
+					break
+				}
+			}
+			if dash < 0 || cfgPath == "" {
+				fmt.Fprintln(os.Stderr, "usage: standin-go --config FILE run NAME... -- PROGRAM [ARGS...]")
+				os.Exit(64)
+			}
+			os.Exit(runMain(cfgPath, rest[:dash], rest[dash+1:], os.Stdout, os.Stderr))
 		}
 	}
 	cfg, err := loadConfig(cfgPath)
