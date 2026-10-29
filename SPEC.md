@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 53/53, MCP 7/7, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 53/53, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 54/54, MCP 7/7, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 54/54, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 77 of 77 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 90 of 90 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -293,7 +293,8 @@ signed header names; the hex SHA-256 of the body. The vectors in `poc/test/sigv4
 
 `per_minute` and `quota` are positive integers; there is no zero limit (one implementation would read 0 as "none
 allowed", another as "no limit"). The same members describe a key's own policy in the custodian (a key adds `name`,
-`site`, `exp`, `note` and `withhold_fields`, section 7.5; a grant detail with `withhold_fields` is refused). Unknown members, unknown members of `limits` or `site`, and values outside these rules
+`site`, `exp`, `note`, `withhold_fields`, section 7.5, and `body_handles`, section 7.4; a grant detail with
+`withhold_fields` or `body_handles` is refused). Unknown members, unknown members of `limits` or `site`, and values outside these rules
 MUST be refused, never ignored, in a grant and in a key policy alike: a misspelt `approval` must never turn an
 approval off.
 
@@ -385,7 +386,7 @@ anything else gets 401 `consumer-proof`. So the names, hosts and limits of a rel
 
 Every key object always holds `name`, `handle`, `locations`, `site` (with every member, defaults filled in),
 `actions` and `paths` (arrays, empty for any), `limits` (an object, empty for none), `approval`, `exposure` and
-`base_url`; `deny_paths`, `withhold_fields`, `exp`, `handle_exp` and `note` only when set. `base_url` is the audience, `/`, and the host of the first location. `exp` is when the key stops working
+`base_url`; `deny_paths`, `withhold_fields`, `body_handles` (only when `"pass"`), `exp`, `handle_exp` and `note` only when set. `base_url` is the audience, `/`, and the host of the first location. `exp` is when the key stops working
 (`expired`); `handle_exp` is when this handle stops working. Reading the manifest after `handle_exp` gives a new
 handle. A rotated handle stops at once. `receipt_jwk` checks receipt exports (section 9.1). `max_body` is the
 largest request body the swap point takes, in bytes: at least 1048576 (1 MiB) and at most 67108864 (64 MiB). A body
@@ -508,10 +509,17 @@ writes a receipt (section 9).
    smuggled past a server that ignores it), all `bad-request`. Then a target that is not exact (section 7.1,
    `path-not-plain`), and a host no key is bound to (`host-not-bound`).
 3. Where the handles are. Handles are found with the section 5.1 pattern in every header value, the target and the
-   body (decoded as UTF-8). Refuse a handle in the body (`handle-outside-site`), more than one handle in the headers
-   and target together (`one-handle`), and a handle in the target that is in the path, or that is not a handle this
+   body (decoded as UTF-8). Refuse a handle in the body (`handle-outside-site`) unless exactly one handle is in the
+   headers and target and it is one this swap point issued for a key whose `body_handles` is `"pass"`; more than one
+   handle in the headers and target together (`one-handle`), and a handle in the target that is in the path, or that is not a handle this
    swap point issued for a key with a query site (`handle-outside-site`). A handle the consumer encodes is not found,
    and is not swapped either, so hiding one sends only the handle.
+   `body_handles` (a key member, `"refuse"` by default, or `"pass"`) is for an agent whose next request carries its
+   own transcript, which can hold handles it has seen (an agent that ran `env`, with its API key's handle in its
+   environment). Under `"pass"`, every handle in the body, of any key, goes to the upstream byte for byte; nothing is
+   ever swapped into a body; the rules for the headers and target are unchanged; and the forward's receipt line has
+   `"body_handles": N`, the number of handles passed. A handle the upstream sees is no use without this swap point,
+   which a remote caller reaches only with a grant.
 4. Remote. A request with an `STI-Grant` header is remote. Verify the grant chain and the proof (sections 5.4,
    7.2), and the revocation set (`consumer-proof`). A remote request with no handle is refused (`out-of-grant`). A
    local request with no handle is forwarded as it is, with `STI-*` headers dropped, and its receipt has no `name`.
@@ -762,7 +770,8 @@ For each run, in this order, the runner MUST:
    else `program-changed`. The runner SHOULD start the bytes it hashed (on Linux, `fexecve` of the descriptor it
    read), and MUST keep the time between the hash and the start short.
 4. Refuse `command-not-listed` when a binding has `commands` and the arguments begin with none of them.
-5. For the listed programs, refuse `command-refused` for what the table below names. They are listed because each
+5. For the listed programs, refuse `command-refused` for what the table below names. A program gets its rules by
+   its real path's file name; `mariadb`, the file MariaDB's `mysql` links to, gets the rules of `mysql`. They are listed because each
    can run a shell or another program from its arguments, its configuration or the SQL it is given.
 6. Build the program's environment, never filter the caller's: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TERM`,
    `TMPDIR` and `TZ` from the caller; `PATH` set to `/usr/bin:/bin:/usr/sbin:/sbin`, then the folder the program
@@ -785,19 +794,36 @@ For each run, in this order, the runner MUST:
 
 A refusal exits 77 and writes `stand-in: refused CODE: DETAIL` on standard error, before anything else.
 
+A runner MAY add settings of its own to a program's list, for git after the pairs below, as long as each pair below
+stays the last of its key; and where a setting below is `false`, it MAY be an absolute path to that program (as
+`/usr/bin/false`), since the built `PATH` finds it there anyway.
+
 | Program | Arguments first | Settings | Refused |
 | --- | --- | --- | --- |
-| `git` | | `GIT_CONFIG_COUNT` and the pairs `core.hooksPath=/dev/null`, `core.sshCommand=ssh`, `core.pager=cat`, `core.askPass=`, `core.fsmonitor=false`, `credential.helper=`, `diff.external=`, `protocol.ext.allow=never`, `protocol.file.allow=never`, `sequence.editor=true`, `core.editor=true`, `gpg.program=false`, `gpg.ssh.program=false`, `gpg.x509.program=false`, `http.sslVerify=true`, in this order; `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, `GIT_CONFIG_NOSYSTEM=1` | `-c`, `--config-env`, `--exec-path`, `--upload-pack`, `--receive-pack`, `--exec`, alone or with `=` |
-| `psql` | | `PSQLRC=/dev/null`, `PAGER=cat`, `PSQL_PAGER=cat`, `PSQL_EDITOR=false` | A run with no `-c` or `-f` (it would read commands typed in). In any argument, or in the value after `=` or after the letter of an attached option: `\!`, `\setenv`, `\i`, `\ir`, `\include`, `\include_relative`, `\e`, `\edit`, `\ef`, `\ev`, a meta-command with a `\|` after it on its line, `\copy ... program`. A file given to `-f` (in any form) that is `-`, cannot be read, or holds one of those. An output starting with `\|`. A cluster of short options that hides `c`, `f` or `o` (`-Xf`) |
-| `mysql` | `--no-defaults` | `MYSQL_HISTFILE=/dev/null`, `PAGER=cat` | A run with no `-e`. In any argument or value: `\!`, `\P`, `\.`, `\e`, `\T`, and `system`, `pager`, `source`, `edit`, `tee` at the start or after a `;`. A long option that is, or is a prefix of, `pager`, `tee`, `defaults-file`, `defaults-extra-file`, `defaults-group-suffix`, `plugin-dir`, `default-auth`, `login-path` (`_` read as `-`) |
+| `git` | | `GIT_CONFIG_COUNT` and the pairs `core.hooksPath=/dev/null`, `core.sshCommand=ssh`, `core.pager=cat`, `core.askPass=`, `core.fsmonitor=false`, `credential.helper=`, `diff.external=`, `protocol.ext.allow=never`, `protocol.file.allow=never`, `sequence.editor=true`, `core.editor=true`, `gpg.program=false`, `gpg.ssh.program=false`, `gpg.x509.program=false`, `http.sslVerify=true`, `protocol.git.allow=never`, `protocol.ssh.allow=never`, `init.templateDir=/var/empty`, `gpg.ssh.defaultKeyCommand=false`, `core.attributesFile=/dev/null`; `GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904` (the empty tree, so no attribute names a filter) | A command, after any `-C DIR` pairs, other than `push`, `fetch`, `ls-remote` or `clone`. `-c`, and a long option that is or is a prefix of `config`, `config-env`, `exec-path`, `upload-pack`, `receive-pack` or `exec` (git takes any unambiguous prefix), alone or with `=`. For `clone`: a long option that is or is a prefix of `template`, `recurse-submodules` or `recursive`, and any short option or cluster holding `c` or `u` (`-cX`, `-qc X`, `-uX`) |
+| `psql` | | `PSQLRC=/dev/null`, `PAGER=cat`, `PSQL_PAGER=cat`, `PSQL_EDITOR=false` | A run with no `-c` or `-f` (it would read commands typed in). In any argument, or in the value after `=` or after the letter of an attached option: `\!`, `\setenv`, `\getenv`, `\c`, `\connect`, `\i`, `\ir`, `\include`, `\include_relative`, `\e`, `\edit`, `\ef`, `\ev`, a meta-command with a `\|` or a backquote after it on its line, `\copy ... program`. A file given to `-f` (in any form) that is `-`, cannot be read, or holds one of those. An output starting with `\|`. A cluster of short options that hides `c`, `f` or `o` (`-Xf`) |
+| `mysql` | `--no-defaults` | `MYSQL_HISTFILE=/dev/null`, `PAGER=cat` | A run with no `-e`. In any argument or value: `\!`, `\P`, `\.`, `\e`, `\T`, `\d`, and `system`, `pager`, `source`, `edit`, `tee`, `delimiter` at the start of any line or after a `;` (the client reads them at a line's start whenever no statement is open, as after a comment line or a statement another delimiter ended). A long option that is, or is a prefix of, `pager`, `tee`, `defaults-file`, `defaults-extra-file`, `defaults-group-suffix`, `plugin-dir`, `default-auth`, `login-path` (`_` read as `-`) |
 | `sqlite3` | `-safe -init /dev/null` | | Fewer than a database and one SQL argument. `-cmd`, `-init`, `-unsafe-testing`, `-nonce`, `-archive`, `-A`, with one or two dashes. In a SQL argument: a dot command (a `.` at the start or after a `;` or line break, so `.sh` as well as `.shell`), `edit(`, `load_extension(`, `readfile(`, `writefile(`, `fts3_tokenizer(` |
-| `gh` | | `GH_PAGER=cat`, `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1` | `alias`, `extension`, `extensions`, `ext` as the first argument |
-| `aws` | | `AWS_PAGER=` | `configure` as the first argument |
+| `gh` | | `GH_PAGER=cat`, `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1`, `GH_CONFIG_DIR=/var/empty`, `GH_BROWSER=false`, `GH_EDITOR=false` | `alias`, `extension`, `extensions`, `ext`, `auth`, `codespace`, `cs` as the first argument. `--hostname`, alone or with `=`. A `--jq` or `-q` filter, in any form, that holds `$ENV` or the word `env` |
+| `aws` | | `AWS_PAGER=`, `HOME=/var/empty`, `AWS_CONFIG_FILE=/dev/null`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null` | `configure` as the first argument. A long option that is a prefix of `profile`, `endpoint-url`, `ca-bundle` or `no-verify-ssl` (the CLI takes any unambiguous prefix) |
 
-What this does not stop, beyond E2 itself: a git repository whose own config the agent can write can still name a
-filter, a diff driver or a URL-scoped TLS setting that git obeys, since git has no switch to ignore a repository's
-config; bind a git key only where the agent cannot write the repository's `.git/config`, or prefer an HTTP site.
-A runner that is itself an interpreter (the Node reference) can be steered by the caller's environment
+Why some of these are needed, each shown by running the program: `-safe` does not stop an `-init` file, `-nonce`
+with `.nonce`, or `-A -x`; `\getenv` lets SQL print the value reversed or cut up, past the scrub; a backquote in a
+psql meta-command runs a shell; gh runs the browser and editor its own config names, and that config is under
+`HOME`; the AWS CLI runs a profile's `credential_process`, and an alias in `~/.aws/cli/alias` that starts with `!`
+runs a shell and may take a command's own name (`s3`), so `aws s3 ls` runs it. `/var/empty` need not exist.
+
+Why git is held to four commands: git has no switch to ignore a repository's own config, and no setting that unsets
+another, so a filter or diff driver that the agent writes into `.git/config` runs under `git status` and `git diff`
+with the key in its environment. The four commands read no file of the work tree, `GIT_ATTR_SOURCE` takes away every
+attribute that could name a filter, and `clone -c` would write the agent's settings into the new repository before
+it checks out. What this does not stop, beyond E2 itself: a push or fetch in a repository whose `.git/config` the
+agent can write still obeys that config's `url.*.insteadOf`, `http.proxy` and URL-scoped `http.<url>.sslVerify`
+(shown by running git: a URL-scoped `sslVerify=false` wins over the forced one), so the key can be sent to another
+host or over unchecked TLS. Bind a git key only where the agent cannot write the repository's config, or give git the
+key through an HTTP site (E0), where git never holds it.
+Bind a program's own file, not a wrapper script that picks one: Debian's `/usr/bin/psql` is `pg_wrapper`, a Perl
+script that cannot run under its real name; bind `/usr/lib/postgresql/VERSION/bin/psql`. A runner that is itself an interpreter (the Node reference) can be steered by the caller's environment
 (`NODE_OPTIONS`) before it reads any of this; a runner SHOULD be a native program that ignores such variables.
 
 ## 8. Approval
@@ -986,7 +1012,7 @@ implementation from starting; C22 a binary body byte for byte, a value inside
 one scrubbed, a mostly-NUL body and a body of `%00` without a stall (16 MiB and 6 MiB, 4 s each); C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
 a response header name; C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a value in padded or half-escaped entities, sent 7 bytes at
-a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
+a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut, on A and on a swap point whose longest value is about three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
 `#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
 change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 41 in 7.5 made from the pattern each run, in
@@ -1004,7 +1030,11 @@ request, the manifest showing only the kind, and neither value nor token reachin
 after its life, a rotated refresh token used for the next mint and scrubbed, a token under a minute from expiry
 minted again per request, and five requests at once sharing one mint; C40 six bad token answers (401, not JSON, no
 token, a token with a line break or a space, a redirect) each 502 `upstream` with nothing at the API or the redirect
-target, and thirteen bad mint policies that stop the start; R4 targets
+target, and thirteen bad mint policies that stop the start; C41 a key with `body_handles` `"pass"`: a body holding
+its own handle and another key's goes out byte for byte with the value only in the site and `"body_handles": 2` on
+the forward line (none on a forward without one), the same body refused `handle-outside-site` with a key that
+refuses them, with no handle in the headers and with a second one there, nothing reaching the upstream, the manifest
+showing `body_handles` on that key alone, and three bad values that stop the start; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1012,7 +1042,7 @@ not JSON, and an answer after each); M6 deny_paths and withhold_fields through `
 Run binding: X1 a listed run with the value in the environment only, the exit status passed through, the output
 scrubbed in five encodings and the receipt written first; X2 commands that are not listed; X3 only the bound file (not
 another of the same name, not a changed one, a symlink to it allowed, a code runner never); X4 the environment built
-from nothing, `env_allow`, and each program's forced settings; X5 git options that run another program; X6 psql
+from nothing, `env_allow`, and each program's forced settings; X5 git only for push, fetch, ls-remote and clone, and no option, abbreviated or in a cluster, that runs another program; X6 psql
 meta-commands in every spelling, attached and after `=`; X7 mysql client commands and options, abbreviated too; X8
 sqlite3 dot commands in any abbreviation and functions that reach outside the database; X9 configs that break the
 rules; X10 chained, value-free receipts, nothing run when the receipt cannot be written, and 128 plus the signal.
@@ -1409,6 +1439,53 @@ The harness also left an implementation running when the suite was stopped by a 
 `hushporter gate` ignored SIGTERM). Each implementation now runs as its own process group, stopped with SIGTERM and
 then SIGKILL on every way out, and `conformance/test/orphans.mjs` proves it for seven ways out. 77 of 77 mutants
 caught.
+
+### 16.12 The run binding against the real programs (2026-10-29)
+
+16.11 left the mysql and sqlite3 rules checked against their documentation only. They were run here against
+MariaDB 10.11 (client and server), psql 16, sqlite3 3.45, gh 2.89, the AWS CLI 1.46 and git 2.43, and the sqlite3
+rules again on macOS (Apple's sqlite3 3.54 and Homebrew's) by the Hushporter session: each attack first straight at the program,
+to see whether it really runs a command, then through both runners, end to end, with the values as the servers'
+real passwords (the positive control: both servers took them) and a leak check over all the runners printed and
+every receipt (0 hits).
+
+| Finding | Where | Fix |
+| --- | --- | --- |
+| psql `\getenv v PGPASSWORD` in a `-f` file, then `select reverse(:'v')`, printed the password reversed through both runners; `\echo` with a backquote ran a shell | Program rules | `\getenv`, a backquote in a meta-command, and `\c` and `\connect` (another server) refused. X6 failed on both first |
+| gh ran a browser named in `~/.config/gh/config.yml` with the token (found by the Hushporter session on macOS, run again here with gh 2.89) | Program rules | `GH_CONFIG_DIR`, `GH_BROWSER`, `GH_EDITOR` set; `auth`, `codespace`, `--hostname` and a jq filter reading the environment refused. X2 and X4 failed on both first |
+| The AWS CLI (1.46) ran a profile's `credential_process` with `--profile`, or `--prof`, with the keys in its environment, and an alias `s3 = !cmd` in `~/.aws/cli/alias` ran under `aws s3 ls` | Program rules | `HOME=/var/empty` and no config or credentials file; `--profile`, `--endpoint-url`, `--ca-bundle`, `--no-verify-ssl` and their prefixes refused. X2 and X4 failed on both first |
+| The suite on macOS: its fakes sat behind the `/var` symlink, so every run exited 78; X4 set `DYLD_INSERT_LIBRARIES`, which stops a Node runner in dyld | Suite | The scratch folder is its real path; X4 sets `DYLD_FALLBACK_LIBRARY_PATH` on macOS |
+| mysql ran `system` written at the start of a line after a `--` or `#` comment line, or after a statement another delimiter ended: the rule only looked at the start and after `;` | Program rules | Any line's start; `delimiter` and `\d` refused. X7 failed on both implementations first; mutant `run-mysql-lines` |
+| MariaDB's `mysql` is a link to the file `mariadb` (Debian, Ubuntu, Homebrew), so a binding to its real path got none of mysql's rules | Both | `mariadb` gets mysql's rules. X7 failed on both first; mutant `run-mariadb` |
+| sqlite3 runs an `-init` file's dot commands even with `-safe` before it | Confirmed | The `-init` refusal is what holds; `-safe` alone does not |
+| git `diff.external=` makes a plain `git diff` fail ("cannot run"); it fails closed | Program rules | `diff` is no longer a git command a key runs for |
+| A clean filter in the repository's own config ran under `git status`, a smudge filter in `~/.gitconfig` under `clone`, a `reference-transaction` hook under `fetch` (each shown without a runner first, writing its environment to a file) | Program rules | git holds a key only for `push`, `fetch`, `ls-remote` and `clone`, with no global config and no attributes; through both runners none of the three ran and the key was in no file. X5 failed on both first; mutants `run-git-commands`, `run-git-global` |
+| git took `clone -cfilter.x.smudge=CMD`, `-qc`, and `--confi=` (any unambiguous prefix of a long option); both runners refused only the full spellings, and the filter ran with the key | Program rules | Prefixes of the refused long options, and any short cluster holding `c` or `u` after `clone`, refused. X5 failed on both first; mutants `run-git-prefix`, `run-git-cluster` |
+| A repository's URL-scoped `http.<url>.sslVerify=false` wins over the forced `http.sslVerify=true`; its `http.sslCAInfo` is beaten only by `GIT_SSL_CAINFO` | Confirmed | Named in 7.8 as not stopped; the git HTTP site is the fix |
+
+Everything else held on the real programs: mysql `system`, `\!`, `source`, `\.`, `edit`, `--tee` and its
+prefixes, an attached `-e`; psql `\!`, an attached `-c`, `\copy ... program`, `\o |`; sqlite3 `.shell`, `.sh`,
+`.system`, `.once |`, `writefile()`, `load_extension()`, `edit()`, `ATTACH`, `VACUUM INTO`; git `-c` and a pager or
+external diff from the caller's environment; gh browse with the agent's config; aws with an alias and a profile in
+the agent's `~/.aws`. Still from documentation only: gh's jq `$ENV`. Mutants `run-psql-getenv`, `run-psql-backquote`,
+`run-gh-config`, `run-gh-jq`, `run-aws-home` and `run-aws-prefix` hold the new rules.
+
+Decided (Ivan, 2026-10-29): both. git in the run binding is narrowed now, as 7.8 says (Hushporter's runner had
+found the same four commands and most of the same settings); next, a site for git's Basic login over HTTP, so that
+git keys go through the swap point and git never holds them.
+
+The suite itself, run in full: three of its mutants were no longer caught. Two were stale edits that matched
+nothing after the git rule changed (`run-git-c`, `run-git-config`; the selftest reports such a mutant as not
+applied, and it counts as missed). The third, `stream-tail`, shrinks the window a stream carries between releases;
+C28 stopped catching it when the minted sites added two private keys to A, since a stream holds back in step with
+the longest value it holds and a 1,700-character key makes it hold back the whole of a token. C28 now runs a second
+time on a swap point whose longest value is about three times the reflected one, where the reference lets a widely
+spread value out a character or two before the cut and the mutant lets out 25.
+
+`body_handles` (5.3, 7.4 step 3), asked for by the Hushporter session: Claude Code sends its whole transcript back
+each turn, so once its Bash tool ran `env`, the handle of its own API key was in every later request's body and each
+was refused. Both implementations take the member; C41 holds it, and the mutant `body-handles` (handles in a body
+passed for any key) is caught. 90 of 90 mutants caught; HTTP 54 of 54 on both.
 
 ## Appendix A. Wire examples
 

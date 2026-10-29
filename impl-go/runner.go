@@ -40,13 +40,15 @@ func init() {
 
 var (
 	listedPrograms = map[string]bool{"psql": true, "mysql": true, "sqlite3": true, "git": true, "gh": true, "aws": true}
-	versionTail    = regexp.MustCompile(`[0-9.]+$`)
-	passedEnv      = regexp.MustCompile(`^(?:HOME|USER|LOGNAME|LANG|LC_[A-Z]+|TERM|TMPDIR|TZ)$`)
-	neverAllowed   = regexp.MustCompile(`(?i)^(?:DYLD_|LD_)|^NODE_OPTIONS$`)
-	envNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	pinRe          = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	commandRe      = regexp.MustCompile(`^[\x21-\x7e]+(?: [\x21-\x7e]+)*$`)
-	systemPath     = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+	// MariaDB's client is the file mariadb, and gets mysql's rules.
+	ruleAliases  = map[string]string{"mariadb": "mysql"}
+	versionTail  = regexp.MustCompile(`[0-9.]+$`)
+	passedEnv    = regexp.MustCompile(`^(?:HOME|USER|LOGNAME|LANG|LC_[A-Z]+|TERM|TMPDIR|TZ)$`)
+	neverAllowed = regexp.MustCompile(`(?i)^(?:DYLD_|LD_)|^NODE_OPTIONS$`)
+	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	pinRe        = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	commandRe    = regexp.MustCompile(`^[\x21-\x7e]+(?: [\x21-\x7e]+)*$`)
+	systemPath   = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
 )
 
 // runsCode: the file name, and the name without a trailing version.
@@ -62,13 +64,21 @@ func runsCode(p string) bool {
 var gitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"core.sshCommand", "ssh"}, {"core.pager", "cat"}, {"core.askPass", ""},
 	{"core.fsmonitor", "false"}, {"credential.helper", ""}, {"diff.external", ""}, {"protocol.ext.allow", "never"},
 	{"protocol.file.allow", "never"}, {"sequence.editor", "true"}, {"core.editor", "true"}, {"gpg.program", "false"},
-	{"gpg.ssh.program", "false"}, {"gpg.x509.program", "false"}, {"http.sslVerify", "true"}}
+	{"gpg.ssh.program", "false"}, {"gpg.x509.program", "false"}, {"http.sslVerify", "true"}, {"protocol.git.allow", "never"},
+	{"protocol.ssh.allow", "never"}, {"init.templateDir", "/var/empty"}, {"gpg.ssh.defaultKeyCommand", "false"}, {"core.attributesFile", "/dev/null"}}
+
+// gitCommands are the only git commands a key is used for: they talk to a remote and read no file in the work tree,
+// so the filters and drivers a repository's own config names never run with the key (status and diff run them).
+const gitEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+var gitCommands = map[string]bool{"push": true, "fetch": true, "ls-remote": true, "clone": true}
 
 // forcedEnv is what a listed program gets after the caller's environment.
 func forcedEnv(name string) [][2]string {
 	switch name {
 	case "git":
-		e := [][2]string{{"GIT_CONFIG_COUNT", fmt.Sprint(len(gitConfig))}, {"GIT_TERMINAL_PROMPT", "0"}, {"GIT_PAGER", "cat"}, {"GIT_CONFIG_NOSYSTEM", "1"}}
+		e := [][2]string{{"GIT_CONFIG_COUNT", fmt.Sprint(len(gitConfig))}, {"GIT_TERMINAL_PROMPT", "0"}, {"GIT_PAGER", "cat"}, {"GIT_CONFIG_NOSYSTEM", "1"},
+			{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_ATTR_SOURCE", gitEmptyTree}}
 		for i, kv := range gitConfig {
 			e = append(e, [2]string{fmt.Sprintf("GIT_CONFIG_KEY_%d", i), kv[0]}, [2]string{fmt.Sprintf("GIT_CONFIG_VALUE_%d", i), kv[1]})
 		}
@@ -77,10 +87,12 @@ func forcedEnv(name string) [][2]string {
 		return [][2]string{{"PSQLRC", "/dev/null"}, {"PAGER", "cat"}, {"PSQL_PAGER", "cat"}, {"PSQL_EDITOR", "false"}}
 	case "mysql":
 		return [][2]string{{"MYSQL_HISTFILE", "/dev/null"}, {"PAGER", "cat"}}
+	// gh and aws read files under HOME that the agent can write: gh a browser and an editor it runs, aws a
+	// profile's credential_process and ~/.aws/cli/alias, whose ! aliases run a shell and can take a command's name.
 	case "gh":
-		return [][2]string{{"GH_PAGER", "cat"}, {"GH_PROMPT_DISABLED", "1"}, {"GH_NO_UPDATE_NOTIFIER", "1"}}
+		return [][2]string{{"GH_PAGER", "cat"}, {"GH_PROMPT_DISABLED", "1"}, {"GH_NO_UPDATE_NOTIFIER", "1"}, {"GH_CONFIG_DIR", "/var/empty"}, {"GH_BROWSER", "false"}, {"GH_EDITOR", "false"}}
 	case "aws":
-		return [][2]string{{"AWS_PAGER", ""}}
+		return [][2]string{{"AWS_PAGER", ""}, {"HOME", "/var/empty"}, {"AWS_CONFIG_FILE", "/dev/null"}, {"AWS_SHARED_CREDENTIALS_FILE", "/dev/null"}}
 	}
 	return nil
 }
@@ -100,18 +112,37 @@ func leadingArgs(name string) []string {
 const jsSpace = `[\t\n\v\f\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]`
 
 var (
-	psqlMeta1   = regexp.MustCompile(`\\(?:!|setenv\b|ir?\b|include(?:_relative)?\b|e\b|edit\b|ef\b|ev\b)`)
-	psqlMeta2   = regexp.MustCompile(`\\[A-Za-z]+[^\n]*\|`)
-	psqlCopy    = regexp.MustCompile(`\\copy\b[^\n]*\bprogram\b`) // read in lowercase
-	mysqlMeta   = regexp.MustCompile(`\\[!p.et]|(?:^|;)` + jsSpace + `*(?:system|pager|source|edit|tee)\b`)
-	mysqlOpts   = []string{"pager", "tee", "defaults-file", "defaults-extra-file", "defaults-group-suffix", "plugin-dir", "default-auth", "login-path"}
-	sqliteOpts  = map[string]bool{"cmd": true, "init": true, "unsafe-testing": true, "nonce": true, "archive": true, "a": true}
-	sqliteDot   = regexp.MustCompile(`(?:^|[;\n])` + jsSpace + `*\.`)
-	sqliteFuncs = regexp.MustCompile(`\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)` + jsSpace + `*\(`)
-	longOptRe   = regexp.MustCompile(`^--([A-Za-z0-9_-]+)`)
-	dashOptRe   = regexp.MustCompile(`^--?([A-Za-z0-9_-]+)`)
-	clusterRe   = regexp.MustCompile(`^-[A-Za-z]{2,}`)
+	psqlMeta1    = regexp.MustCompile(`\\(?:!|setenv\b|getenv\b|ir?\b|include(?:_relative)?\b|e\b|edit\b|ef\b|ev\b|c\b|connect\b)`)
+	psqlMeta2    = regexp.MustCompile("\\\\[A-Za-z]+[^\\n]*[|`]")
+	psqlCopy     = regexp.MustCompile(`\\copy\b[^\n]*\bprogram\b`) // read in lowercase
+	mysqlMeta    = regexp.MustCompile(`\\[!p.etd]|(?:^|[;\n\r])` + jsSpace + `*(?:system|pager|source|edit|tee|delimiter)\b`)
+	mysqlOpts    = []string{"pager", "tee", "defaults-file", "defaults-extra-file", "defaults-group-suffix", "plugin-dir", "default-auth", "login-path"}
+	awsOpts      = []string{"profile", "endpoint-url", "ca-bundle", "no-verify-ssl"}
+	ghJqEnv      = regexp.MustCompile(`\$ENV\b|\benv\b`)
+	sqliteOpts   = map[string]bool{"cmd": true, "init": true, "unsafe-testing": true, "nonce": true, "archive": true, "a": true}
+	sqliteDot    = regexp.MustCompile(`(?:^|[;\n])` + jsSpace + `*\.`)
+	sqliteFuncs  = regexp.MustCompile(`\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)` + jsSpace + `*\(`)
+	longOptRe    = regexp.MustCompile(`^--([A-Za-z0-9_-]+)`)
+	dashOptRe    = regexp.MustCompile(`^--?([A-Za-z0-9_-]+)`)
+	clusterRe    = regexp.MustCompile(`^-[A-Za-z]{2,}`)
+	gitLongRe    = regexp.MustCompile(`^--([A-Za-z0-9-]+)`)
+	gitCluster   = regexp.MustCompile(`^-[^-]*[cu]`)
+	gitLong      = []string{"config", "config-env", "exec-path", "upload-pack", "receive-pack", "exec"}
+	gitCloneLong = []string{"template", "recurse-submodules", "recursive"}
 )
+
+func gitLongIn(a string, names []string) bool {
+	m := gitLongRe.FindStringSubmatch(a)
+	if m == nil {
+		return false
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n, m[1]) {
+			return true
+		}
+	}
+	return false
+}
 
 // readings: an argument, and the value after `=` in a long option or after
 // the letter in an attached short one.
@@ -147,14 +178,39 @@ func anyOf(ss []string, f func(string) bool) bool {
 
 // listedRefusal says why a listed program's run is refused after its command
 // matched the list, or "".
+// ruleName is the name of the rule a program file gets: its exact file name, or the name it is an alias of.
+func ruleName(p string) string {
+	if r, ok := ruleAliases[filepath.Base(p)]; ok {
+		return r
+	}
+	return filepath.Base(p)
+}
+
 func listedRefusal(name string, args []string, cwd string) string {
 	switch name {
 	case "git":
+		// git takes any unambiguous prefix of a long option, so a prefix of a refused one is refused too.
 		for _, a := range args {
-			head, _, _ := strings.Cut(a, "=")
-			switch {
-			case a == "-c", head == "--config-env", head == "--exec-path", head == "--upload-pack", head == "--receive-pack", head == "--exec":
+			if a == "-c" || gitLongIn(a, gitLong) {
+				head, _, _ := strings.Cut(a, "=")
 				return "git " + head + " can make git run another program"
+			}
+		}
+		i := 0
+		for i+1 < len(args) && args[i] == "-C" {
+			i += 2
+		}
+		if i >= len(args) || !gitCommands[args[i]] {
+			return "git runs with a key only for push, fetch, ls-remote and clone"
+		}
+		if args[i] == "clone" {
+			// -c writes settings into the new repository before it checks out; -u names the program; a short
+			// option's value may be attached or follow a cluster (-qc), so any cluster holding c or u is refused.
+			for _, a := range args[i+1:] {
+				if gitLongIn(a, gitCloneLong) || gitCluster.MatchString(a) {
+					head, _, _ := strings.Cut(a, "=")
+					return "git clone " + head + " runs or fetches what the agent names"
+				}
 			}
 		}
 	case "gh":
@@ -162,17 +218,52 @@ func listedRefusal(name string, args []string, cwd string) string {
 			switch args[0] {
 			case "alias", "extension", "extensions", "ext":
 				return "gh " + args[0] + " runs whatever it is set to"
+			case "auth", "codespace", "cs":
+				return "gh " + args[0] + " prints the token or opens a shell elsewhere"
+			}
+		}
+		for i, a := range args {
+			if a == "--hostname" || strings.HasPrefix(a, "--hostname=") {
+				return "gh --hostname sends the token to another host"
+			}
+			// A jq filter can read the environment ($ENV, env) and print the token in a form the scrub cannot see.
+			jq, has := "", true
+			switch {
+			case a == "-q" || a == "--jq":
+				if i+1 < len(args) {
+					jq = args[i+1]
+				}
+			case strings.HasPrefix(a, "--jq="):
+				jq = a[5:]
+			case len(a) > 2 && strings.HasPrefix(a, "-q"):
+				jq = a[2:]
+			default:
+				has = false
+			}
+			if has && ghJqEnv.MatchString(jq) {
+				return "gh --jq reading the environment can print the token"
 			}
 		}
 	case "aws":
 		if len(args) > 0 && args[0] == "configure" {
 			return "aws configure reads and writes credentials"
 		}
+		for _, a := range args {
+			// The CLI takes any unambiguous prefix of a long option (--prof).
+			if m := longOptRe.FindStringSubmatch(a); m != nil {
+				long := low(m[1])
+				for _, o := range awsOpts {
+					if strings.HasPrefix(o, long) {
+						return "aws --" + long + " runs a profile's program or sends what it signs elsewhere"
+					}
+				}
+			}
+		}
 	case "psql":
 		sql := false
 		for i, a := range args {
 			if anyOf(readings(a), psqlMeta) {
-				return `psql \!, \setenv, \i, \e and a meta-command that pipes run a program, read another file or open an editor`
+				return `psql \!, \setenv, \getenv, \i, \e, \c and a meta-command that pipes or holds a backquote run a program, read another file or the environment, open an editor or connect elsewhere`
 			}
 			if strings.HasPrefix(a, "|") || strings.HasPrefix(a, "-o|") || strings.HasPrefix(a, "--output|") || strings.HasPrefix(a, "--output=|") {
 				return "psql output to |command runs a program"
@@ -357,7 +448,7 @@ func parseBinding(name string, y any) (binding, error) {
 	if real, err := realPath(p); !filepath.IsAbs(p) || err != nil || real != p {
 		return binding{}, errors.New(name + ": a program is named by its absolute real path")
 	}
-	b := binding{path: p, name: filepath.Base(p)}
+	b := binding{path: p, name: ruleName(p)}
 	b.pin, _ = asStr(bm["pin"])
 	if !pinRe.MatchString(b.pin) {
 		return binding{}, errors.New(name + ": a pin is sha256: and 64 hex digits")
@@ -480,7 +571,7 @@ func decideRun(keys map[string]*runKey, names, argv []string, env map[string]str
 			return nil, &runRefusal{"command-not-listed", k.name + " runs " + b.name + " only as: " + strings.Join(cs, ", ")}
 		}
 	}
-	name := filepath.Base(real)
+	name := ruleName(real)
 	if listedPrograms[name] {
 		if why := listedRefusal(name, args, cwd); why != "" {
 			return nil, &runRefusal{"command-refused", why}

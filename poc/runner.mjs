@@ -28,6 +28,8 @@ export const CODE_RUNNERS = new Set([
 ])
 // Programs that get a key only for a subcommand its rule lists, with the rules below (Ivan's choice, 2026-10-29).
 export const LISTED = new Set(['psql', 'mysql', 'sqlite3', 'git', 'gh', 'aws'])
+// The rule a program file gets, by its exact name: MariaDB's client is the file mariadb, and gets mysql's.
+export const ruleName = p => ({ mariadb: 'mysql' })[basename(p)] ?? basename(p)
 // A program's name for the code-runner list: its file name without a trailing version (`python3.12` is `python`).
 // The listed programs are named exactly (`sqlite3`).
 export const programName = p => basename(p).replace(/[0-9.]+$/, '') || basename(p)
@@ -49,15 +51,25 @@ const PIN = /^sha256:[0-9a-f]{64}$/
 const GIT_CONFIG = [['core.hooksPath', '/dev/null'], ['core.sshCommand', 'ssh'], ['core.pager', 'cat'], ['core.askPass', ''],
   ['core.fsmonitor', 'false'], ['credential.helper', ''], ['diff.external', ''], ['protocol.ext.allow', 'never'],
   ['protocol.file.allow', 'never'], ['sequence.editor', 'true'], ['core.editor', 'true'], ['gpg.program', 'false'],
-  ['gpg.ssh.program', 'false'], ['gpg.x509.program', 'false'], ['http.sslVerify', 'true']]
+  ['gpg.ssh.program', 'false'], ['gpg.x509.program', 'false'], ['http.sslVerify', 'true'], ['protocol.git.allow', 'never'],
+  ['protocol.ssh.allow', 'never'], ['init.templateDir', '/var/empty'], ['gpg.ssh.defaultKeyCommand', 'false'], ['core.attributesFile', '/dev/null']]
+const GIT_EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+// The only git commands a key is used for: they talk to a remote and read no file in the work tree, so the filters
+// and drivers a repository's own config names never run with the key (status and diff run them).
+const GIT_COMMANDS = ['push', 'fetch', 'ls-remote', 'clone']
+const GIT_LONG = ['config', 'config-env', 'exec-path', 'upload-pack', 'receive-pack', 'exec']
+const GIT_CLONE_LONG = ['template', 'recurse-submodules', 'recursive']
 export function forcedEnv(name) {
   switch (name) {
     case 'git': return { GIT_CONFIG_COUNT: String(GIT_CONFIG.length), GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_SOURCE: GIT_EMPTY_TREE,
       ...Object.fromEntries(GIT_CONFIG.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) }
     case 'psql': return { PSQLRC: '/dev/null', PAGER: 'cat', PSQL_PAGER: 'cat', PSQL_EDITOR: 'false' }
     case 'mysql': return { MYSQL_HISTFILE: '/dev/null', PAGER: 'cat' }
-    case 'gh': return { GH_PAGER: 'cat', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }
-    case 'aws': return { AWS_PAGER: '' }
+    // gh and aws read files under HOME that the agent can write: gh a browser and an editor it runs, aws a profile's
+    // credential_process and ~/.aws/cli/alias, whose `!` aliases run a shell and can take a command's name (s3).
+    case 'gh': return { GH_PAGER: 'cat', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_CONFIG_DIR: '/var/empty', GH_BROWSER: 'false', GH_EDITOR: 'false' }
+    case 'aws': return { AWS_PAGER: '', HOME: '/var/empty', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null' }
     default: return {}
   }
 }
@@ -66,10 +78,15 @@ export const leadingArgs = name => ({ mysql: ['--no-defaults'], sqlite3: ['-safe
 // Case is folded in ASCII only, as the programs fold it: \u017f (long s) is not an s to mysql.
 const low = s => s.replace(/[A-Z]+/g, c => c.toLowerCase())
 // psql backslash commands that run a program, read another file or open an editor; any that pipes to a program.
-const psqlMeta = s => /\\(?:!|setenv\b|ir?\b|include(?:_relative)?\b|e\b|edit\b|ef\b|ev\b)/.test(s) || /\\[A-Za-z]+[^\n]*\|/.test(s) || /\\copy\b[^\n]*\bprogram\b/.test(low(s))
-// mysql client commands that run a program, page, write or read a file, or open an editor (read in lowercase).
-const MYSQL_META = /\\[!p.et]|(?:^|;)\s*(?:system|pager|source|edit|tee)\b/
+// \getenv puts a value in a variable that SQL can turn into anything the scrub cannot see; a backquote in a
+// meta-command runs a shell; \c and \connect go to a server the binding did not name.
+const psqlMeta = s => /\\(?:!|setenv\b|getenv\b|ir?\b|include(?:_relative)?\b|e\b|edit\b|ef\b|ev\b|c\b|connect\b)/.test(s) || /\\[A-Za-z]+[^\n]*[|`]/.test(s) || /\\copy\b[^\n]*\bprogram\b/.test(low(s))
+// mysql client commands that run a program, page, write or read a file, or open an editor (read in lowercase). The
+// long forms count at the start of any line, as the client reads them there whenever no statement is open (after a
+// comment line, or a statement another delimiter ended); delimiter itself is refused so that no statement end hides.
+const MYSQL_META = /\\[!p.etd]|(?:^|[;\n\r])\s*(?:system|pager|source|edit|tee|delimiter)\b/
 const MYSQL_OPTS = ['pager', 'tee', 'defaults-file', 'defaults-extra-file', 'defaults-group-suffix', 'plugin-dir', 'default-auth', 'login-path']
+const AWS_OPTS = ['profile', 'endpoint-url', 'ca-bundle', 'no-verify-ssl']
 const SQLITE_OPTS = ['cmd', 'init', 'unsafe-testing', 'nonce', 'archive', 'a']
 const SQLITE_FUNCS = /\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)\s*\(/
 
@@ -79,21 +96,50 @@ const readings = a => [a, ...(/^--[^=]+=/.test(a) ? [a.slice(a.indexOf('=') + 1)
 // Why this run of a listed program is refused after its command matched the list, or null. `args` are the agent's.
 export function listedRefusal(name, args, cwd) {
   switch (name) {
-    case 'git':
+    case 'git': {
+      // git takes any unambiguous prefix of a long option, so a prefix of a refused one is refused too.
+      const longIn = (a, names) => { const m = /^--([A-Za-z0-9-]+)/.exec(a); return m && names.some(n => n.startsWith(m[1])) }
       for (const a of args) {
-        if (a === '-c' || /^--(?:config-env|exec-path|upload-pack|receive-pack|exec)(?:=|$)/.test(a)) return `git ${a.split('=')[0]} can make git run another program`
+        if (a === '-c' || longIn(a, GIT_LONG)) return `git ${a.split('=')[0]} can make git run another program`
+      }
+      let i = 0
+      while (i + 1 < args.length && args[i] === '-C') i += 2
+      if (!GIT_COMMANDS.includes(args[i])) return 'git runs with a key only for push, fetch, ls-remote and clone'
+      if (args[i] === 'clone') {
+        // -c writes settings into the new repository before it checks out; -u names the program; a short option's
+        // value may be attached or follow a cluster (-qc), so any cluster holding c or u is refused.
+        const o = args.slice(i + 1).find(a => longIn(a, GIT_CLONE_LONG) || /^-[^-]*[cu]/.test(a))
+        if (o) return `git clone ${o.split('=')[0]} runs or fetches what the agent names`
       }
       return null
-    case 'gh':
-      return ['alias', 'extension', 'extensions', 'ext'].includes(args[0]) ? `gh ${args[0]} runs whatever it is set to` : null
-    case 'aws':
-      return args[0] === 'configure' ? 'aws configure reads and writes credentials' : null
+    }
+    case 'gh': {
+      if (['alias', 'extension', 'extensions', 'ext'].includes(args[0])) return `gh ${args[0]} runs whatever it is set to`
+      if (['auth', 'codespace', 'cs'].includes(args[0])) return `gh ${args[0]} prints the token or opens a shell elsewhere`
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]
+        if (a === '--hostname' || a.startsWith('--hostname=')) return 'gh --hostname sends the token to another host'
+        // A jq filter can read the environment ($ENV, env) and print the token in a form the scrub cannot see.
+        const jq = a === '-q' || a === '--jq' ? args[i + 1] ?? '' : a.startsWith('--jq=') ? a.slice(5) : /^-q./.test(a) ? a.slice(2) : null
+        if (jq !== null && /\$ENV\b|\benv\b/.test(jq)) return 'gh --jq reading the environment can print the token'
+      }
+      return null
+    }
+    case 'aws': {
+      if (args[0] === 'configure') return 'aws configure reads and writes credentials'
+      for (const a of args) {
+        // The CLI takes any unambiguous prefix of a long option (--prof).
+        const long = /^--([A-Za-z0-9_-]+)/.exec(a)?.[1].toLowerCase()
+        if (long && AWS_OPTS.some(o => o.startsWith(long))) return `aws --${long} runs a profile's program or sends what it signs elsewhere`
+      }
+      return null
+    }
     case 'psql': {
       // Every argument is checked, so a command in an attached (-c'\! sh') or long (--command=) form is seen too.
       let sql = false
       for (let i = 0; i < args.length; i++) {
         const a = args[i]
-        if (readings(a).some(psqlMeta)) return 'psql \\!, \\setenv, \\i, \\e and a meta-command that pipes run a program, read another file or open an editor'
+        if (readings(a).some(psqlMeta)) return 'psql \\!, \\setenv, \\getenv, \\i, \\e, \\c and a meta-command that pipes or holds a backquote run a program, read another file or the environment, open an editor or connect elsewhere'
         if (a.startsWith('|') || /^(?:-o|--output=?)\|/.test(a)) return 'psql output to |command runs a program'
         // One option per argument for the options that take SQL, a file or an output: a cluster such as -Xf hides them.
         if (/^-[A-Za-z]{2,}/.test(a) && /[cfo]/.test(a.slice(2)) && !/^-[cfo]/.test(a)) return 'psql options that take SQL, a file or an output are written one per argument'
@@ -154,7 +200,7 @@ export function runPolicy(cfg) {
       try { real = realpathSync(p.path) } catch { real = null }
       if (typeof p.path !== 'string' || !isAbsolute(p.path) || real !== p.path) throw new Error(`${k.name}: a program is named by its absolute real path`)
       if (!PIN.test(p.pin ?? '')) throw new Error(`${k.name}: a pin is sha256: and 64 hex digits`)
-      const name = basename(p.path)
+      const name = ruleName(p.path)
       if (runsCode(p.path)) throw new Error(`${k.name}: ${basename(p.path)} runs any code it is given, so no key is bound to it`)
       if (p.commands !== undefined && (!Array.isArray(p.commands) || p.commands.length > 64 || p.commands.some(c => typeof c !== 'string' || !/^[\x21-\x7e]+(?: [\x21-\x7e]+)*$/.test(c) || c.length > 256))) throw new Error(`${k.name}: commands are 1 to 256 printable characters, words apart by one space`)
       if (LISTED.has(name) && !p.commands?.length) throw new Error(`${k.name}: ${name} gets a key only for the commands its rule lists`)
@@ -201,7 +247,7 @@ export function decideRun(keys, { names, argv, env, cwd }) {
     if (b.pin !== pin) return refuse('program-changed', `${p.real} changed since ${k.name} was bound to it`)
     if (b.commands && !b.commands.some(c => c.every((w, i) => args[i] === w))) return refuse('command-not-listed', `${k.name} runs ${b.name} only as: ${b.commands.map(c => c.join(' ')).join(', ')}`)
   }
-  const name = basename(p.real)
+  const name = ruleName(p.real)
   const why = LISTED.has(name) ? listedRefusal(name, args, cwd) : null
   if (why) return refuse('command-refused', why)
   const out = {}

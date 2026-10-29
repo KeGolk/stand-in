@@ -39,6 +39,8 @@ export function keysA() {
     { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0001', region: 'eu-central-1', service: 's3' } } },
     { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
     ...mintKeys(),
+    // An agent's own API (section 7.4): each request carries the agent's transcript, which can hold handles it saw.
+    { name: 'PASS_KEY', value: plant(), locations: ['https://llm.example.com'], site: { header: 'x-api-key', template: '{secret}' }, body_handles: 'pass' },
   ]
 }
 
@@ -65,6 +67,7 @@ export const FEATURES = [
   ['deny_paths and withhold_fields (5.3, 7.5)', ['DENY_KEY']],
   ['SigV4 sites (5.2)', ['AWS_S3']],
   ['minted sites (5.2)', MINT_NAMES],
+  ['body_handles (7.4)', ['PASS_KEY']],
 ]
 
 export function cases(ctx) {
@@ -637,13 +640,22 @@ export function cases(ctx) {
       }
     }],
     ['C28', 'a value in an encoding only the decoded view reads, sent a few bytes at a time, does not stream out before the cut', async () => {
-      const v = ctx.values.GITHUB_TOKEN
-      for (const form of ['padded-entities', 'half-entities', 'half-percent', 'half-unicode', 'nul-runs', 'nul-runs-wide']) {
-        // Read off the socket, so what arrived before a cut counts too.
-        const r = await raw(A.url, `GET /api.github.com/repos/kegolk/stream-encoded?form=${form} HTTP/1.1`, [`Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`])
-        const n = longestRun(rawBody(r.text), v)
-        check(n < 8, `${form}: ${n} characters of the value went out`)
-      }
+      // Twice: on A, and on a swap point with this key and one value about three times as long. How much a stream
+      // holds back follows the longest value; there, a widely spread value is let out a few characters at a time, so
+      // the cut needs what went out before (A's private keys make it hold back far more).
+      const key = { name: 'STREAM_KEY', value: plant(), locations: ['https://api.github.com'] }
+      const long = { name: 'LONG_KEY', value: (plant() + plant() + plant()).slice(0, 100), locations: ['https://long.example.com'] }
+      const S = await ctx.fresh('S', { keys: [key, long] })
+      try {
+        for (const [inst, name, v] of [[A, 'GITHUB_TOKEN', ctx.values.GITHUB_TOKEN], [S, 'STREAM_KEY', key.value]]) {
+          for (const form of ['padded-entities', 'half-entities', 'half-percent', 'half-unicode', 'nul-runs', 'nul-runs-wide']) {
+            // Read off the socket, so what arrived before a cut counts too.
+            const r = await raw(inst.url, `GET /api.github.com/repos/kegolk/stream-encoded?form=${form} HTTP/1.1`, [`Authorization: Bearer ${await inst.handle(name)}`])
+            const n = longestRun(rawBody(r.text), v)
+            check(n < 8, `${form}${inst === S ? ', beside a longer value' : ''}: ${n} characters of the value went out`)
+          }
+        }
+      } finally { S.stop() }
     }],
     ['C29', 'TRACE, CONNECT, a body on GET or HEAD, a lowercase method, "#", a default port and an empty query never go out', async () => {
       const h = [`Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`]
@@ -899,6 +911,42 @@ export function cases(ctx) {
         ['a Cloudflare body that is not a list', { mint: { kind: 'cloudflare_child', token_url: 'https://token.example/client/v4/user/tokens', body: '{}' } }],
         ['mint beside a query site', { query: 'key', mint: m }]]) {
         check(!(await ctx.starts([{ ...good, site, ...(value ? { value } : {}) }])), `started with ${what}`)
+      }
+    }],
+    ['C41', 'a key with body_handles "pass": handles in the body go out byte for byte and are counted in the receipt, nothing is swapped into a body, and every other key still refuses them', async () => {
+      const pass = await A.handle('PASS_KEY'), gh = await A.handle('GITHUB_TOKEN'), key = A.config.keys.find(k => k.name === 'PASS_KEY')
+      // A turn of a transcript: the agent ran env and saw two handles, its own key's and another's.
+      const body = JSON.stringify({ messages: [{ role: 'user', content: `ran env:\nPASS_KEY=${pass}\nGITHUB_TOKEN=${gh}\n` }] })
+      // The receipts so far (none yet when this case runs first).
+      const lines = () => { try { return readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').filter(Boolean) } catch { return [] } }
+      const before = lines().length
+      up.clear()
+      const r = await A.call('POST', '/llm.example.com/v1/messages', { headers: { 'x-api-key': pass, 'content-type': 'application/json' }, body })
+      check(r.status === 200, `got ${r.status} ${r.refusal ?? ''}`)
+      const got = up.seen.find(x => x.host === 'llm.example.com')
+      check(got && got.body.toString('utf8') === body, 'the body did not reach the upstream byte for byte')
+      const sent = got.headers.findIndex((h, i) => i % 2 === 0 && h.toLowerCase() === 'x-api-key')
+      check(sent >= 0 && got.headers[sent + 1] === key.value, 'the site did not get the value')
+      const line = lines().slice(before).map(JSON.parse).find(l => l.decision === 'forward')
+      check(line?.name === 'PASS_KEY' && line.body_handles === 2, `the forward line has body_handles ${line?.body_handles}, not 2`)
+      // Without a body handle, the line has no count.
+      const before2 = lines().length
+      await A.call('POST', '/llm.example.com/v1/messages', { headers: { 'x-api-key': pass, 'content-type': 'application/json' }, body: '{"messages":[]}' })
+      const line2 = lines().slice(before2).map(JSON.parse).find(l => l.decision === 'forward')
+      check(line2 && line2.body_handles === undefined, 'a forward with no handle in its body has body_handles')
+      for (const [what, path, headers] of [
+        ['the same body with a key that refuses them', '/api.github.com/repos/kegolk/x', { authorization: `Bearer ${gh}` }],
+        ['no handle in the headers', '/llm.example.com/v1/messages', {}],
+        ['a second handle in the headers', '/llm.example.com/v1/messages', { 'x-api-key': pass, 'x-other': gh }]]) {
+        up.clear()
+        const x = await A.call('POST', path, { headers: { ...headers, 'content-type': 'application/json' }, body })
+        check(x.refusal === 'handle-outside-site', `${what}: got ${x.status} ${x.refusal ?? ''}`)
+        check(!up.seen.length, `${what}: something reached the upstream`)
+      }
+      const m = await A.manifest()
+      check(m.keys.find(k => k.name === 'PASS_KEY')?.body_handles === 'pass' && m.keys.every(k => k.name === 'PASS_KEY' || k.body_handles === undefined), 'the manifest does not show body_handles "pass" on that key alone')
+      for (const bad of ['maybe', true, ['pass']]) {
+        check(!(await ctx.starts([{ name: 'BAD_PASS', value: plant(), locations: ['https://llm.example.com'], body_handles: bad }])), `started with body_handles ${JSON.stringify(bad)}`)
       }
     }],
     ['C24', 'a relay gives its manifest only with a grant and a proof, and lists only the keys the grant names', async () => {

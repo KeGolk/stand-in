@@ -11,25 +11,26 @@ import (
 )
 
 type dec struct {
-	req      *Request
-	method   string
-	host     string // normalised once step 1 passes
-	rest     string // {target}
-	pathPart string
-	query    string // without '?'
-	bodySHA  string
-	consumer string
-	remote   bool
-	links    []*Link
-	key      *Key
-	qStart   int // query-site parameter bounds in rest
-	qEnd     int
-	approved string
-	approval string
-	charged  []charge // what step 8 took, given back when the request is not sent
-	chargeMs int64
-	rn       int64 // the forward receipt's n, for the notice line after the response
-	atMs     int64 // when the decision was taken: a SigV4 signature's date
+	req         *Request
+	method      string
+	host        string // normalised once step 1 passes
+	rest        string // {target}
+	pathPart    string
+	query       string // without '?'
+	bodySHA     string
+	bodyHandles int // handles passed in the body under body_handles "pass"
+	consumer    string
+	remote      bool
+	links       []*Link
+	key         *Key
+	qStart      int // query-site parameter bounds in rest
+	qEnd        int
+	approved    string
+	approval    string
+	charged     []charge // what step 8 took, given back when the request is not sent
+	chargeMs    int64
+	rn          int64 // the forward receipt's n, for the notice line after the response
+	atMs        int64 // when the decision was taken: a SigV4 signature's date
 }
 
 type charge struct {
@@ -60,7 +61,7 @@ func wantsUpgrade(req *Request) bool {
 
 func (d *dec) receipt() *rcpt {
 	r := &rcpt{method: d.method, host: d.host, path: d.rest, consumer: d.consumer, bodySHA: d.bodySHA,
-		approved: d.approved, approval: d.approval}
+		approved: d.approved, approval: d.approval, bodyHandles: d.bodyHandles}
 	if d.key != nil {
 		r.name = d.key.Name
 	}
@@ -493,9 +494,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return 0, refuse("host-not-bound", h+" is not bound to any key")
 	}
 	// 3. Where the handles are.
-	if len(findHandles(req.Body)) > 0 {
-		return 0, refuse("handle-outside-site", "a handle is in the body")
-	}
+	inBody := len(findHandles(req.Body))
 	type found struct {
 		h   string
 		hdr int
@@ -509,6 +508,21 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	for _, m := range findHandles(rest) {
 		fs = append(fs, found{rest[m.start:m.end], -1, m.start})
+	}
+	// In the body only when the one handle in the headers and target is a
+	// key's whose body_handles is "pass" (an agent's own transcript, sent back
+	// each turn); those then go out as they are.
+	if inBody > 0 {
+		var rec *handleRec
+		if len(fs) == 1 {
+			sp.mu.Lock()
+			rec = sp.handles[fs[0].h]
+			sp.mu.Unlock()
+		}
+		if rec == nil || !rec.key.PassBody {
+			return 0, refuse("handle-outside-site", "a handle is in the body")
+		}
+		d.bodyHandles = inBody
 	}
 	if len(fs) > 1 {
 		return 0, refuse("one-handle", "more than one handle in the headers and target")

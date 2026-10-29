@@ -5,7 +5,7 @@
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, realpathSync } from 'node:fs'
 import { tmpdir, constants as os } from 'node:os'
 import { join } from 'node:path'
 import { SHAPES } from '../poc/scrub.mjs'
@@ -337,6 +337,7 @@ function judgeDecode(t) {
 }
 
 export function scratch() {
-  const d = mkdtempSync(join(tmpdir(), 'standin-conform-'))
+  // The real path: on macOS the temporary folder is behind the /var symlink, and the run binding takes real paths only.
+  const d = realpathSync(mkdtempSync(join(tmpdir(), 'standin-conform-')))
   return { dir: d, files: () => readdirSync(d).map(f => join(d, f)).filter(f => statSync(f).isFile()), remove: () => rmSync(d, { recursive: true, force: true }), read: f => readFileSync(f) }
 }

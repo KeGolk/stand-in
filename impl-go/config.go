@@ -75,6 +75,9 @@ type Key struct {
 	HasNote bool
 	Policy  *Detail
 	Fields  []string // withhold_fields: JSON fields whose string values its responses never show
+	// body_handles "pass" (section 7.4): a request with this key's handle may
+	// carry handles in its body, which go out as they are.
+	PassBody bool
 
 	// A minted site's state: the RSA key a JWT kind signs with, the cached
 	// token, and the minted tokens and rotated-out values still scrubbed.
@@ -210,7 +213,7 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 				return nil, errors.New("identifier")
 			}
 			d.Identifier = s
-		case "name", "value", "site", "exp", "note", "withhold_fields":
+		case "name", "value", "site", "exp", "note", "withhold_fields", "body_handles":
 			if !isKey {
 				return nil, fmt.Errorf("unknown member %q", k)
 			}
@@ -611,6 +614,13 @@ func parseKey(m map[string]any) (*Key, error) {
 			return nil, errors.New("note")
 		}
 		k.Note, k.HasNote = s, true
+	}
+	if b, has := m["body_handles"]; has {
+		s, ok := asStr(b)
+		if !ok || (s != "refuse" && s != "pass") {
+			return nil, errors.New(`body_handles is "refuse" or "pass"`)
+		}
+		k.PassBody = s == "pass"
 	}
 	if f, has := m["withhold_fields"]; has {
 		l, ok := asStrList(f)

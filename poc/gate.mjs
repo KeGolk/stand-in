@@ -111,7 +111,7 @@ function encodedBody(headers) {
 
 // Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
 // not know stops it from starting, so a typo can never turn an approval or a limit off.
-const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'limits', 'approval', 'exp', 'note'])
+const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'body_handles', 'limits', 'approval', 'exp', 'note'])
 // SigV4 query signing parameters. A request with any of them is refused: AWS takes one way of signing per request,
 // and the swap point's signature would sit in a URL an upstream may echo back (section 5.2).
 const QUERY_AUTH = /^x-amz-(?:algorithm|credential|date|expires|signedheaders|signature|security-token)$/i
@@ -129,6 +129,8 @@ function keyPolicy(k) {
   if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
   // `withhold_fields` (section 7.5) is the key's own: names of JSON fields whose values its responses never show.
   if (k.withhold_fields !== undefined && !(Array.isArray(k.withhold_fields) && k.withhold_fields.length >= 1 && k.withhold_fields.length <= 64 && k.withhold_fields.every(f => typeof f === 'string' && FIELD_NAME.test(f)))) throw new Error(`${k.name}: withhold_fields is 1 to 64 field names`)
+  // `body_handles` (section 7.4) is the key's own too: whether a request using it may carry handles in its body.
+  if (k.body_handles !== undefined && k.body_handles !== 'refuse' && k.body_handles !== 'pass') throw new Error(`${k.name}: body_handles is "refuse" or "pass"`)
   // The rest is exactly a secret_use detail's rules.
   detail({ identifier: k.name, locations: k.locations, actions: k.actions, paths: k.paths, deny_paths: k.deny_paths, limits: k.limits, approval: k.approval })
 }
@@ -266,7 +268,7 @@ export class Gate {
       keys: [...this.#keys.values()].map(k => ({
         name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
         ...(k.deny_paths.length ? { deny_paths: k.deny_paths } : {}), ...(k.withhold_fields.length ? { withhold_fields: k.withhold_fields } : {}),
-        limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
+        ...(k.body_handles === 'pass' ? { body_handles: 'pass' } : {}), limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
         ...(k.note ? { note: k.note } : {}),
         base_url: `${this.audience}/${k.locations[0].slice('https://'.length)}`,
       })),
@@ -406,10 +408,16 @@ export class Gate {
     if (!exactTarget(origin, req.path)) return this.#refuse('path-not-plain', 'the target must start with / and survive URL parsing unchanged', ctx)
     if (![...this.#keys.values()].some(k => k.locations.includes(origin))) return this.#refuse('host-not-bound', `${host} is not bound to any key`, ctx)
 
-    // A handle belongs in exactly one place, the site of its key. Anywhere else, something is steering the request.
-    if (find(body.toString('utf8')).length) return this.#refuse('handle-outside-site', 'a handle is in the body', ctx)
+    // A handle belongs in exactly one place, the site of its key. Anywhere else, something is steering the request;
+    // in the body only when the one handle in the headers and target is a key's whose body_handles is "pass" (an
+    // agent's own transcript, sent back each turn), and then those go out as they are.
     const placed = req.headers.flatMap(([h, v]) => find(v).map(f => ({ header: h, value: v, ...f })))
     const inURL = find(req.path)
+    const bodyHandles = find(body.toString('utf8')).length
+    if (bodyHandles) {
+      const one = placed.length + inURL.length === 1 ? (placed[0] ?? inURL[0]).handle : null
+      if (!one || this.#keys.get(this.#handles.get(one)?.name)?.body_handles !== 'pass') return this.#refuse('handle-outside-site', 'a handle is in the body', ctx)
+    }
     if (placed.length + inURL.length > 1) return this.#refuse('one-handle', 'one handle per request', ctx)
     if (inURL.length) {
       // In the URL only as one whole query parameter, and only for a key whose site is that parameter.
@@ -527,7 +535,7 @@ export class Gate {
       ctx.approved = digest
     }
 
-    try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body) }) } catch { this.#refund(budgets, now); return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
+    try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body), ...(bodyHandles ? { body_handles: bodyHandles } : {}) }) } catch { this.#refund(budgets, now); return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
     // A request that carries a value asks for the whole response: with Range, a reflecting upstream could hand the
     // value back a few bytes at a time, no piece holding a form the scrub knows.
     const kept = req.headers.filter(([h]) => !/^sti-/i.test(h) && !/^(range|if-range)$/i.test(h))

@@ -250,3 +250,23 @@ binding suite is 10 cases; this implementation passes all 10.
 - `FuzzListedRefusal` checks the program rules against the reference through `conformance/oracle.mjs` (op
   `listed`). It found the two folding differences (`ſ` and the Kelvin sign); both implementations now fold case in
   ASCII only.
+
+## Seventh round (2026-10-29, SPEC 16.12)
+
+The program rules against the real programs (MariaDB 10.11, psql 16, sqlite3 3.45, gh 2.89, AWS CLI 1.46, git
+2.43), end to end through this runner and the reference. Each fix had a case that failed here first.
+
+- mysql client commands count at the start of any line, and `delimiter` and `\d` are refused (`mysqlMeta`).
+- `ruleName`: the file `mariadb` gets mysql's rules.
+- psql refuses `\getenv`, `\c`, `\connect` and a backquote in a meta-command (`psqlMeta1`, `psqlMeta2`).
+- gh gets `GH_CONFIG_DIR`, `GH_BROWSER` and `GH_EDITOR`, and refuses `auth`, `codespace`, `--hostname` and a jq
+  filter reading the environment (`ghJqEnv`); aws gets `HOME=/var/empty` and no config or credentials file, and
+  refuses `--profile`, `--endpoint-url`, `--ca-bundle`, `--no-verify-ssl` and their prefixes (`awsOpts`).
+- git holds a key only for `push`, `fetch`, `ls-remote` and `clone` (`gitCommands`), with five more forced pairs,
+  `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_ATTR_SOURCE` set to the empty tree. A prefix of a refused long option is
+  refused (`gitLongIn`: git takes any unambiguous prefix, and `clone --confi=` ran a filter), and after `clone` so is
+  any short cluster holding `c` or `u` (`gitCluster`). Run on real git against a local HTTP remote: a filter or hook
+  planted in the repository or in `~/.gitconfig` ran without the runner and never through it.
+- `body_handles` (`Key.PassBody`): a request whose one handle in the headers and target is a `"pass"` key's may
+  carry handles in its body; the forward line counts them. C41.
+- `FuzzListedRefusal` has seeds for each; 4 minutes in all against the reference, no difference.

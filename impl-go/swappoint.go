@@ -313,6 +313,9 @@ func (sp *SwapPoint) keyObject(k *Key) []byte {
 	if len(k.Fields) > 0 {
 		o.raw("withhold_fields", strArrayJSON(k.Fields))
 	}
+	if k.PassBody {
+		o.str("body_handles", "pass")
+	}
 	o.raw("limits", k.Policy.limitsJSON())
 	o.str("approval", approvalNames[k.Policy.Approval]).str("exposure", "E0")
 	if k.HasExp {
@@ -575,6 +578,7 @@ func (sp *SwapPoint) control(req *Request, bw *bufio.Writer, name string) {
 type rcpt struct {
 	method, host, path, consumer, name string
 	bodySHA, approved, approval        string
+	bodyHandles                        int
 	n                                  int64 // set when written
 }
 
@@ -609,6 +613,9 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 		o.str("decision", "refuse").str("code", code)
 	}
 	o.str("exposure", "E0").str("body_sha256", r.bodySHA)
+	if code == "" && r.bodyHandles > 0 {
+		o.num("body_handles", int64(r.bodyHandles))
+	}
 	if r.approved != "" {
 		o.str("approved", r.approved)
 	}
