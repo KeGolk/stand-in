@@ -10,6 +10,13 @@ export function htu(url) {
   return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${u.pathname}`
 }
 
+// The proof's htu against the URL the swap point built: scheme and host without case, the rest exactly, as written.
+const htuParts = u => /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(.*)$/s.exec(u)
+function sameHtu(claim, mine) {
+  const a = typeof claim === 'string' && htuParts(claim), b = htuParts(mine)
+  return !!a && a[1].toLowerCase() === b[1].toLowerCase() && a[2].toLowerCase() === b[2].toLowerCase() && a[3] === b[3]
+}
+
 // Stand-in's addition to RFC 9449 (after the 0.1 review): `rqh` binds the rest of the request, so a proof captured in
 // flight cannot carry another query or body. It is base64url SHA-256 of the JSON array
 // [method, path with query, hex SHA-256 of the body, Content-Type lowercased and trimmed or ""]. Content-Type is in
@@ -36,7 +43,7 @@ export class ProofChecker {
     if (thumbprint(header.jwk) !== thumbprint(holder)) throw new Error('DPoP key is not the grant holder')
     const { claims } = verifyJWS(proof, header.jwk)
     if (claims.htm !== method.toUpperCase()) throw new Error('DPoP proof is for another method')
-    if (claims.htu !== htu(url)) throw new Error('DPoP proof is for another URL')
+    if (!sameHtu(claims.htu, htu(url))) throw new Error('DPoP proof is for another URL')
     if (claims.ath !== sha256u(chain)) throw new Error('DPoP proof is for another grant')
     if (claims.rqh !== requestHash(method, url, body, contentType)) throw new Error('DPoP proof is for another query, body or content type')
     if (typeof claims.iat !== 'number' || Math.abs(now - claims.iat) > this.window) throw new Error('DPoP proof too old or from the future')

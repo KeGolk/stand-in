@@ -1,7 +1,7 @@
 // Use grants (Stand-in section 5.3): what a consumer far from the custodian may do with a key, as RFC 9396
 // authorization_details of type "secret_use", in an ES256 JWS bound to the holder's key. A holder can narrow a grant
 // offline for a sub-agent (the shape of draft-niyikiza-oauth-attenuating-agent-tokens); it can never widen one.
-import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u } from './jose.mjs'
+import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u, publicKey } from './jose.mjs'
 import { randomUUID } from 'node:crypto'
 
 export const TYP = 'sti-grant+jwt'
@@ -141,12 +141,13 @@ export function verifyChain(chain, { anchor, audience, revoked = new Set(), now 
     seen.add(claims.jti)
     if (claims.aud !== audience) throw new Error('grant is for another swap point')
     if (!(claims.exp > now) || !(claims.iat <= now + 60)) throw new Error('grant expired or not yet valid')
-    if (!Number.isInteger(claims.iat) || !(claims.exp - claims.iat <= 3600)) throw new Error('a grant lives an hour at most')
+    if (!Number.isInteger(claims.iat) || !Number.isInteger(claims.exp) || !(claims.exp - claims.iat <= 3600)) throw new Error('a grant lives an hour at most, in whole seconds')
     if (!claims.cnf?.jwk) throw new Error('grant is not bound to a key')
-    thumbprint(claims.cnf.jwk)
+    try { publicKey(claims.cnf.jwk) } catch { throw new Error('grant is bound to a key that is not a P-256 public key') }
     const details = (claims.authorization_details ?? []).map(detail)
     if (!parent) {
       if (claims.iss !== anchor.id || claims.depth !== 0 || claims.par) throw new Error('root grant not from this custodian')
+      if (!Number.isInteger(claims.max_depth) || claims.max_depth < 0) throw new Error('a root grant says its max_depth, a whole number of 0 or more')
     } else {
       if (claims.iss !== tpURI(parent.cnf.jwk)) throw new Error('child grant not signed by the parent holder')
       if (claims.par !== sha256u(parentInput)) throw new Error('child grant does not name its parent')

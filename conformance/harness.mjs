@@ -104,7 +104,7 @@ export class Upstream {
       // that arrive apart, then more text: a swap point that holds back too little lets most of it out before the cut.
       s.writeHead(200, { 'content-type': 'text/html' })
       const text = '<p>' + reflect(cred.split(' ').at(-1), form).toString() + '</p>' + ' '.repeat(600)
-      const step = form === 'nul-runs-wide' ? 1 << 16 : 7
+      const step = form.startsWith('nul-runs-wide') ? 1 << 16 : 7
       for (let i = 0; i < text.length; i += step) { if (!s.write(text.slice(i, i + step))) await new Promise(r => s.once('drain', r)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
@@ -208,6 +208,7 @@ function reflect(v, form) {
     // runs held back before a value's worth of characters is.
     case 'nul-runs': return [...v].join('\0'.repeat(64))
     case 'nul-runs-wide': return [...v].join('\0'.repeat(200000))
+    case 'nul-runs-wider': return [...v].join('\0'.repeat(300000))
     default: return 'unknown form'
   }
 }

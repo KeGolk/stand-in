@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 54/54, MCP 7/7, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 54/54, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 90 of 90 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 93 of 93 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
@@ -316,8 +316,8 @@ A grant is a chain of ES256 compact JWS, root first, joined by `~`, at most 5 li
 | `aud` | the swap point's audience | the same |
 | `iat`, `exp` | integers; `exp - iat` at most 3600; `exp` in the future and `iat` at most 60 s ahead of the swap point's clock | the same; `iat` not before the parent's; `exp` not after the parent's |
 | `jti` | unique string | unique string, not repeated in the chain |
-| `cnf.jwk` | the holder's P-256 public key | the child holder's key |
-| `depth`, `max_depth` | 0, chosen by the custodian | parent's `depth` + 1, the same `max_depth`, `depth` never above it |
+| `cnf.jwk` | the holder's P-256 public key, a point on the curve (any other is refused) | the child holder's key, the same |
+| `depth`, `max_depth` | `depth` 0; `max_depth` an integer of 0 or more, chosen by the custodian, and required | parent's `depth` + 1, the same `max_depth`, `depth` never above it |
 | `par` | absent | base64url SHA-256 of the parent's JWS signing input (the ASCII `header.payload`) |
 | `authorization_details` | `secret_use` details | each equal to or narrower than one of the parent's |
 
@@ -999,8 +999,10 @@ C6e overrides in PHP-mangled names, deep JSON and UTF-16, compressed and non-UTF
 hours and key expiry; C9 sixteen reflected forms for two values, one holding `/`, `+` and `=`; C9s a streamed body
 with the value split across chunks; C9p zero-padded entities, whole and streamed in 16-character pieces; C9g no
 `Range` upstream; C9r redirects and `STI-Notice`; C10 grants and proofs (replay,
-wrong key, other path, longer path, other grant, forged root, other audience, expired, no handle); C10d narrowing,
-widening, depth, a child older than its parent, a root over an hour, an unknown member; C10m two matching details in
+wrong key, other path, longer path, other grant, forged root, other audience, expired, no handle, the scheme and host
+in capitals taken and the path in other case refused); C10d narrowing,
+widening, depth, a child older than its parent, a root over an hour, an unknown member, a root with no `max_depth`,
+with one of -1 or 1.5, or with a fractional `exp`; C10m two matching details in
 either order; C11 approvals (digest, query,
 fields, `agent_says`, writes once, denial, timeout, remembered reads used up, another query asks again); C12 receipts
 (chain under the key, head, value-free, export, an edited export refused); C13 manifest; C14 handle syntax, checksum,
@@ -1012,7 +1014,7 @@ implementation from starting; C22 a binary body byte for byte, a value inside
 one scrubbed, a mostly-NUL body and a body of `%00` without a stall (16 MiB and 6 MiB, 4 s each); C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
 a response header name; C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a value in padded or half-escaped entities, sent 7 bytes at
-a time, or with its characters apart by runs of NUL (64 bytes, and 200,000), does not stream out before the cut, on A and on a swap point whose longest value is about three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
+a time, or with its characters apart by runs of NUL (64 bytes, 200,000 and 300,000), does not stream out before the cut, on A and on a swap point whose longest value is about three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
 `#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
 change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 41 in 7.5 made from the pattern each run, in
@@ -1480,12 +1482,28 @@ applied, and it counts as missed). The third, `stream-tail`, shrinks the window 
 C28 stopped catching it when the minted sites added two private keys to A, since a stream holds back in step with
 the longest value it holds and a 1,700-character key makes it hold back the whole of a token. C28 now runs a second
 time on a swap point whose longest value is about three times the reflected one, where the reference lets a widely
-spread value out a character or two before the cut and the mutant lets out 25.
+spread value out a character or two before the cut and the mutant lets out 25. That depended on how the bytes
+arrived (one full check in two missed it under load), so C28 also spreads a value over runs of 300,000 NULs, where
+the reference lets out at most three characters and the mutant all 35, on both swap points, in every run so far.
 
 `body_handles` (5.3, 7.4 step 3), asked for by the Hushporter session: Claude Code sends its whole transcript back
 each turn, so once its Bash tool ran `env`, the handle of its own API key was in every later request's body and each
 was refused. Both implementations take the member; C41 holds it, and the mutant `body-handles` (handles in a body
 passed for any key) is caught. 90 of 90 mutants caught; HTTP 54 of 54 on both.
+
+### 16.13 Grants, from the GateCore port (2026-10-29)
+
+Hushporter's Swift port of the grant and proof checks verified the reference's own chains and proofs byte for byte,
+and refused more in four places, each where this text already said so. The reference was the one wrong:
+
+| Finding | Fix |
+| --- | --- |
+| The reference compared a proof's `htu` to its own URL as one string, so a proof that wrote the scheme and host in capitals was refused, though 7.2 compares them without case | Scheme and host compared without case, the rest exactly. C10 failed on the reference first (Go already passed); mutant `htu-case` |
+| A root grant with no `max_depth` was taken, and its chain could then go as deep as the five-link limit allows | A root needs an integer `max_depth` of 0 or more (5.4 now says so). C10d; mutant `root-depth` |
+| A fractional `exp` was taken; 5.4 says `iat` and `exp` are integers | Refused. C10d; mutant `exp-integer` |
+| `cnf.jwk` was checked for its members only, not as a point on P-256 | Imported when the chain is verified, so a key off the curve is refused there. A proof by such a key never verified, so no case can tell the two apart from outside |
+
+93 of 93 mutants caught.
 
 ## Appendix A. Wire examples
 

@@ -90,6 +90,9 @@ mutate mint-token     mint.mjs  's/export const TOKEN = .*/export const TOKEN = 
 mutate mint-pem       mint.mjs  's/if \(PEM_KEY\.has\(m\.kind\)\) \{/if (false) {/'
 mutate mint-url       mint.mjs  's/!s\.includes\(.#.\) && //'
 mutate body-handles     gate.mjs  's/if \(!one \|\| this/if (false \&\& this/'
+mutate htu-case        dpop.mjs  's/if \(!sameHtu\(claims\.htu, htu\(url\)\)\)/if (claims.htu !== htu(url))/'
+mutate root-depth      grant.mjs 's/^      if \(!Number\.isInteger\(claims\.max_depth\).*\n//m'
+mutate exp-integer     grant.mjs 's/ \|\| !Number\.isInteger\(claims\.exp\)//'
 suite=cli
 mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'
 mutate run-path          runner.mjs 's/k\.programs\.find\(x => x\.path === p\.real\)/k.programs.find(x => basename(x.path) === basename(p.real))/'

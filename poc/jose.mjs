@@ -20,7 +20,8 @@ export function thumbprint(jwk) {
 // Importing a JWK costs more than the signature check it serves, and the same few keys (the custodian, each holder)
 // sign everything, so imported keys are kept, by thumbprint, up to 1024 of them.
 const KEYS = new Map()
-function publicKey(jwk) {
+// Also how a key is checked to be a point on P-256: one that is not does not import.
+export function publicKey(jwk) {
   const id = thumbprint(jwk)
   let key = KEYS.get(id)
   if (!key) {

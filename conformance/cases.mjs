@@ -5,8 +5,8 @@ import { randomBytes, generateKeyPairSync, createPublicKey, createVerify } from 
 import { gzipSync } from 'node:zlib'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { issue, derive } from '../poc/grant.mjs'
-import { prove } from '../poc/dpop.mjs'
-import { newKey, signJWS, peekJWS } from '../poc/jose.mjs'
+import { prove, requestHash } from '../poc/dpop.mjs'
+import { newKey, signJWS, peekJWS, sha256u } from '../poc/jose.mjs'
 import { signApproval } from '../poc/approve.mjs'
 import { mint, find } from '../poc/handle.mjs'
 import { verify, verifyExport } from '../poc/receipts.mjs'
@@ -320,6 +320,12 @@ export function cases(ctx) {
       check((await remote(A, { chain: elsewhere, key: g.key })).refusal === 'consumer-proof', 'a grant for another swap point was accepted')
       const old = root({ now: Date.now() / 1000 - 4000, ttl: 3600 })
       check((await remote(A, old)).refusal === 'consumer-proof', 'an expired grant was accepted')
+      // Scheme and host compare without case, the rest exactly (7.2), and the proof names the URL as its signer wrote it.
+      const as = u => signJWS({ typ: 'dpop+jwt', jwk: g.key.jwk }, { htm: 'GET', htu: u, rqh: requestHash('GET', u), iat: Math.floor(Date.now() / 1000), jti: randomBytes(16).toString('hex'), ath: sha256u(g.chain) }, g.key.privateKey)
+      const loud = A.publicURL.replace(/^[a-z]+:\/\/[^/]+/, m => m.toUpperCase())
+      const upper = await remote(A, { ...g, proof: as(`${loud}/grant.example.com/v1/items`) })
+      check(upper.status === 200, `a proof with the scheme and host in capitals was refused: ${upper.status} ${upper.refusal ?? ''}`)
+      check((await remote(A, { ...g, proof: as(`${A.publicURL}/Grant.example.com/v1/items`) })).refusal === 'consumer-proof', 'a proof with the path in other case was accepted')
       const none = await A.call('GET', '/grant.example.com/v1/items', { headers: { 'sti-grant': g.chain, dpop: prove({ key: g.key, method: 'GET', url: `${A.publicURL}/grant.example.com/v1/items`, chain: g.chain }) } })
       check(none.refusal === 'out-of-grant', `a remote request without a handle: ${none.status} ${none.refusal}`)
     }],
@@ -340,6 +346,12 @@ export function cases(ctx) {
       check((await remote(A, { chain: long, key: g.key })).refusal === 'consumer-proof', 'a root living over an hour was accepted')
       const unknown = signJWS({ typ: 'sti-grant+jwt' }, { iss: custodian.id, sub: 'x', aud: A.audience, iat: now, exp: now + 600, jti: 'unk', cnf: { jwk: g.key.jwk }, depth: 0, max_depth: 2, authorization_details: [{ type: 'secret_use', ...GRANT, widen_me: true }] }, custodian.privateKey)
       check((await remote(A, { chain: unknown, key: g.key })).refusal === 'consumer-proof', 'a detail with an unknown member was accepted')
+      // A root says how deep its chain may go, as a whole number; exp is a whole number too (5.4).
+      const claims = { iss: custodian.id, sub: 'x', aud: A.audience, iat: now, exp: now + 600, cnf: { jwk: g.key.jwk }, depth: 0, max_depth: 2, authorization_details: [{ type: 'secret_use', ...GRANT }] }
+      for (const [what, c] of [['no max_depth', { max_depth: undefined }], ['a max_depth of -1', { max_depth: -1 }], ['a max_depth of 1.5', { max_depth: 1.5 }], ['an exp of a fraction', { exp: now + 600.5 }]]) {
+        const bad = signJWS({ typ: 'sti-grant+jwt' }, { ...claims, ...c, jti: `bad-${what.replace(/\W/g, '')}` }, custodian.privateKey)
+        check((await remote(A, { chain: bad, key: g.key })).refusal === 'consumer-proof', `a root with ${what} was accepted`)
+      }
     }],
     ['C11', 'approval: bound to the digest, query included; a write once; remembered reads scoped and used up; denial and timeout', async () => {
       const w = await A.handle('WRITE_KEY')
@@ -648,7 +660,7 @@ export function cases(ctx) {
       const S = await ctx.fresh('S', { keys: [key, long] })
       try {
         for (const [inst, name, v] of [[A, 'GITHUB_TOKEN', ctx.values.GITHUB_TOKEN], [S, 'STREAM_KEY', key.value]]) {
-          for (const form of ['padded-entities', 'half-entities', 'half-percent', 'half-unicode', 'nul-runs', 'nul-runs-wide']) {
+          for (const form of ['padded-entities', 'half-entities', 'half-percent', 'half-unicode', 'nul-runs', 'nul-runs-wide', 'nul-runs-wider']) {
             // Read off the socket, so what arrived before a cut counts too.
             const r = await raw(inst.url, `GET /api.github.com/repos/kegolk/stream-encoded?form=${form} HTTP/1.1`, [`Authorization: Bearer ${await inst.handle(name)}`])
             const n = longestRun(rawBody(r.text), v)
