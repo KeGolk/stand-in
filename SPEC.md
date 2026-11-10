@@ -15,7 +15,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | `selftest.sh` shows every broken copy of the reference failing | Met: 101 of 101 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Pending: needs macOS; a gap report comes first |
+| Hushporter's gate runs the suite | In progress: 0.4.60 passes HTTP 51/56, MCP 6/7, run binding 9/10; three items left (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -1090,26 +1090,23 @@ grants and proofs, P4 3000 random values in random surroundings.
 
 ## 12. Relationship to Hushporter today
 
-| Stand-in | Hushporter 0.4.50 | Change needed |
+Hushporter is the product implementation; its gate is GateCore, in Swift. The row-by-row gap list made against
+Hushporter 0.4.50 on 2026-10-28 (decision order, refusals, discovery, receipts, grants and DPoP, query, SigV4, minted
+and Basic sites, `deny_paths`, `withhold_fields`, the 41 credential shapes, upgrades, egress) is in this file's history;
+the suite now stands in for it.
+
+Hushporter 0.4.60 (branch `stand-in-6` at `58d2bc6`, built, not yet installed), run on the Mac against the suite at
+`cb5e031` on 2026-10-29: HTTP 51 of 56, MCP 6 of 7, run binding 9 of 10, and every leak check line 0 hits with its
+positive control found. What is left:
+
+| Left | Cases | Where |
 | --- | --- | --- |
-| Handle `sti1_` with check | `hp_NAME_<24>`, no check | Accept both; mint `sti1_` |
-| Header and query sites | `header`, `format`, `placeholderPrefix` | Rename; add query sites |
-| `secret_use` detail | `hosts`, `methods`, `pathPrefixes`, `perMinute`, `quota`, `hours`, `expiresAt`, `approve` | Map; segment scopes |
-| Grant chain plus DPoP | Relay consumer tokens (S15), DPoP by thumbprint (S20) | Issue grants with `sub`; exact `htu`; `ath`; `rqh` |
-| Decision order | Close, with the review findings below | Run the suite against the gate on the Mac |
-| Refusals | Status plus free text | `STI-Refusal` and the problem body |
-| Discovery | `manifest.json` in the state folder | Serve `/.well-known/stand-in` |
-| Receipts | Vault audit keyed with a head (S18); gate `audit.log` not chained | Give the gate log the S18 design |
-| Review cases | Read against GateCore on 2026-10-28: method override only with a method scope, query missing from the card and remembered scope, prefix scopes and `..;`, no HTML or UTF-16 scrub forms; exact target and literal insert probably fine | Being fixed with failing-first tests in the hardening thread |
-| Exposure class | Implicit | State it in `list_keys` and receipts |
-| Credentials in responses (G9) | Not cut | The 7.5 shapes, credential headers and PEM rule, in `Scrubber` |
-| Notice lines | None | Write them after the response, in the gate's chained log |
-| Upgrade | Not checked | `bad-request` (7.4 step 2) |
-| Egress (7.7) | URLSession with default trust | Check that no system or environment proxy applies (`connectionProxyDictionary` empty) and no extra trust root is read |
-| `deny_paths` (5.3) | None | Segment match after percent-decoding, `;` cut and ASCII lowering, `*` as a whole segment; a plain path required; narrowing by coverage (5.4) |
-| `withhold_fields` (7.5) | None | The hand scanner of 7.5 over each body, after the scrub, held back across chunks; `credential-withheld` in the notice line |
-| SigV4 site (5.2) | Keys sent as headers only | Check the agent's Authorization shape and target, drop its date, payload hash and token, sign again with the real key (the botocore vectors in `poc/test/sigv4-vectors.json`) |
-| Credential shapes (7.5) | Not cut | All 41, in the order of `poc/scrub.mjs`, none longer than 256 |
+| The approval card and signed approvals (section 8, 8.1): digest-bound card, whole target, `agent_says`, one card per consumer and key, remembered reads, device keys | C10m, C11, C16, the C20 card, C25 | Hushporter item 8; a sample of the card for Ivan first |
+| SigV4 through the MCP binding's `http_request` | M7 | GateCore MCP |
+| A value spread with NULs in a run's output: withheld with the notice, not marked out | X1 | Run binding scrub |
+
+GateCore is stricter than the reference on grants in places this text allows (16.13). The row "Hushporter's gate runs
+the suite" in section 0 is met when all three are closed.
 
 ## 13. Versioning
 
