@@ -15,7 +15,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | `selftest.sh` shows every broken copy of the reference failing | Met: 101 of 101 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | In progress: 0.4.60 passes HTTP 51/56, MCP 6/7, run binding 9/10; three items left (section 12) |
+| Hushporter's gate runs the suite | Met: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10 (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -1095,18 +1095,13 @@ Hushporter 0.4.50 on 2026-10-28 (decision order, refusals, discovery, receipts, 
 and Basic sites, `deny_paths`, `withhold_fields`, the 41 credential shapes, upgrades, egress) is in this file's history;
 the suite now stands in for it.
 
-Hushporter 0.4.60 (branch `stand-in-6` at `58d2bc6`, built, not yet installed), run on the Mac against the suite at
-`cb5e031` on 2026-10-29: HTTP 51 of 56, MCP 6 of 7, run binding 9 of 10, and every leak check line 0 hits with its
-positive control found. What is left:
+Hushporter 0.4.61 (`53f3f26`, installed 2026-11-11) passes the whole suite on the Mac: HTTP 56 of 56, MCP 7 of 7, run
+binding 10 of 10, with every leak check line 0 hits and its positive control found (its local CI run
+`local-ci-20261111-0039`). The three items 0.4.60 had left are closed: the approval card and signed approvals
+(section 8, 8.1; C10m, C11, C16, the C20 card, C25), SigV4 through the MCP binding's `http_request` (M7), and a value
+spread with NULs in a run's output, now withheld with the notice (X1).
 
-| Left | Cases | Where |
-| --- | --- | --- |
-| The approval card and signed approvals (section 8, 8.1): digest-bound card, whole target, `agent_says`, one card per consumer and key, remembered reads, device keys | C10m, C11, C16, the C20 card, C25 | Hushporter item 8; a sample of the card for Ivan first |
-| SigV4 through the MCP binding's `http_request` | M7 | GateCore MCP |
-| A value spread with NULs in a run's output: withheld with the notice, not marked out | X1 | Run binding scrub |
-
-GateCore is stricter than the reference on grants in places this text allows (16.13). The row "Hushporter's gate runs
-the suite" in section 0 is met when all three are closed.
+GateCore is stricter than the reference on grants in places this text allows (16.13).
 
 ## 13. Versioning
 
@@ -1571,6 +1566,13 @@ GateCore's port found that its header lane took a SigV4 key's handle as `Authori
 secret access key as a bearer token. C37 already refused that one shape, but no case tried every key whose site
 the swap point computes in every other shape. C43 does, for SigV4, Basic and minted keys. Both implementations
 refuse each shape, and the mutant `sigv4-shape` is caught. 101 of 101 mutants caught; HTTP 56 of 56 on both.
+
+### 16.15 Daily reviews (from 2026-11-10)
+
+A scheduled review runs `check.sh` each day and probes both implementations; a day that finds nothing adds no line.
+
+- 2026-11-11: check green on main `8d3fccb`. Hushporter 0.4.61 passes the whole suite (section 12), so the last row
+  of section 0 is met.
 
 ## Appendix A. Wire examples
 
