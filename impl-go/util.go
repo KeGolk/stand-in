@@ -87,6 +87,22 @@ func jsString(s string) string {
 	return b.String()
 }
 
+// fieldText is a header value as every implementation reads it (section 5): spaces
+// and tabs removed at each end, A to Z folded. Not strings.TrimSpace or ToLower:
+// they take other spaces and fold non-ASCII letters, which a reader of Latin-1
+// does not.
+func fieldText(v string) string { return asciiLower(strings.Trim(v, " \t")) }
+
+// latin1 is a header value's bytes as characters, one each, for hashing in JSON
+// the way an implementation that reads headers as Latin-1 does.
+func latin1(v string) string {
+	r := make([]rune, len(v))
+	for i := 0; i < len(v); i++ {
+		r[i] = rune(v[i])
+	}
+	return string(r)
+}
+
 func jsArray(ss ...string) string {
 	parts := make([]string, len(ss))
 	for i, s := range ss {

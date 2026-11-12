@@ -57,7 +57,7 @@ func gunzipped(req *Request, max int64) []byte {
 	for _, h := range req.Headers {
 		if strings.EqualFold(h.Name, "Content-Encoding") {
 			n++
-			ok = strings.ToLower(strings.TrimSpace(h.Value)) == "gzip"
+			ok = fieldText(h.Value) == "gzip"
 		}
 	}
 	b := req.Body

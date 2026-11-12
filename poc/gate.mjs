@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { inflateRawSync, crc32 } from 'node:zlib'
 import { find, mint } from './handle.mjs'
 import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
-import { ProofChecker } from './dpop.mjs'
+import { ProofChecker, fieldText } from './dpop.mjs'
 import { verifyJWS, newKey, thumbprint } from './jose.mjs'
 import { Scrubber, FIELD_NAME } from './scrub.mjs'
 import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
@@ -104,10 +104,12 @@ export function overridesMethod(headers, path, body) {
 // The checks read the body as UTF-8. A body the upstream would read another way (compressed, or in another charset)
 // could hide an override or a handle from them, so a request that carries a handle may not have one.
 function encodedBody(headers) {
-  const get = n => headers.filter(([h]) => h.toLowerCase() === n).map(([, v]) => String(v).trim().toLowerCase())
-  if (get('content-encoding').some(v => v !== '' && v !== 'identity')) return true
-  const cs = get('content-type').map(v => v.match(/;\s*charset\s*=\s*"?([^";\s]+)/)?.[1]).filter(Boolean)
-  return cs.some(c => !['utf-8', 'utf8', 'us-ascii'].includes(c))
+  // Every member of every Content-Encoding, and every charset parameter of every Content-Type: an upstream may read
+  // any one of them.
+  const get = n => headers.filter(([h]) => h.toLowerCase() === n).map(([, v]) => String(v))
+  if (get('content-encoding').some(v => v.split(',').map(fieldText).some(c => c !== '' && c !== 'identity'))) return true
+  const cs = get('content-type').flatMap(v => v.split(';').slice(1).map(p => p.split(/=(.*)/s)).filter(([k]) => fieldText(k) === 'charset'))
+  return cs.some(([, c = '']) => !['utf-8', 'utf8', 'us-ascii'].includes(fieldText(c).replace(/^"+|"+$/g, '')))
 }
 
 // A Basic credential is searched as what it decodes to (section 7.4 step 3): git and curl send a handle that way.
@@ -124,7 +126,7 @@ const basicOf = (user, secret) => 'Basic ' + Buffer.from(`${user}:${secret}`, 'u
 // optional header field (as git writes it), its CRC and size right, nothing after it, and at most `max` bytes: what
 // comes after a member, or a second one, some upstreams read and others drop, so the checks could not read it as all do.
 export function gunzipped(headers, body, max) {
-  const ce = headers.filter(([h]) => h.toLowerCase() === 'content-encoding').map(([, v]) => String(v).trim().toLowerCase())
+  const ce = headers.filter(([h]) => h.toLowerCase() === 'content-encoding').map(([, v]) => fieldText(v))
   if (ce.length !== 1 || ce[0] !== 'gzip') return null
   if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b || body[2] !== 8 || body[3] !== 0) return null
   try {
@@ -499,7 +501,9 @@ export class Gate {
       if (!m || m[1] !== k.handle || m[3] !== region || m[4] !== service) return this.#refuse('site-shape', `Authorization must be AWS4-HMAC-SHA256 with the handle as the access key id, for ${region} and ${service}`, ctx)
       if (req.headers.filter(([x]) => x.toLowerCase() === 'authorization').length !== 1) return this.#refuse('site-shape', 'Authorization is sent more than once', ctx)
       if (req.headers.some(([x]) => x.toLowerCase() === 'x-amz-security-token')) return this.#refuse('site-shape', 'no session token: the swap point signs with its own key', ctx)
-      if (req.headers.some(([x, v]) => x.toLowerCase() === 'x-amz-content-sha256' && /^streaming-/i.test(v.trim()))) return this.#refuse('encoded-body', 'a chunk-signed body cannot be signed again; send the body whole', ctx)
+      if (req.headers.some(([x, v]) => x.toLowerCase() === 'x-amz-content-sha256' && /^streaming-/i.test(fieldText(v)))) return this.#refuse('encoded-body', 'a chunk-signed body cannot be signed again; send the body whole', ctx)
+      // AWS reads a signed header as ASCII (S3 metadata too): a byte past it is trimmed and hashed one way here, another there.
+      if (req.headers.some(([x, v]) => /^(?:x-amz-|content-type$|content-md5$)/i.test(x) && /[^\t\x20-\x7e]/.test(v))) return this.#refuse('site-shape', 'a header the swap point signs holds printable ASCII only', ctx)
       if (!canonicalTarget(req.path)) return this.#refuse('site-shape', 'a SigV4 target is URI-encoded as AWS reads it: letters, digits and -._~ plain, every other byte %XX in upper case', ctx)
       if ((req.path.split(/\?(.*)/s)[1] ?? '').split('&').some(x => QUERY_AUTH.test(x.split('=')[0]))) return this.#refuse('site-shape', 'a SigV4 request is signed in Authorization only, never in the query (no presigned URL)', ctx)
     } else if (k.site.basic) {

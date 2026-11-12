@@ -9,13 +9,13 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 56/56, MCP 7/7, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 56/56, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 57/57, MCP 7/7, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 57/57, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 101 of 101 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 105 of 105 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10 (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 (2026-11-12) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -146,6 +146,9 @@ the value, and side channels in response timing or size.
 Encodings used throughout: base64url is RFC 4648 section 5 with no padding. "SHA-256 hex" is lowercase hex. JSON
 arrays that are hashed are serialised with no whitespace and strings escaped as ECMAScript `JSON.stringify` does;
 for arrays of strings that is the same byte string as JCS (RFC 8785). Times are integer seconds since the epoch.
+A header value is its bytes, each read as one Latin-1 character (HTTP allows bytes past ASCII in a value): "trimmed"
+removes spaces and tabs at each end and nothing else, and "lowercased" folds `A` to `Z` only. A trim or a case fold
+that also takes a no-break space or a Latin-1 capital would read one header two ways (16.15).
 
 ### 5.1 Handle
 
@@ -262,7 +265,9 @@ with the access key id and the value over `host`, `content-type`, `content-md5` 
 sends. The canonical request is the AWS one: the method; the path as sent for `s3`, encoded once more for any other
 service; the query parameters sorted by name then value, a name without `=` written `name=`; each signed header
 lowercased with its value trimmed and inner white space folded to one space, several values joined by `,`; the
-signed header names; the hex SHA-256 of the body. The vectors in `poc/test/sigv4-vectors.json` come from botocore
+signed header names; the hex SHA-256 of the body. A header it would sign whose value holds a byte other than a tab
+or printable ASCII is refused (`site-shape`): AWS reads signed headers as ASCII (S3 metadata too), and the trim and
+the hash of any other byte differ between stacks. The vectors in `poc/test/sigv4-vectors.json` come from botocore
 1.35.0, and both implementations give its signatures for them.
 
 A Basic site is the whole site too: `{"basic": {"username": "x-access-token"}}`, for HTTP Basic login (RFC 7617),
@@ -484,7 +489,7 @@ The proof (RFC 9449) MUST be signed by the leaf's `cnf.jwk`, carry that key in i
   JSON array `[method, path and query of the proof URL, SHA-256 hex of the body, Content-Type]`. The proof URL is
   the public URL, `/`, the host and the target, so its path is the public URL's path (often empty), then `/{host}`,
   then the target's path. Content-Type is the header's value, trimmed
-  and lowercased, or `""` when absent. Other headers stay unbound: SDKs add their own, and the swap point sets the
+  and lowercased (section 5), or `""` when absent; its Latin-1 characters go into the JSON as UTF-8. Other headers stay unbound: SDKs add their own, and the swap point sets the
   one that matters.
 
 A remote request without a handle is refused (`out-of-grant`): a swap point is never an open proxy.
@@ -556,8 +561,9 @@ writes a receipt (section 9).
 6. Scope. When the key has paths or deny paths, or the request is remote, the path must be plain: no dot segment in any spelling
    (`.`, `..`, and `..;`, which Tomcat and Spring read as `..`), no `%2e`, `%2f`, `%5c` or `%25` in any case, no `//`
    (`path-not-plain`). Then the key's methods (`out-of-scope`).
-7. Body encoding, on every request that carries a handle: refuse a `Content-Encoding` other than `identity`, and a
-   `Content-Type` charset other than `utf-8`, `utf8` or `us-ascii` in any case (`encoded-body`). The checks read the body as UTF-8; a body the
+7. Body encoding, on every request that carries a handle: refuse a `Content-Encoding` member other than `identity`
+   (empty members aside), and a `Content-Type` charset other than `utf-8`, `utf8` or `us-ascii` in any case, every
+   `charset` parameter counted, its value trimmed of quotes too (`encoded-body`). The checks read the body as UTF-8; a body the
    upstream would read another way could hide what they look for. On a Basic site, one `Content-Encoding: gzip` is
    taken when the body is a gzip member step 3 reads (`encoded-body` otherwise); the checks of this step then read
    what it decompresses to, and the body goes upstream as it was sent.
@@ -1071,7 +1077,11 @@ method override inside a gzip body, gzip that does not decompress, gzip twice, t
 bytes, a member with a file name, and gzip on a header site; `Proxy-Authorization` never sent on; the manifest site;
 and six bad sites or values that stop the start; C43 the handle of a SigV4, a Basic and two minted keys in
 every shape but its own (Bearer, bare, `token`, another header, Basic, SigV4, the query) refused `site-shape` or
-`handle-outside-site`, with nothing reaching the upstream or a token endpoint; R4 targets
+`handle-outside-site`, with nothing reaching the upstream or a token endpoint; C44 header values read as bytes: a
+`Content-Encoding` of `identity` and a no-break space, a second or an empty charset, a charset and a no-break space,
+and `gzip` and a no-break space on a Basic site refused `encoded-body`; `identity, identity`, `Charset="UTF-8"` and
+`GZIP` forwarded; `rqh` over a Latin-1 capital and a no-break space in Content-Type; a no-break space in a signed
+Content-Type and a Latin-1 letter in S3 metadata refused `site-shape`; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1100,6 +1110,9 @@ binding 10 of 10, with every leak check line 0 hits and its positive control fou
 `local-ci-20261111-0039`). The three items 0.4.60 had left are closed: the approval card and signed approvals
 (section 8, 8.1; C10m, C11, C16, the C20 card, C25), SigV4 through the MCP binding's `http_request` (M7), and a value
 spread with NULs in a run's output, now withheld with the notice (X1).
+
+C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh` and SigV4 signing. It has not run
+on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1573,6 +1586,17 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
 
 - 2026-11-11: check green on main `8d3fccb`. Hushporter 0.4.61 passes the whole suite (section 12), so the last row
   of section 0 is met.
+- 2026-11-12: header values were read two ways. HTTP allows bytes past ASCII in a value, and both stacks pass them
+  on. The reference trimmed with `String.trim` (which takes a no-break space, `0xA0`) and folded with
+  `toLowerCase` (Latin-1 capitals too); Go trimmed with `strings.TrimSpace` and folded with `strings.ToLower`, which
+  do neither to a lone byte, and hashed such a byte in `rqh` as U+FFFD. So `Content-Encoding: identity` and a
+  no-break space was forwarded by one and refused by the other, `gzip` and one was read on a Basic site by one only,
+  and a proof over a Content-Type with a Latin-1 capital was refused by Go. Step 7 read charsets two ways too: the
+  reference took only the first `charset` and skipped an empty one, Go every one. And a SigV4 site signed such a
+  header differently, so S3 would have seen two signatures (the fuzzer found this once it drew the values). Fixed
+  the same way in both (section 5, 5.2, 7.4 step 7), with a signed header past ASCII refused. C44 failed on both
+  first; mutants `field-text`, `every-charset`, `every-coding` and `sigv4-ascii`; the fuzzer now draws these values.
+  105 of 105 mutants caught; HTTP 57 of 57 on both.
 
 ## Appendix A. Wire examples
 

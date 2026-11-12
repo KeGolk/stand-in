@@ -165,7 +165,9 @@ function generate() {
   const second = pick(names)
   // Drawn here, once, so both sides get the same request.
   const basicAt = [pick(['x-token', 'Proxy-Authorization', 'authorization']), pick(['Basic ', 'basic  ', 'BASIC\t']), pick(['x-access-token', 'u', ''])]
-  const coding = pick(['gzip', 'gzip', ' GZIP', 'x-gzip'])
+  const coding = pick(['gzip', 'gzip', ' GZIP', 'x-gzip', 'gzip\xa0'])
+  // Header values as bytes (16.15): a no-break space, a Latin-1 capital, a second or empty charset.
+  const jsonType = pick(['application/json', 'application/json', 'Application/JSON; x=\xc0', 'application/json\xa0', 'application/json; charset=utf-8; charset=utf-16le', 'application/json; charset=', 'application/json; Charset="UTF-8"'])
   const remote = rnd() < 0.4 ? remoteSetup(name) : null, fault = clean ? 'ok' : pick(proofFaults)
   return side => {
     const ks = side === 'R' ? kR : kO, k = ks[name]
@@ -186,7 +188,7 @@ function generate() {
     if (where === 'bad-check') { const s = siteHeader(hv.slice(0, -1) + (hv.at(-1) === 'A' ? 'B' : 'A')); if (s) h.push(s) }
     if (where === 'space') { const s = siteHeader(` ${hv} `); if (s) h.push(s) }
     if (ov) h.push(ov)
-    if (bodyKind === 'json') { body = Buffer.from('{"a":1}'); type = 'application/json' }
+    if (bodyKind === 'json') { body = Buffer.from('{"a":1}'); type = jsonType }
     if (bodyKind === 'json-method') { body = Buffer.from('{"_method":"DELETE"}'); type = 'application/json' }
     if (bodyKind === 'form-method') { body = Buffer.from('a=1&_method=delete'); type = 'application/x-www-form-urlencoded' }
     if (bodyKind === 'multipart-method') { body = Buffer.from('--b\r\ncontent-disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--\r\n'); type = 'multipart/form-data; boundary=b' }

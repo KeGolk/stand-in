@@ -278,7 +278,7 @@ func (sp *SwapPoint) relayManifestProof(req *Request) (map[string]bool, *refusal
 	path, _, _ := strings.Cut(req.Target, "?")
 	ct, _ := req.get("Content-Type")
 	in := proofInput{proof: proof, method: "GET", htu: sp.cfg.Audience + path, grant: grant,
-		rqh: sha256b64u([]byte(jsArray("GET", audPath+req.Target, sha256hex(nil), strings.ToLower(strings.TrimSpace(ct)))))}
+		rqh: sha256b64u([]byte(jsArray("GET", audPath+req.Target, sha256hex(nil), latin1(fieldText(ct)))))}
 	leaf := links[len(links)-1]
 	jti, err := checkProof(in, leaf, now)
 	if err != nil {

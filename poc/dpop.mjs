@@ -19,12 +19,17 @@ function sameHtu(claim, mine) {
 
 // Stand-in's addition to RFC 9449 (after the 0.1 review): `rqh` binds the rest of the request, so a proof captured in
 // flight cannot carry another query or body. It is base64url SHA-256 of the JSON array
-// [method, path with query, hex SHA-256 of the body, Content-Type lowercased and trimmed or ""]. Content-Type is in
+// [method, path with query, hex SHA-256 of the body, Content-Type as `fieldText` reads it, or ""]. Content-Type is in
 // because a server reads the same bytes differently by it; other headers stay unbound: SDKs add their own, and the
 // gate sets the one that matters.
+// A header value as every implementation reads it (section 5): its bytes as Latin-1, spaces and tabs removed at each
+// end, A to Z folded. Not String.trim or toLowerCase: they also take a no-break space and fold Latin-1 capitals,
+// which a byte-wise reader does not, so a proof or a check would read one value two ways.
+export const fieldText = v => String(v).replace(/^[ \t]+|[ \t]+$/g, '').replace(/[A-Z]+/g, c => c.toLowerCase())
+
 export function requestHash(method, url, body = Buffer.alloc(0), contentType = '') {
   const u = new URL(url)
-  return sha256u(JSON.stringify([method.toUpperCase(), u.pathname + u.search, createHash('sha256').update(body ?? Buffer.alloc(0)).digest('hex'), String(contentType).trim().toLowerCase()]))
+  return sha256u(JSON.stringify([method.toUpperCase(), u.pathname + u.search, createHash('sha256').update(body ?? Buffer.alloc(0)).digest('hex'), fieldText(contentType)]))
 }
 
 export function prove({ key, method, url, chain, body, contentType = '', now = Date.now() / 1000 }) {

@@ -1093,5 +1093,43 @@ export function cases(ctx) {
         }
       }
     }],
+    // Header values are bytes (obs-text included): every implementation trims only spaces and tabs and folds only
+    // A to Z, or a no-break space or a Latin-1 capital reads one way here and another there (16.15).
+    ['C44', 'header values are read as bytes: only spaces and tabs are trimmed and only A to Z fold, every Content-Encoding member and every charset counts, and a SigV4 site signs ASCII headers only', async () => {
+      const h = await A.handle('GITHUB_TOKEN'), hb = await A.handle('BASIC_KEY')
+      const basic = (user, secret) => 'Basic ' + Buffer.from(`${user}:${secret}`).toString('base64')
+      const gz = gzipSync('0032want 0123456789012345678901234567890123456789\n00000009done\n')
+      for (const [what, path, headers, body, code] of [
+        ['Content-Encoding identity and a no-break space', '/api.github.com/repos/kegolk/x', { ...bearer(h), 'content-encoding': 'identity\xa0' }, '{}', 'encoded-body'],
+        ['a second charset', '/api.github.com/repos/kegolk/x', { ...bearer(h), 'content-type': 'application/json; charset=utf-8; charset=utf-16le' }, '{}', 'encoded-body'],
+        ['an empty charset', '/api.github.com/repos/kegolk/x', { ...bearer(h), 'content-type': 'application/json; charset=' }, '{}', 'encoded-body'],
+        ['a charset and a no-break space', '/api.github.com/repos/kegolk/x', { ...bearer(h), 'content-type': 'application/json; charset=utf-8\xa0' }, '{}', 'encoded-body'],
+        ['gzip and a no-break space on a Basic site', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', hb), 'content-encoding': 'gzip\xa0' }, gz, 'encoded-body'],
+        ['identity twice', '/api.github.com/repos/kegolk/x', { ...bearer(h), 'content-encoding': 'identity, identity' }, '{}', 200],
+        ['a quoted charset in capitals', '/api.github.com/repos/kegolk/x', { ...bearer(h), 'content-type': 'application/json; Charset="UTF-8"' }, '{}', 200],
+        ['GZIP in capitals on a Basic site', '/git.example.com/o/r.git/git-upload-pack', { authorization: basic('x-access-token', hb), 'content-encoding': 'GZIP' }, gz, 200]]) {
+        up.clear()
+        const r = await A.call('POST', path, { headers, body })
+        if (code === 200) check(r.status === 200 && up.seen.length === 1, `${what}: got ${r.status} ${r.refusal ?? ''}`)
+        else check(r.refusal === code && !up.seen.length, `${what}: got ${r.status} ${r.refusal ?? ''}, not ${code}`)
+      }
+      // rqh binds Content-Type trimmed of spaces and tabs and folded in A to Z only, the same bytes on both sides.
+      const g = root()
+      for (const [what, type, proofType, ok] of [
+        ['a Latin-1 capital in the type', 'application/json; x=\xc0', 'application/json; x=\xc0', true],
+        ['the proof folds a Latin-1 capital', 'application/json; x=\xc0', 'application/json; x=\xe0', false],
+        ['a no-break space after the type', 'application/json\xa0', 'application/json', false],
+        ['the type in capitals', 'Application/JSON', 'application/json', true]]) {
+        const r = await remote(A, { ...g, method: 'POST', body: '{"t":"ok"}', type, proofType })
+        check(ok ? r.status === 200 : r.refusal === 'consumer-proof', `${what}: got ${r.status} ${r.refusal ?? ''}`)
+      }
+      // A SigV4 site signs Content-Type and x-amz-* as AWS reads them, in ASCII: any other byte is refused.
+      const s3 = await A.handle('AWS_S3'), v4 = { authorization: `AWS4-HMAC-SHA256 Credential=${s3}/20261029/eu-central-1/s3/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}` }
+      for (const [what, headers, ok] of [['a no-break space in a signed Content-Type', { 'content-type': 'application/json\xa0' }, false], ['a Latin-1 letter in S3 metadata', { 'x-amz-meta-name': 'caf\xe9' }, false], ['ASCII metadata', { 'content-type': 'Application/JSON', 'x-amz-meta-name': 'cafe' }, true]]) {
+        up.clear()
+        const r = await A.call('PUT', '/s3.eu-central-1.amazonaws.com/b/k', { headers: { ...v4, ...headers }, body: '{}' })
+        check(ok ? r.status === 200 && up.seen.length === 1 : r.refusal === 'site-shape' && !up.seen.length, `${what}: got ${r.status} ${r.refusal ?? ''}`)
+      }
+    }],
   ]
 }

@@ -404,7 +404,7 @@ func encodedBody(req *Request) bool {
 	for _, h := range req.Headers {
 		if strings.EqualFold(h.Name, "Content-Encoding") {
 			for _, c := range strings.Split(h.Value, ",") {
-				if c = strings.ToLower(strings.TrimSpace(c)); c != "" && c != "identity" {
+				if c = fieldText(c); c != "" && c != "identity" {
 					return true
 				}
 			}
@@ -412,8 +412,8 @@ func encodedBody(req *Request) bool {
 		if strings.EqualFold(h.Name, "Content-Type") {
 			for _, part := range strings.Split(h.Value, ";")[1:] {
 				k, v, _ := strings.Cut(part, "=")
-				if strings.ToLower(strings.TrimSpace(k)) == "charset" {
-					v = strings.ToLower(strings.Trim(strings.TrimSpace(v), `"`))
+				if fieldText(k) == "charset" {
+					v = strings.Trim(fieldText(v), `"`)
 					if v != "utf-8" && v != "utf8" && v != "us-ascii" {
 						return true
 					}
@@ -598,7 +598,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 			method: req.Method,
 			htu:    sp.cfg.PublicURL + "/" + h + d.pathPart,
 			grant:  grant,
-			rqh:    sha256b64u([]byte(jsArray(req.Method, sp.cfg.publicPath+"/"+h+rest, d.bodySHA, strings.ToLower(strings.TrimSpace(ct))))),
+			rqh:    sha256b64u([]byte(jsArray(req.Method, sp.cfg.publicPath+"/"+h+rest, d.bodySHA, latin1(fieldText(ct))))),
 		}
 		leaf := links[len(links)-1]
 		if proofJTI, err = checkProof(in, leaf, now); err != nil {
@@ -662,8 +662,19 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 			return 0, refuse("site-shape", "no session token: the swap point signs with its own key")
 		}
 		for _, hd := range req.Headers {
-			if strings.EqualFold(hd.Name, "x-amz-content-sha256") && strings.HasPrefix(strings.ToLower(strings.TrimSpace(hd.Value)), "streaming-") {
+			if strings.EqualFold(hd.Name, "x-amz-content-sha256") && strings.HasPrefix(fieldText(hd.Value), "streaming-") {
 				return 0, refuse("encoded-body", "a chunk-signed body cannot be signed again; send the body whole")
+			}
+		}
+		// AWS reads a signed header as ASCII (S3 metadata too): a byte past it
+		// is trimmed and hashed one way here, another there.
+		for _, hd := range req.Headers {
+			if l := asciiLower(hd.Name); strings.HasPrefix(l, "x-amz-") || l == "content-type" || l == "content-md5" {
+				for i := 0; i < len(hd.Value); i++ {
+					if c := hd.Value[i]; c != '\t' && (c < 0x20 || c > 0x7e) {
+						return 0, refuse("site-shape", "a header the swap point signs holds printable ASCII only")
+					}
+				}
 			}
 		}
 		if !canonicalTarget(d.rest) {

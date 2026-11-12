@@ -289,3 +289,13 @@ receipt and no output.
 - `FuzzTokenOf` found `parseAny` taking a stray `}` after the value (`Decoder.More` is false before a closing
   bracket; now the next token must be the end), and invalid UTF-8 in a token answer read differently from the
   reference; such an answer is now no answer in both. The two inputs stay in `testdata/fuzz/FuzzTokenOf`.
+
+## Ninth round (2026-11-12, SPEC 16.15)
+
+- `fieldText` reads a header value as section 5 says: spaces and tabs off each end, `A` to `Z` folded. It replaces
+  `strings.TrimSpace` and `strings.ToLower` in step 7 (`Content-Encoding` members, every `charset`), the gzip coding
+  of a Basic site, the `streaming-` check and `rqh`. `latin1` hashes the Content-Type's bytes in `rqh` as the
+  reference does, one character each, where `jsString` had written a lone byte past ASCII as U+FFFD.
+- A SigV4 site refuses a header it signs (`content-type`, `content-md5`, `x-amz-*`) with a byte other than a tab or
+  printable ASCII (`site-shape`); `trimAll` and the hash read such bytes differently from the reference.
+- C44 failed here first on a proof over `application/json; x=` and a Latin-1 capital (`consumer-proof`).

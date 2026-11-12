@@ -101,6 +101,10 @@ mutate basic-shape     gate.mjs  's/if \(p\.value !== basicOf/if (false \&\& p.v
 mutate proxy-auth      server.mjs 's/ \|\| \/\^proxy-authorization\$\/i\.test\(req\.rawHeaders\[i\]\)//'
 mutate proxy-forward   server.mjs 's/\|proxy-authorization\)\$\/i/)\$\/i/'
 mutate sigv4-shape     gate.mjs  's/if \(!m \|\| m\[1\] !== k\.handle/if (m \&\& m[1] !== k.handle/'
+mutate field-text      dpop.mjs  's/export const fieldText = v => .*/export const fieldText = v => String(v).trim().toLowerCase()/'
+mutate every-charset   gate.mjs  's/return cs\.some\(/return cs.slice(0, 1).some(/'
+mutate every-coding    gate.mjs  's/v\.split\(\x27,\x27\)\.map\(fieldText\)/[fieldText(v)]/'
+mutate sigv4-ascii     gate.mjs  's/ \&\& \/\[\^\\t\\x20-\\x7e\]\/\.test\(v\)/ \&\& false/'
 suite=cli
 mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'
 mutate run-path          runner.mjs 's/k\.programs\.find\(x => x\.path === p\.real\)/k.programs.find(x => basename(x.path) === basename(p.real))/'
