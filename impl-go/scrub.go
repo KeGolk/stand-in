@@ -655,7 +655,8 @@ func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 // spread over runs of NUL) is longer than any form; a tail measured in bytes
 // alone would let all but the end of such a value out before the cut.
 // Measured in what the decoded view reads, so NULs do not count, and without
-// the leading digits of an escape the cut went through. When p holds fewer
+// what is left of an escape the cut went through: an entity name's end, then
+// digits (16.15). When p holds fewer
 // characters than that, the NULs before its first character go out and the
 // rest waits, so a body of NULs is not held a megabyte at a time.
 func (st *stream) hold(p []byte) int {
@@ -663,6 +664,15 @@ func (st *stream) hold(p []byte) int {
 	reads := func(n int) int {
 		t := p[len(p)-n:]
 		k := 0
+		// The end of an entity name first (`mp;` of `&amp;#112;`), then digits.
+		for k < len(t) && k < 8 && (t[k]|0x20 >= 'a' && t[k]|0x20 <= 'z') {
+			k++
+		}
+		if k < len(t) && t[k] == ';' {
+			k++
+		} else {
+			k = 0
+		}
 		for k < len(t) && (t[k] == '#' || t[k]|0x20 == 'x' || isHex(t[k])) {
 			k++
 		}

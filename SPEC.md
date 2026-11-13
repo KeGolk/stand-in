@@ -9,13 +9,13 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 57/57, MCP 7/7, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 57/57, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 58/58, MCP 7/7, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 58/58, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 105 of 105 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 108 of 108 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 (2026-11-12) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 and C45 (2026-11-12, 13) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -519,12 +519,19 @@ version 2026-07-28 over stdio.
 A swap point MUST decide in this order and MUST refuse at the first failure. Every decision, forward or refusal,
 writes a receipt (section 9).
 
+The request decided is the one that goes on. Before step 1 the swap point notes whether the request asks to change
+protocol (step 2), then drops the headers that are for its own hop (RFC 9110 7.6.1): `Connection`, `Keep-Alive`,
+`Proxy-Connection`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`, `Host`, `Content-Length`, `Expect` (it has
+answered `100 Continue` itself), and every header a `Connection` header names, each name read as section 5 reads
+a header value. `Proxy-Authorization` stays to be searched (step 3) and is never sent on (step 11). A header dropped
+here is not searched, not checked and not forwarded.
+
 1. Host. Refuse anything but printable ASCII before lowercasing (lowercasing first would turn the Kelvin sign U+212A
    into `k`). Then lowercase, drop every trailing dot, and allow only letters, digits, dots and dashes, with an optional
    `:port`; refuse userinfo, `/`, backslash, `%`, an empty label or a leading dot (`bad-host`). A port, even the
    default one, makes another origin than none.
 2. Method, target and binding. Refuse `TRACE` (it echoes the request, value and all), `CONNECT` (a tunnel no rule
-   sees into), a request asking to change protocol (an `Upgrade` header, `upgrade` listed in `Connection`, or
+   sees into), a request asking to change protocol (an `Upgrade` header, `upgrade` among the `Connection` names, or
    `HTTP2-Settings`: a WebSocket or h2c connection is a stream no rule or scrub sees into), and a `GET` or `HEAD` with a body (it has no meaning, RFC 9110 9.3.1, and is how requests are
    smuggled past a server that ignores it), all `bad-request`. Then a target that is not exact (section 7.1,
    `path-not-plain`), and a host no key is bound to (`host-not-bound`).
@@ -618,8 +625,9 @@ writes a receipt (section 9).
   an entity or `\u` escape stands for its code point's UTF-8 bytes and a percent escape for the one byte it names.
 - A streamed body is released as it arrives except a held-back tail: at least one character shorter than the
   longest form, and long enough that its decoded view holds the longest value less one character (up to 1 MiB),
-  measured in what the decoded view reads (so a NUL, raw or decoded, does not count) and without the leading digits
-  of an escape the tail starts inside. A tail measured in raw characters alone lets an encoding that no form lists
+  measured in what the decoded view reads (so a NUL, raw or decoded, does not count) and without what is left of an
+  escape the tail starts inside: the end of an entity name and its `;` (up to 8 letters, such as `mp;` of
+  `&amp;#112;`), then digits, `#`, `x` and a `;`. A tail measured in raw characters alone lets an encoding that no form lists
   but the decoded view reads (zero-padded entities, every other character escaped, characters spread over runs of
   NUL) out all but its last character before the cut, when it arrives a few bytes at a time. When the pending text
   holds fewer characters than that, the NULs before its first character (raw, `%00`, `%2500`, `&#0;`, `&#x0;` with
@@ -1081,7 +1089,10 @@ every shape but its own (Bearer, bare, `token`, another header, Basic, SigV4, th
 `Content-Encoding` of `identity` and a no-break space, a second or an empty charset, a charset and a no-break space,
 and `gzip` and a no-break space on a Basic site refused `encoded-body`; `identity, identity`, `Charset="UTF-8"` and
 `GZIP` forwarded; `rqh` over a Latin-1 capital and a no-break space in Content-Type; a no-break space in a signed
-Content-Type and a Latin-1 letter in S3 metadata refused `site-shape`; R4 targets
+Content-Type and a Latin-1 letter in S3 metadata refused `site-shape`; C45 `Expect: 100-continue` on a POST, a
+header `Connection` names, a second handle in one, and the site's own header named there, each forwarded with what
+`Connection` names gone (the last with no `Authorization` at all), `upgrade` after a no-break space in
+`Connection` with no `Upgrade` header forwarded, and an `Upgrade` named among others refused `bad-request`; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1111,8 +1122,8 @@ binding 10 of 10, with every leak check line 0 hits and its positive control fou
 (section 8, 8.1; C10m, C11, C16, the C20 card, C25), SigV4 through the MCP binding's `http_request` (M7), and a value
 spread with NULs in a run's output, now withheld with the notice (X1).
 
-C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh` and SigV4 signing. It has not run
-on Hushporter yet.
+C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh` and SigV4 signing. C45
+(2026-11-13): hop-by-hop headers dropped before the decision. Neither has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1597,6 +1608,28 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   the same way in both (section 5, 5.2, 7.4 step 7), with a signed header past ASCII refused. C44 failed on both
   first; mutants `field-text`, `every-charset`, `every-coding` and `sigv4-ascii`; the fuzzer now draws these values.
   105 of 105 mutants caught; HTTP 57 of 57 on both.
+- 2026-11-13: the reference failed every request that carried `Expect: 100-continue` (curl sends it before a large
+  body): Node answered `100 Continue`, the header went on to `fetch`, which refuses to send it, and the agent got
+  502 `upstream` after a receipt saying the request was sent. Go dropped it as hop-by-hop. And the headers a
+  `Connection` header names went on from the reference and were dropped by Go, after both had searched and checked
+  them, so a request was judged on headers that did not go on. Both now drop the hop-by-hop
+  headers, `Expect` and every name in `Connection` before the decision (7.4), so the request decided is the one
+  sent; the upgrade check reads them first. Go read the `Connection` names with `strings.TrimSpace` and
+  `strings.EqualFold`, now as section 5 says. C45 failed on both first; mutants `expect-hop` and
+  `connection-named`; the fuzzer now sends `Connection` naming a handle's header, the site's or another. 107 of
+  107 mutants caught; HTTP 58 of 58 on both.
+- 2026-11-13, found by the day's first check (`FuzzListedRefusal`): the reference read gh's attached `-q` form
+  with `/^-q./`, whose `.` stops at a line break, so `gh api /user -q` with a line break then `env.GH_TOKEN` (jq
+  reads the break as space and prints the token) was not refused; Go was. The reference now takes, as Go does, any argument longer than
+  `-q` that starts with it. X2 sends the line break and carriage return forms; mutant `run-gh-jq-line`. 108 of 108.
+- 2026-11-13, found by a later check (`TestStreamHoldsDecodedTail`, 61 of 2000 runs): a value double-escaped
+  (`&amp;#112;` per character) and streamed a byte at a time let 8 of its characters out before the cut, in both
+  implementations, for about one value in 40. The held-back tail stripped only the digits of an escape it started
+  inside, so `mp;#112;` counted as 8 characters of text and the tail held fewer of the value than 7.5 asks. Both
+  now strip the end of an entity name first. The value that showed it is pinned in D5 and the Go test; 3000 random
+  values let none out in either.
+  The mutant `stream-batch` went uncaught in one of today's five full runs and was caught in the other four and
+  alone: C22 catches it by time, so a loaded machine can miss it. Watch it.
 
 ## Appendix A. Wire examples
 

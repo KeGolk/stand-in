@@ -44,12 +44,6 @@ func upstreamDown(bw *bufio.Writer, req *Request) {
 func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	req := d.req
 	rest := d.rest
-	connListed := map[string]bool{}
-	if v, n := req.get("Connection"); n > 0 {
-		for _, t := range strings.Split(v, ",") {
-			connListed[strings.ToLower(strings.TrimSpace(t))] = true
-		}
-	}
 	// A minted site's token is minted now, after the forward receipt, unless
 	// one is still good for a minute (section 5.2). Without one nothing goes
 	// out.
@@ -69,7 +63,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	placed := false
 	for _, h := range req.Headers {
 		ln := strings.ToLower(h.Name)
-		if hopHeaders[ln] || connListed[ln] || strings.HasPrefix(ln, "sti-") || d.key != nil && (ln == "range" || ln == "if-range") {
+		if hopHeaders[ln] || strings.HasPrefix(ln, "sti-") || d.key != nil && (ln == "range" || ln == "if-range") {
 			continue
 		}
 		if d.key != nil && d.key.Site.Basic != nil && strings.EqualFold(h.Name, "Authorization") {

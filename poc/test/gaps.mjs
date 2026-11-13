@@ -273,8 +273,10 @@ function longestRun(text, v) {
 }
 
 test('D5 a value in an encoding only the decoded view reads does not stream out a character at a time before the cut', async () => {
-  const { gate, values } = setup()
-  const v = values.OPENAI_API_KEY
+  const { gate: g0, values } = setup()
+  // The planted value, and one that let 8 characters out double-escaped (the tail counted what was left of `&amp;`
+  // as text: 16.15).
+  for (const [gate, v] of [[g0, values.OPENAI_API_KEY], [setup({ keys: [{ name: 'K', value: 'pv_6YC5ulacCekEqoxstaJonvd3yDJteaSE', locations: ['https://x.example'] }] }).gate, 'pv_6YC5ulacCekEqoxstaJonvd3yDJteaSE']]) {
   const encodings = {
     'padded 8': c => `&#${String(c.codePointAt(0)).padStart(8, '0')};`, 'padded 31': c => `&#x${'0'.repeat(29)}${c.codePointAt(0).toString(16)};`,
     'half entities': (c, i) => (i % 2 ? `&#${c.codePointAt(0)};` : c), 'half percent': (c, i) => (i % 2 ? '%' + c.codePointAt(0).toString(16) : c),
@@ -286,6 +288,7 @@ test('D5 a value in an encoding only the decoded view reads does not stream out 
     let out = ''
     try { for (let i = 0; i < text.length; i += piece) out += stream.push(text.slice(i, i + piece)); out += stream.end() } catch { /* cut */ }
     assert.ok(longestRun(out, v) < 8, `${what} in pieces of ${piece}: ${longestRun(out, v)} characters of the value went out`)
+  }
   }
 })
 

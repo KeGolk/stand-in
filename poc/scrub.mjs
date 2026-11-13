@@ -271,13 +271,14 @@ export class StreamScrub {
   // enough that its decoded view holds the longest value less one character. An encoding the forms do not list but
   // the decoded view reads (zero-padded entities, every other character escaped, characters spread over runs of NUL)
   // is longer than any form, so a tail measured in raw characters alone would let all but the end of such a value
-  // out before the cut. Measured in what the decoded view reads, so NULs do not count, and without the leading
-  // digits of an escape the cut went through (they would count as text). When the pending text holds fewer
+  // out before the cut. Measured in what the decoded view reads, so NULs do not count, and without what is left of an
+  // escape the cut went through, an entity name's end (`mp;` of `&amp;#112;`) and then digits: they would count as
+  // text, and a double escape let 8 characters out (16.15). When the pending text holds fewer
   // characters than that, the NULs before its first character go out and the rest waits, so a body of NULs is not
   // held a megabyte at a time. UTF-16 needs no more: its form is one of the forms, so the raw hold covers it.
   #hold(p) {
     const need = this.s.longestValue - 1
-    const reads = n => decodedView(p.slice(-n).replace(/^[#xX0-9a-fA-F]*;?/, ''), this.s.bytes).length
+    const reads = n => decodedView(p.slice(-n).replace(/^(?:[A-Za-z]{0,8};)?[#xX0-9a-fA-F]*;?/, ''), this.s.bytes).length
     let n = this.keep
     while (n < p.length && n < MAX_TAIL && reads(n) < need) n = Math.min(2 * n, p.length)
     n = Math.min(n, p.length)

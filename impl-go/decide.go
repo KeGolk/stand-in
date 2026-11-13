@@ -38,6 +38,32 @@ type charge struct {
 	rate, quota bool
 }
 
+// thisHop names the headers for the swap point's hop only (RFC 9110 7.6.1).
+// Expect too: it has been answered here.
+var thisHop = map[string]bool{"connection": true, "keep-alive": true, "transfer-encoding": true, "upgrade": true,
+	"proxy-connection": true, "te": true, "trailer": true, "host": true, "content-length": true, "expect": true}
+
+// forThisHop drops the hop-by-hop headers and every header Connection names,
+// read as section 5 reads a header value. Proxy-Authorization stays, to be
+// searched for handles (step 3); it is never sent on.
+func forThisHop(hs []Header) []Header {
+	named := map[string]bool{}
+	for _, h := range hs {
+		if asciiLower(h.Name) == "connection" {
+			for _, t := range strings.Split(h.Value, ",") {
+				named[fieldText(t)] = true
+			}
+		}
+	}
+	out := make([]Header, 0, len(hs))
+	for _, h := range hs {
+		if n := asciiLower(h.Name); n == "proxy-authorization" || !thisHop[n] && !named[n] {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // wantsUpgrade says whether a request asks to change protocol: an Upgrade
 // header, `upgrade` listed in Connection, or HTTP2-Settings (h2c).
 func wantsUpgrade(req *Request) bool {
@@ -50,7 +76,7 @@ func wantsUpgrade(req *Request) bool {
 	for _, h := range req.Headers {
 		if strings.EqualFold(h.Name, "Connection") {
 			for _, t := range strings.Split(h.Value, ",") {
-				if strings.EqualFold(strings.TrimSpace(t), "upgrade") {
+				if fieldText(t) == "upgrade" {
 					return true
 				}
 			}
@@ -450,6 +476,11 @@ func (sp *SwapPoint) hostBound(h string) bool {
 // returns the approval mode the request needs (0 none) or a refusal.
 func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	req := d.req
+	// The headers the decision reads are the ones that go on (7.4 step 1):
+	// hop-by-hop ones, and every one Connection names, are dropped first.
+	// Whether it asks for an upgrade is read before, from all of them.
+	upgrade := wantsUpgrade(req)
+	req.Headers = forThisHop(req.Headers)
 	nowMs := sp.nowMs()
 	now := floorDiv(nowMs, 1000)
 	// The consumer is known from the start (section 9): remote when the
@@ -476,7 +507,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	// An upgrade (WebSocket, h2c) turns the connection into a stream no rule
 	// or scrub sees into.
-	if wantsUpgrade(req) {
+	if upgrade {
 		return 0, refuse("bad-request", "an upgrade is not forwarded")
 	}
 	if (req.Method == "GET" || req.Method == "HEAD") && len(req.Body) > 0 {

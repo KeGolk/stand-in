@@ -1131,5 +1131,28 @@ export function cases(ctx) {
         check(ok ? r.status === 200 && up.seen.length === 1 : r.refusal === 'site-shape' && !up.seen.length, `${what}: got ${r.status} ${r.refusal ?? ''}`)
       }
     }],
+    // Hop-by-hop headers are for the swap point's hop (RFC 9110 7.6.1): `Expect` and every header `Connection` names
+    // are dropped before the decision, so the request is judged as it goes on (16.15).
+    ['C45', 'Expect and the headers Connection names are dropped before the decision; an upgrade is still refused', async () => {
+      const h = await A.handle('GITHUB_TOKEN'), v = ctx.values.GITHUB_TOKEN ?? A.config.keys.find(k => k.name === 'GITHUB_TOKEN').value
+      const auth = () => up.seen[0]?.headers.find((y, i) => i % 2 === 1 && up.seen[0].headers[i - 1].toLowerCase() === 'authorization')
+      const names = () => (up.seen[0]?.headers ?? []).filter((y, i) => i % 2 === 0).map(y => y.toLowerCase())
+      for (const [what, line, headers, body, want] of [
+        ['Expect: 100-continue on a POST', 'POST /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Expect: 100-continue', 'Content-Type: application/json'], '{"title":"ok"}', 'value'],
+        ['a header Connection names', 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Connection: x-foo, keep-alive', 'X-Foo: 1', 'Keep-Alive: timeout=5'], '', 'value'],
+        ['a second handle in a header Connection names', 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Connection: X-Token', `X-Token: ${h}`], '', 'value'],
+        ['the site header named in Connection', 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Connection: authorization'], '', 'none'],
+        ['upgrade after a no-break space in Connection, no Upgrade header', 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Connection: \xa0upgrade'], '', 'value']]) {
+        up.clear()
+        const r = await raw(A.url, line, headers, body)
+        const ok = /(?:^|\r\n\r\n)HTTP\/1\.1 200 /.test(r.text)
+        check(ok && up.seen.length === 1, `${what}: got ${r.status} ${r.refusal ?? ''}, ${up.seen.length} upstream`)
+        check(!names().some(n => ['expect', 'x-foo', 'keep-alive', 'x-token'].includes(n)), `${what}: a hop-by-hop header went upstream: ${names().join(' ')}`)
+        check(want === 'value' ? auth() === `Bearer ${v}` : auth() === undefined && !JSON.stringify(up.seen).includes(v), `${what}: Authorization upstream was not ${want === 'value' ? 'the value' : 'absent'}`)
+      }
+      up.clear()
+      const u = await raw(A.url, 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Connection: x-foo, Upgrade', 'Upgrade: websocket'])
+      check(u.refusal === 'bad-request' && !up.seen.length, `an upgrade named in Connection with other names: got ${u.status} ${u.refusal ?? ''}`)
+    }],
   ]
 }

@@ -166,6 +166,8 @@ function generate() {
   // Drawn here, once, so both sides get the same request.
   const basicAt = [pick(['x-token', 'Proxy-Authorization', 'authorization']), pick(['Basic ', 'basic  ', 'BASIC\t']), pick(['x-access-token', 'u', ''])]
   const coding = pick(['gzip', 'gzip', ' GZIP', 'x-gzip', 'gzip\xa0'])
+  // Headers Connection names are dropped before the decision (16.15): a handle's header, the site's, or another.
+  const named = pick([null, null, null, null, 'x-token', 'authorization', 'x-api-key, keep-alive', 'x-second'])
   // Header values as bytes (16.15): a no-break space, a Latin-1 capital, a second or empty charset.
   const jsonType = pick(['application/json', 'application/json', 'Application/JSON; x=\xc0', 'application/json\xa0', 'application/json; charset=utf-8; charset=utf-16le', 'application/json; charset=', 'application/json; Charset="UTF-8"'])
   const remote = rnd() < 0.4 ? remoteSetup(name) : null, fault = clean ? 'ok' : pick(proofFaults)
@@ -214,7 +216,7 @@ function generate() {
       const proofBody = fault === 'body' ? Buffer.concat([body, Buffer.from('x')]) : body
       if (fault !== 'none') h.push(['DPoP', prove({ key: fault === 'key' ? newKey() : remote.key, method: m, url: at, chain: remote.chain, body: proofBody.length ? proofBody : undefined, contentType: proofBody.length ? type : '', now: tick - (fault === 'stale' ? 300 : 0) })])
     }
-    const head = `${method} /${host}${t} HTTP/1.1\r\nHost: gate\r\n${h.map(([a, b]) => `${a}: ${b}\r\n`).join('')}${body.length ? `content-length: ${body.length}\r\n` : ''}Connection: close\r\n\r\n`
+    const head = `${method} /${host}${t} HTTP/1.1\r\nHost: gate\r\n${h.map(([a, b]) => `${a}: ${b}\r\n`).join('')}${body.length ? `content-length: ${body.length}\r\n` : ''}Connection: close${named ? `, ${named}` : ''}\r\n\r\n`
     // An HTTP layer may turn away what it cannot parse (a method that is not uppercase, a byte outside printable
     // ASCII in the target) with a bare 400 or a closed connection, before any decision (SPEC 7.1).
     const httpLayer = !/^[A-Z]+$/.test(method) || /[^\x21-\x7e]/.test(host + t)

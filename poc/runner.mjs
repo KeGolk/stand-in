@@ -120,7 +120,7 @@ export function listedRefusal(name, args, cwd) {
         const a = args[i]
         if (a === '--hostname' || a.startsWith('--hostname=')) return 'gh --hostname sends the token to another host'
         // A jq filter can read the environment ($ENV, env) and print the token in a form the scrub cannot see.
-        const jq = a === '-q' || a === '--jq' ? args[i + 1] ?? '' : a.startsWith('--jq=') ? a.slice(5) : /^-q./.test(a) ? a.slice(2) : null
+        const jq = a === '-q' || a === '--jq' ? args[i + 1] ?? '' : a.startsWith('--jq=') ? a.slice(5) : a.length > 2 && a.startsWith('-q') ? a.slice(2) : null
         if (jq !== null && /\$ENV\b|\benv\b/.test(jq)) return 'gh --jq reading the environment can print the token'
       }
       return null

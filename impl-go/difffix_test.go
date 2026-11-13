@@ -101,7 +101,14 @@ func longestRun(text, v []byte) int {
 // every other character escaped) is longer than any form. A tail held back in
 // raw bytes alone lets all but its end out before the cut (SPEC 7.5).
 func TestStreamHoldsDecodedTail(t *testing.T) {
-	v := []byte("pv_" + randBase62(32))
+	// A random value, and one that let 8 characters out double-escaped (the
+	// tail counted what was left of `&amp;` as text: 16.15).
+	for _, v := range [][]byte{[]byte("pv_" + randBase62(32)), []byte("pv_6YC5ulacCekEqoxstaJonvd3yDJteaSE")} {
+		holdsDecodedTail(t, v)
+	}
+}
+
+func holdsDecodedTail(t *testing.T, v []byte) {
 	sc := newScrubber([]*Key{{Name: "K", value: secret(v)}})
 	encodings := map[string]func(c byte, i int) string{
 		"padded 8":  func(c byte, i int) string { return fmt.Sprintf("&#%08d;", c) },

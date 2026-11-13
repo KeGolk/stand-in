@@ -4,8 +4,11 @@ import { createServer, STATUS_CODES } from 'node:http'
 import { isUtf8 } from 'node:buffer'
 import { StreamScrub, FieldCut } from './scrub.mjs'
 import { refusal } from './gate.mjs'
+import { fieldText } from './dpop.mjs'
 
-const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'host', 'content-length'])
+// Hop-by-hop: for this hop, never sent on (RFC 9110 7.6.1). `expect` too: fetch refuses to send it, and Node has
+// already answered 100 Continue.
+const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'host', 'content-length', 'expect'])
 
 // `dial(origin)` says where to really connect, so tests can stand in a loopback upstream for https://api.example.
 // `relay: true` is a swap point other machines reach: every request must then carry a grant and a proof, so a
@@ -73,7 +76,7 @@ export function noticeOf(gate, forward, seen) {
 const reason = v => { if (v == null) return null; try { return decodeURIComponent(v) } catch { return null } }
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 // Any sign of an upgrade: the header itself, `upgrade` listed in Connection, or HTTP2-Settings (h2c).
-export const wantsUpgrade = h => h.upgrade !== undefined || h['http2-settings'] !== undefined || /(?:^|,)\s*upgrade\s*(?:,|$)/i.test(h.connection ?? '')
+export const wantsUpgrade = h => h.upgrade !== undefined || h['http2-settings'] !== undefined || (h.connection ?? '').split(',').map(fieldText).includes('upgrade')
 export function serve(gate, { dial = o => o, relay = false, control = null, port = 0 } = {}) {
   const server = createServer(async (req, res) => {
     // The body is read whole (its hash is in the proof and the receipt), up to the gate's limit. Past it, the rest is
@@ -105,8 +108,14 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
 
     const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
     if (!m) return send(404, { 'content-type': 'text/plain' }, 'route is /<host>/<path>')
+    // The headers the decision reads are the ones that go on: hop-by-hop ones, and every one Connection names, are
+    // dropped first (7.4 step 1). Proxy-Authorization is kept to be searched (step 3); it is never sent on.
+    const raw = req.rawHeaders, named = new Set(raw.flatMap((h, i) => i % 2 === 0 && /^connection$/i.test(h) ? raw[i + 1].split(',').map(fieldText) : []))
     const headers = []
-    for (let i = 0; i < req.rawHeaders.length; i += 2) if (!HOP.has(req.rawHeaders[i].toLowerCase()) || /^proxy-authorization$/i.test(req.rawHeaders[i])) headers.push([req.rawHeaders[i], req.rawHeaders[i + 1]])
+    for (let i = 0; i < raw.length; i += 2) {
+      const n = raw[i].toLowerCase()
+      if (n === 'proxy-authorization' || !HOP.has(n) && !named.has(n)) headers.push([raw[i], raw[i + 1]])
+    }
     const get = n => headers.find(([h]) => h.toLowerCase() === n)?.[1]
     const remote = get('sti-grant') ? { grant: get('sti-grant'), proof: get('dpop') ?? '' } : null
     if (relay && !remote) {

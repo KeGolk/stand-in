@@ -299,3 +299,15 @@ receipt and no output.
 - A SigV4 site refuses a header it signs (`content-type`, `content-md5`, `x-amz-*`) with a byte other than a tab or
   printable ASCII (`site-shape`); `trimAll` and the hash read such bytes differently from the reference.
 - C44 failed here first on a proof over `application/json; x=` and a Latin-1 capital (`consumer-proof`).
+
+## Tenth round (2026-11-13, SPEC 16.15)
+
+- `forThisHop` drops the hop-by-hop headers, `Expect` and every header a `Connection` header names (read with
+  `fieldText`) at the start of `decide`, after `wantsUpgrade` has read them. Before, they were searched and checked
+  and only dropped at the forward, where the reference sent them on. The forward's own `Connection` list is gone
+  with it.
+- C45 failed here first on that second handle.
+- `FuzzListedRefusal` found the reference missing gh's attached `-q` form after a line break (its `/^-q./`); this
+  implementation already refused it. The input stays in `testdata/fuzz/FuzzListedRefusal`.
+- `TestStreamHoldsDecodedTail` failed in 61 of 2000 runs: a double-escaped value let 8 characters out before the cut
+  (the reference too). `hold` now strips the end of an entity name (`mp;`) before the digits; the value is pinned.
