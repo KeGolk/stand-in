@@ -1154,5 +1154,19 @@ export function cases(ctx) {
       const u = await raw(A.url, 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Connection: x-foo, Upgrade', 'Upgrade: websocket'])
       check(u.refusal === 'bad-request' && !up.seen.length, `an upgrade named in Connection with other names: got ${u.status} ${u.refusal ?? ''}`)
     }],
+    // A body in a coding the swap point does not decode is bytes the scrub cannot read: the value would reach the
+    // consumer compressed (16.15). gzip, x-gzip and deflate, one coding, are decoded and scrubbed; any other is withheld.
+    ['C46', 'a response in a coding the swap point does not decode (zstd, br, a list, two headers, an unknown name) is withheld; gzip, x-gzip and deflate are decoded and scrubbed', async () => {
+      const h = await A.handle('GITHUB_TOKEN'), v = ctx.values.GITHUB_TOKEN ?? A.config.keys.find(k => k.name === 'GITHUB_TOKEN').value
+      const { brotliDecompressSync, zstdDecompressSync, gunzipSync, inflateSync } = await import('node:zlib')
+      const readable = b => [x => x, brotliDecompressSync, zstdDecompressSync, gunzipSync, inflateSync, x => gunzipSync(gunzipSync(x))].some(d => { try { return d(b).toString('latin1').includes(v) } catch { return false } })
+      for (const [form, decoded] of [['gzip', true], ['x-gzip', true], ['deflate', true], ['zstd', false], ['br', false], ['x-br', false], ['gzip-nbsp', false], ['gzip-twice', false], ['gzip-identity', false], ['two-headers', false]]) {
+        const r = await raw(A.url, `GET /api.github.com/repos/kegolk/coded?form=${form} HTTP/1.1`, [`Authorization: Bearer ${h}`])
+        const i = r.text.indexOf('\r\n\r\n'), head = r.text.slice(0, i).toLowerCase(), body = Buffer.from(rawBody(r.text), 'latin1')
+        check(r.status === 200 && !readable(body), `${form}: got ${r.status}, the value ${readable(body) ? 'is readable' : 'is not readable'} in the body`)
+        if (decoded) check(body.toString().includes('[secret GITHUB_TOKEN]') && !/\r\ncontent-encoding:/.test(head), `${form}: the body was not sent decoded and scrubbed`)
+        else check(/\r\nsti-notice: [^\r]*body-withheld/.test(head) && body.length === 0, `${form}: the body was not withheld`)
+      }
+    }],
   ]
 }

@@ -154,7 +154,8 @@ const proofFaults = ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'method', 'url', 'body'
 // compared too.
 const cleanTargets = ['/user', '/repos/kegolk/x', '/v1/items', '/v1/models', '/v1/items/7', '/', '/repos/kegolk/x?page=2',
   ...REFLECT_FORMS.map(f => `/v1/reflect?form=${f}`), '/v1/binary-echo', '/v1/header-name', '/v1/redirect', '/v1/status/401', '/v1/stream',
-  '/v1/fields?form=fixed', '/v1/fields?form=fixed-stream', '/v1/tokens', '/accounts/a/keys', '/v1/tokens-list']
+  '/v1/fields?form=fixed', '/v1/fields?form=fixed-stream', '/v1/tokens', '/accounts/a/keys', '/v1/tokens-list',
+  ...['gzip', 'deflate', 'zstd', 'br', 'gzip-twice', 'two-headers', 'gzip-nbsp'].map(f => `/v1/coded?form=${f}`)]
 function generate() {
   const name = pick(names), clean = rnd() < 0.5, near = rnd() < 0.6
   const host = clean || (near && rnd() < 0.7) ? hostsOf[name] : pick(trickyHosts(near ? hostsOf[name] : hostsOf[pick(names)]))

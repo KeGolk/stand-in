@@ -7,7 +7,7 @@
 // stdout; nothing else is written to stdout.
 import { createInterface } from 'node:readline'
 import { fromConfig } from './config.mjs'
-import { sendUpstream, responseHeaders, noticeOf } from './server.mjs'
+import { sendUpstream, responseHeaders, noticeOf, undecoded } from './server.mjs'
 import { cutFields } from './scrub.mjs'
 
 const at = process.argv.indexOf('--config')
@@ -69,7 +69,11 @@ async function httpRequest(a) {
   let up
   try { up = await sendUpstream(fwd, { method, body, dial }) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream unreachable', status: 502, detail: 'the upstream did not answer' }) }
   const seen = {}
-  const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name, seen), body: cutFields(gate.scrubber.scrub(Buffer.from(await up.arrayBuffer()).toString('utf8'), seen), d.forward.fields, seen) }
+  // A body in a coding fetch did not decode is withheld, as over HTTP (7.5).
+  const coded = undecoded(up)
+  if (coded) { seen.withheld = true; await up.body?.cancel() }
+  const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name, seen), body: coded ? '' : cutFields(gate.scrubber.scrub(Buffer.from(await up.arrayBuffer()).toString('utf8'), seen), d.forward.fields, seen) }
+  if (coded) out.headers['sti-notice'] = [out.headers['sti-notice'], 'body-withheld'].filter(Boolean).join(', ')
   noticeOf(gate, d.forward, seen)
   return { content: text(out), structuredContent: out }
 }

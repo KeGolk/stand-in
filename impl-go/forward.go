@@ -128,7 +128,9 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	uc.rd = upstreamIdle
 
 	var body io.Reader = resp.Body
-	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	// Every Content-Encoding header, as one list: a second one read alone
+	// would let a coding through undecoded (7.5).
+	encoding := fieldText(strings.Join(resp.Header.Values("Content-Encoding"), ", "))
 	withhold := false
 	switch encoding {
 	case "", "identity":

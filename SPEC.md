@@ -9,13 +9,13 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 58/58, MCP 7/7, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 58/58, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 7/7, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 108 of 108 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 110 of 110 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 and C45 (2026-11-12, 13) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46 (2026-11-12 to 14) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -644,7 +644,11 @@ here is not searched, not checked and not forwarded.
 - The consumer does not choose how much of the response it gets: `Range` and `If-Range` are not forwarded with a
   value (section 7.4 step 11), so a reflecting upstream cannot hand the value back a few bytes per response.
 - The consumer does not choose the response encoding: the swap point drops its `Accept-Charset` and
-  `Accept-Encoding`, asks upstream only for encodings it decodes, and scrubs the decoded bytes.
+  `Accept-Encoding`, asks upstream only for encodings it decodes, and scrubs the decoded bytes. An upstream may send
+  another anyway. The response's `Content-Encoding` headers, all of them read as one list (section 5), must be
+  absent, empty, `identity`, `gzip`, `x-gzip` or `deflate`; the body of any other (`br`, `zstd`, a name it does not
+  know, two codings, a second header) is withheld with `STI-Notice: body-withheld`, since a value in it is
+  compressed where no form matches, and the consumer can decompress it.
 - Never follow a redirect; return it, with `Location` scrubbed.
 - On 401 or 403 from a request that carried a value, add `STI-Notice: key-rejected NAME`.
 - A token a minter receives MUST be replaced by a new handle before any response reaches the consumer.
@@ -1092,7 +1096,9 @@ and `gzip` and a no-break space on a Basic site refused `encoded-body`; `identit
 Content-Type and a Latin-1 letter in S3 metadata refused `site-shape`; C45 `Expect: 100-continue` on a POST, a
 header `Connection` names, a second handle in one, and the site's own header named there, each forwarded with what
 `Connection` names gone (the last with no `Authorization` at all), `upgrade` after a no-break space in
-`Connection` with no `Upgrade` header forwarded, and an `Upgrade` named among others refused `bad-request`; R4 targets
+`Connection` with no `Upgrade` header forwarded, and an `Upgrade` named among others refused `bad-request`; C46 a reflecting upstream's body in `gzip`, `x-gzip` and
+`deflate` decoded and scrubbed, and in `zstd`, `br`, `x-br`, `gzip` and a no-break space, `gzip, gzip`, `gzip,
+identity` and two headers (`identity`, then `zstd`) withheld, the value readable after no decompression; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1123,7 +1129,8 @@ binding 10 of 10, with every leak check line 0 hits and its positive control fou
 spread with NULs in a run's output, now withheld with the notice (X1).
 
 C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh` and SigV4 signing. C45
-(2026-11-13): hop-by-hop headers dropped before the decision. Neither has run on Hushporter yet.
+(2026-11-13): hop-by-hop headers dropped before the decision. C46 (2026-11-14): a response body in a coding the
+swap point does not decode is withheld. None has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1630,6 +1637,14 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   values let none out in either.
   The mutant `stream-batch` went uncaught in one of today's five full runs and was caught in the other four and
   alone: C22 catches it by time, so a loaded machine can miss it. Watch it.
+- 2026-11-14: a reflecting upstream's body reached the consumer compressed, value inside. The reference scrubbed
+  what `fetch` hands it, and Node 22's `fetch` does not decode `zstd`: the body went out as zstd, no form matched,
+  and the consumer could decompress the value (shown by decompressing what the suite got). Go withheld codings it
+  does not know but read only the first `Content-Encoding` header, so `identity` then `zstd` went out the same way.
+  7.5 now lists the codings a swap point decodes and withholds every other, reading all the headers as one list;
+  both implementations do, the MCP binding too. C46 failed on both first (zstd on the reference, two headers on
+  Go), M5 the same; mutants `coded-body` and `coding-list`; the fuzzer now asks for coded bodies. 110 of 110
+  mutants caught; HTTP 59 of 59 on both.
 
 ## Appendix A. Wire examples
 

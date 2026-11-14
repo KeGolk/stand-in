@@ -120,10 +120,15 @@ const cases = [
     const handleElsewhere = await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/x', headers: { 'x-copy': (await call('list_keys', {})).structuredContent.keys[0].handle } })
     check(handleElsewhere.isError, 'a handle the agent put in another header went out')
   }],
-  ['M5', 'a reflecting upstream does not get the value back to the agent through a tool result', async () => {
+  ['M5', 'a reflecting upstream does not get the value back to the agent through a tool result, nor in a coding the swap point does not decode', async () => {
     for (const form of ['plain', 'json', 'base64-1', 'hex', 'header', 'half-entities']) {
       const r = await call('http_request', { key: 'GITHUB_TOKEN', url: `https://api.github.com/repos/kegolk/reflect?form=${form}` })
       check(!leaks(JSON.stringify(r), [keys[0].value]), `${form}: the tool result held the value`)
+    }
+    // A body in a coding the swap point does not decode is withheld here too (7.5, C46).
+    for (const form of ['zstd', 'two-headers', 'x-br']) {
+      const r = await call('http_request', { key: 'GITHUB_TOKEN', url: `https://api.github.com/repos/kegolk/coded?form=${form}` })
+      check(JSON.stringify(r).includes('body-withheld') && !leaks(JSON.stringify(r), [keys[0].value]), `${form}: the coded body was not withheld`)
     }
   }],
   ['M6', 'deny_paths and withhold_fields hold through http_request (sections 5.3 and 7.5)', async () => {

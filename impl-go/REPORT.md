@@ -311,3 +311,9 @@ receipt and no output.
   implementation already refused it. The input stays in `testdata/fuzz/FuzzListedRefusal`.
 - `TestStreamHoldsDecodedTail` failed in 61 of 2000 runs: a double-escaped value let 8 characters out before the cut
   (the reference too). `hold` now strips the end of an entity name (`mp;`) before the digits; the value is pinned.
+
+## Eleventh round (2026-11-14, SPEC 16.15)
+
+- The response coding is every `Content-Encoding` header joined (`Header.Values`) and read with `fieldText`.
+  `Header.Get` read the first only, so `identity` then `zstd` sent a zstd body with the value in it to the agent.
+  C46 and M5 failed here first on that.

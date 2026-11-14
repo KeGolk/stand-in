@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, realpathSync } from 'node:fs'
 import { tmpdir, constants as os } from 'node:os'
 import { join } from 'node:path'
+import { gzipSync, brotliCompressSync, zstdCompressSync, deflateSync } from 'node:zlib'
 import { SHAPES } from '../poc/scrub.mjs'
 import { randomBytes, createHash } from 'node:crypto'
 import { forms, decodedView } from '../poc/scrub.mjs'
@@ -156,6 +157,20 @@ export class Upstream {
     if (path.endsWith('/pct-zeros')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('%00'.repeat((8 << 20) / 4)) }
     if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
     if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }
+    if (path.endsWith('/coded')) {
+      // The credential in a compressed body under the coding `form` names (7.5): one the swap point decodes, one it
+      // does not, or a label that is not the coding the bytes are in. What it cannot read must not reach the agent.
+      // A body long enough that every compressor codes the value's bytes rather than storing them.
+      const text = Buffer.from(JSON.stringify({ items: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item ${i}`, note: 'text that repeats' })), you_sent: cred }))
+      const [label, bytes] = {
+        gzip: ['gzip', gzipSync(text)], 'x-gzip': ['x-gzip', gzipSync(text)], deflate: ['deflate', deflateSync(text)], br: ['br', brotliCompressSync(text)],
+        zstd: ['zstd', zstdCompressSync(text)], 'x-br': ['x-br', brotliCompressSync(text)], 'gzip-nbsp': ['gzip\xa0', gzipSync(text)],
+        'gzip-twice': ['gzip, gzip', gzipSync(gzipSync(text))], 'gzip-identity': ['gzip, identity', gzipSync(text)],
+        'two-headers': [['identity', 'zstd'], zstdCompressSync(text)],
+      }[form] ?? ['identity', text]
+      s.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': label })
+      return s.end(bytes)
+    }
     if (path.endsWith('/reflect')) {
       const bytes = reflect(cred, form)
       s.writeHead(200, { 'content-type': form === 'utf16le' ? 'text/plain; charset=utf-16le' : 'text/plain', 'x-echo': form === 'header' ? cred : 'none' })

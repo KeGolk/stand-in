@@ -8,6 +8,9 @@ import { fieldText } from './dpop.mjs'
 
 // Hop-by-hop: for this hop, never sent on (RFC 9110 7.6.1). `expect` too: fetch refuses to send it, and Node has
 // already answered 100 Continue.
+// The response codings the swap point decodes, one at a time (7.5); a body in any other is withheld.
+const DECODED = new Set(['', 'identity', 'gzip', 'x-gzip', 'deflate'])
+export const undecoded = up => { const ce = up.headers.get('content-encoding'); return ce !== null && !DECODED.has(fieldText(ce)) }
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'host', 'content-length', 'expect'])
 
 // `dial(origin)` says where to really connect, so tests can stand in a loopback upstream for https://api.example.
@@ -150,6 +153,9 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
     const pass = t => fields ? fields.push(t) : t
     const write = t => { if (!res.headersSent) res.writeHead(up.status, out); if (t) res.write(Buffer.from(t, 'latin1')) }
     try {
+      // The scrub reads bytes as fetch decoded them. A coding it does not decode (zstd, a list, a second header, a
+      // name it does not know) leaves the value compressed where no form matches: withheld (7.5).
+      if (undecoded(up)) { stream.seen.withheld = true; throw new Error('a body in a coding the scrub cannot read') }
       if (up.body) for await (const chunk of up.body) { const t = pass(stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1'))); if (t) write(t) }
       const last = pass(stream.end()) + (fields ? fields.end() : '')
       write(last)

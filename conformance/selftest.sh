@@ -106,6 +106,8 @@ mutate every-charset   gate.mjs  's/return cs\.some\(/return cs.slice(0, 1).some
 mutate every-coding    gate.mjs  's/v\.split\(\x27,\x27\)\.map\(fieldText\)/[fieldText(v)]/'
 mutate expect-hop      server.mjs 's/, \x27content-length\x27, \x27expect\x27\]\)/, \x27content-length\x27])/'
 mutate connection-named server.mjs 's/ \&\& !named\.has\(n\)//'
+mutate coded-body      server.mjs 's/if \(undecoded\(up\)\) \{/if (false) {/'
+mutate coding-list     server.mjs 's/!DECODED\.has\(fieldText\(ce\)\)/!DECODED.has(fieldText(ce.split(\x27,\x27)[0]))/'
 mutate sigv4-ascii     gate.mjs  's/ \&\& \/\[\^\\t\\x20-\\x7e\]\/\.test\(v\)/ \&\& false/'
 suite=cli
 mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'
