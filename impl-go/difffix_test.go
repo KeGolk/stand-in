@@ -212,3 +212,49 @@ func TestLowercaseMethodRefused(t *testing.T) {
 		t.Errorf("the upstream saw %d requests", hits.Load())
 	}
 }
+
+// heNamed writes v the way he.encode does with encodeEverything and
+// useNamedReferences: punctuation that has an HTML named reference by that
+// name, every other character as an uppercase hex entity.
+func heNamed(v []byte) []byte {
+	names := map[byte]string{'_': "lowbar", '.': "period", ',': "comma", '@': "commat", '!': "excl", '?': "quest", '$': "dollar",
+		'(': "lpar", ')': "rpar", '[': "lsqb", ']': "rsqb", '{': "lcub", '}': "rcub", '*': "ast", ';': "semi", '^': "Hat",
+		'`': "grave", '|': "vert", '%': "percnt", '/': "sol", ':': "colon", '=': "equals", '+': "plus", '#': "num"}
+	var b strings.Builder
+	for _, c := range v {
+		if n, ok := names[c]; ok {
+			b.WriteString("&" + n + ";")
+		} else {
+			fmt.Fprintf(&b, "&#x%X;", c)
+		}
+	}
+	return []byte(b.String())
+}
+
+// A value whose punctuation is written as HTML named references (&lowbar;,
+// &period;, &commat;) and the rest as entities read whole in a browser, but
+// the decoded view knew only ten names, so the body went out with all of the
+// value but one character readable (SPEC 7.5, 16.15).
+func TestNamedEntitiesASCII(t *testing.T) {
+	for _, v := range [][]byte{[]byte("pv_" + randBase62(32)), []byte("ya29." + randBase62(32)), []byte("user@example" + randBase62(18))} {
+		sc := newScrubber([]*Key{{Name: "K", value: secret(v)}})
+		text := append(append([]byte("<p>"), heNamed(v)...), "</p>"...)
+		if !sc.leaks(text) {
+			t.Errorf("%s...: the decoded view does not read the value", v[:3])
+		}
+		for _, piece := range []int{1, 16, 1 << 20} {
+			st := sc.newStream()
+			var out []byte
+			for i := 0; i < len(text); i += piece {
+				chunk, cut := st.feed(text[i:min(i+piece, len(text))], i+piece >= len(text))
+				if cut {
+					break
+				}
+				out = append(out, chunk...)
+			}
+			if n := longestRun(out, v); n >= 8 {
+				t.Errorf("%s... in pieces of %d: %d characters of the value went out", v[:3], piece, n)
+			}
+		}
+	}
+}

@@ -361,7 +361,15 @@ func (sc *Scrubber) scrubAll(data []byte) []byte {
 	return out
 }
 
-var namedEntities = map[string]string{"amp": "&", "lt": "<", "gt": ">", "quot": `"`, "apos": "'", "nbsp": " ", "sol": "/", "plus": "+", "equals": "=", "colon": ":", "num": "#", "percnt": "%", "bsol": `\`}
+// namedEntities: every HTML named reference of at most 8 letters that stands
+// for one ASCII character, in lowercase (&lowbar; and &period; are how
+// he.encode's encodeEverything writes _ and .), and nbsp as a space.
+var namedEntities = map[string]string{
+	"tab": "\t", "newline": "\n", "nbsp": " ", "excl": "!", "quot": `"`, "num": "#", "dollar": "$", "percnt": "%", "amp": "&", "apos": "'",
+	"lpar": "(", "rpar": ")", "ast": "*", "midast": "*", "plus": "+", "comma": ",", "period": ".", "sol": "/", "colon": ":", "semi": ";",
+	"lt": "<", "equals": "=", "gt": ">", "quest": "?", "commat": "@", "lsqb": "[", "lbrack": "[", "bsol": `\`, "rsqb": "]", "rbrack": "]",
+	"hat": "^", "lowbar": "_", "underbar": "_", "grave": "`", "lcub": "{", "lbrace": "{", "verbar": "|", "vert": "|", "rcub": "}", "rbrace": "}",
+}
 
 func decodeHTML(b []byte) []byte {
 	if bytes.IndexByte(b, '&') < 0 {

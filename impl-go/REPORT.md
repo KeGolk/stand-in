@@ -317,3 +317,10 @@ receipt and no output.
 - The response coding is every `Content-Encoding` header joined (`Header.Values`) and read with `fieldText`.
   `Header.Get` read the first only, so `identity` then `zstd` sent a zstd body with the value in it to the agent.
   C46 and M5 failed here first on that.
+
+## Twelfth round (2026-11-15, SPEC 16.15)
+
+- `namedEntities` is every HTML named reference of at most 8 letters that stands for one ASCII character, plus
+  `nbsp`, the same table as the reference. It had thirteen names, so `&lowbar;` and `&period;` (he.encode's
+  `encodeEverything` with named references) left a value readable to a browser and not to the decoded view.
+  `TestNamedEntitiesASCII` and C9's `named-entities` form failed here first.

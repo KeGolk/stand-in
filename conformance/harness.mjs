@@ -182,7 +182,7 @@ export class Upstream {
 }
 
 // How a careless or hostile API might hand the credential back.
-export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities', 'nul-runs']
+export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities', 'nul-runs', 'named-entities']
 const padded = (v, d) => [...v].map(c => `&#${String(c.codePointAt(0)).padStart(d, '0')};`).join('')
 // A random string a credential shape (7.5) matches, of its shortest length: literals as they are, the first word of
 // a group, a class's characters at random. Only the pattern syntax SHAPES uses.
@@ -204,6 +204,7 @@ export function sample(pattern) {
   return out
 }
 
+const HE_NAMES = { _: 'lowbar', '.': 'period', ',': 'comma', '@': 'commat', '!': 'excl', '?': 'quest', $: 'dollar', '(': 'lpar', ')': 'rpar', '[': 'lsqb', ']': 'rsqb', '{': 'lcub', '}': 'rcub', '*': 'ast', ';': 'semi', '^': 'Hat', '`': 'grave', '|': 'vert', '%': 'percnt', '/': 'sol', ':': 'colon', '=': 'equals', '+': 'plus', '#': 'num' }
 function reflect(v, form) {
   const half = (f) => [...v].map((c, i) => i % 2 ? f(c) : c).join('')
   switch (form) {
@@ -220,6 +221,8 @@ function reflect(v, form) {
     case 'half-percent': return half(c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'))
     case 'double-json': return JSON.stringify(JSON.stringify({ v }))
     case 'padded-entities': return padded(v, 8)
+    // he.encode with encodeEverything and useNamedReferences: punctuation by its HTML name, the rest as hex entities.
+    case 'named-entities': return [...v].map(c => HE_NAMES[c] ? `&${HE_NAMES[c]};` : `&#x${c.charCodeAt(0).toString(16).toUpperCase()};`).join('')
     // Each character apart from the next by a run of NUL, which the decoded view drops; wide: more than 1 MiB of
     // runs held back before a value's worth of characters is.
     case 'nul-runs': return [...v].join('\0'.repeat(64))
@@ -342,11 +345,13 @@ export function longestRun(text, v) {
   for (let n = 1; n <= v.length; n++) { let hit = false; for (let j = 0; j + n <= v.length && !hit; j++) hit = t.includes(v.slice(j, j + n)); if (!hit) break; best = n }
   return best
 }
+// Every HTML named reference that stands for one ASCII character (WHATWG's list), in the judge's own table.
+const JUDGE_NAMED = { Tab: '\t', NewLine: '\n', excl: '!', quot: '"', QUOT: '"', num: '#', dollar: '$', percnt: '%', amp: '&', AMP: '&', apos: "'", lpar: '(', rpar: ')', ast: '*', midast: '*', plus: '+', comma: ',', period: '.', sol: '/', colon: ':', semi: ';', lt: '<', LT: '<', equals: '=', gt: '>', GT: '>', quest: '?', commat: '@', lsqb: '[', lbrack: '[', bsol: '\\', rsqb: ']', rbrack: ']', Hat: '^', lowbar: '_', UnderBar: '_', grave: '`', DiacriticalGrave: '`', lcub: '{', lbrace: '{', verbar: '|', vert: '|', VerticalLine: '|', rcub: '}', rbrace: '}' }
 function judgeDecode(t) {
   const ch = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
   for (let i = 0; i < 3; i++) {
     t = t.replace(/\0/g, '').replace(/&#[xX]([0-9a-fA-F]+);?/g, (_, h) => ch(parseInt(h, 16))).replace(/&#([0-9]+);?/g, (_, d) => ch(parseInt(d, 10)))
-      .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&apos;|&#039;/gi, "'")
+      .replace(/&([A-Za-z]+);/g, (m, n) => JUDGE_NAMED[n] ?? JUDGE_NAMED[n.toLowerCase()] ?? m)
       .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => ch(parseInt(h, 16))).replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => ch(parseInt(h, 16))).replace(/\\(.)/g, '$1')
       .replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
   }

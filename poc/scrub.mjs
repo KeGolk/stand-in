@@ -40,13 +40,20 @@ const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 // The text with the usual escapes undone, twice over: NUL bytes, HTML entities, JSON and JavaScript escapes, percent
 // escapes. Used only to look for a raw value after the scrub, never sent.
-const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", sol: '/', equals: '=', plus: '+', num: '#', colon: ':' }
+// Named entities: every HTML named reference of at most 8 letters that stands for one ASCII character, in lowercase
+// (`&lowbar;` and `&period;` are how he.encode's encodeEverything writes `_` and `.`), and `nbsp` as a space.
+const NAMED = {
+  tab: '\t', newline: '\n', nbsp: ' ', excl: '!', quot: '"', num: '#', dollar: '$', percnt: '%', amp: '&', apos: "'", lpar: '(', rpar: ')',
+  ast: '*', midast: '*', plus: '+', comma: ',', period: '.', sol: '/', colon: ':', semi: ';', lt: '<', equals: '=', gt: '>', quest: '?',
+  commat: '@', lsqb: '[', lbrack: '[', bsol: '\\', rsqb: ']', rbrack: ']', hat: '^', lowbar: '_', underbar: '_', grave: '`', lcub: '{',
+  lbrace: '{', verbar: '|', vert: '|', rcub: '}', rbrace: '}',
+}
 const cp = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
 // In the byte view (one character per byte, as latin1 reads them) a code point stands as its UTF-8 bytes.
 export const asBytes = s => Buffer.from(s, 'utf8').toString('latin1')
 const cpBytes = n => asBytes(cp(n))
 // Numeric entities may carry any number of leading zeros (`&#00000097;` is "a" in every browser).
-const ESCAPE = /&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,6});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
+const ESCAPE = /&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,8});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
 // One regex, one pass: seven separate replaces cost seven scans of a large response. NUL bytes go first, in a native
 // replaceAll: as a regex match each one would cost a callback, and a binary body can be mostly NUL.
 // A `%00` the regex would read as a percent escape (any not right after a backslash, which `\\(.)` would take) is

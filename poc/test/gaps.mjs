@@ -7,7 +7,7 @@ import { connect } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
-import { StreamScrub } from '../scrub.mjs'
+import { StreamScrub, WITHHELD, decodedView } from '../scrub.mjs'
 import { Gate } from '../gate.mjs'
 import { ProofChecker, prove } from '../dpop.mjs'
 import { issue, derive } from '../grant.mjs'
@@ -369,4 +369,22 @@ test('D10 tz needs hours, names a zone as the database spells it, and a child ke
   assert.ok(narrower(p, detail(d({ hours: '09-17', tz: 'Europe/Belgrade' }))))
   assert.ok(!narrower(p, detail(d({ hours: '09-17', tz: 'Pacific/Auckland' }))))
   assert.ok(!narrower(p, detail(d({ hours: '09-17' }))))
+})
+
+test('D11 a value whose punctuation is an HTML named reference (&lowbar;, &period;) and the rest entities is withheld, whole or streamed', async () => {
+  // he.encode(v, { encodeEverything: true, useNamedReferences: true }). The decoded view knew ten names, so all of the
+  // value but one character went out (16.15).
+  const names = { _: 'lowbar', '.': 'period', ',': 'comma', '@': 'commat', '!': 'excl', '?': 'quest', $: 'dollar', '(': 'lpar', ')': 'rpar', '[': 'lsqb', ']': 'rsqb', '{': 'lcub', '}': 'rcub', '*': 'ast', ';': 'semi', '^': 'Hat', '`': 'grave', '|': 'vert', '%': 'percnt', '/': 'sol', ':': 'colon', '=': 'equals', '+': 'plus', '#': 'num' }
+  const he = v => [...v].map(c => names[c] ? `&${names[c]};` : `&#x${c.charCodeAt(0).toString(16).toUpperCase()};`).join('')
+  for (const v of [plant(), 'ya29.' + randomBytes(24).toString('base64url'), 'user@example' + randomBytes(9).toString('hex')]) {
+    const { gate } = setup({ keys: [{ name: 'K', value: v, locations: ['https://x.example'] }] })
+    const text = `<p>${he(v)}</p>`
+    truthy(gate.scrubber.scrub(text) === WITHHELD, `${v.slice(0, 3)}...: sent whole`)
+    for (const piece of [1, 16, 1 << 20]) {
+      const stream = new StreamScrub(gate.scrubber.forBytes())
+      let out = ''
+      try { for (let i = 0; i < text.length; i += piece) out += stream.push(text.slice(i, i + piece)); out += stream.end() } catch { /* cut */ }
+      assert.ok(longestRun(decodedView(out), v) < 8, `${v.slice(0, 3)}... in pieces of ${piece}: characters of the value went out`)
+    }
+  }
 })

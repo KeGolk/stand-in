@@ -12,10 +12,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 7/7, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 110 of 110 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 111 of 111 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46 (2026-11-12 to 14) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46 and C9's named-entities form (2026-11-12 to 15) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -615,8 +615,9 @@ here is not searched, not checked and not forwarded.
   whole value): a response header whose name holds a form or a value in any case, plainly or in the decoded view
   below, is dropped whole, since a name cannot carry a `[secret NAME]` mark.
 - Then check a decoded view of the scrubbed text: NUL characters dropped, then HTML numeric entities (with any
-  number of leading zeros) and the named entities `amp`, `lt`, `gt`, `quot`, `apos`, `sol`, `equals`, `plus`, `num`
-  and `colon`, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
+  number of leading zeros), every HTML named reference of at most 8 letters that stands for one ASCII character, in
+  any letter case (`amp`, `lt`, `quot`, `sol`, `colon`, `lowbar`, `period`, `commat`, `percnt`, `bsol` and the rest of
+  WHATWG's list), `nbsp` as a space, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
   undone, all of that twice, and NUL characters dropped again at the end. If any value is readable there, or any form is still present, withhold the body or
   header rather than send it: replace it with a short notice that names no value. Implementations MAY undo more.
 - The body is scrubbed as bytes, not as text: each form and each value is matched as its UTF-8 bytes, and every
@@ -1041,7 +1042,7 @@ on the same log, so state that must survive a restart (key quotas) has to come f
 The black-box suite, run over HTTP: C1 site and origin; C2 unbound host; C3 host spellings; C4 handle placement, shape,
 vendor prefix, header sites; C4d a second site header; C4q query sites and a second site parameter; C5 cross-key hosts; C6 methods, segment scopes, plain paths, overrides;
 C6e overrides in PHP-mangled names, deep JSON and UTF-16, compressed and non-UTF-8 bodies; C7 rate and quota; C8
-hours and key expiry; C9 sixteen reflected forms for two values, one holding `/`, `+` and `=`; C9s a streamed body
+hours and key expiry; C9 eighteen reflected forms for two values, one holding `/`, `+` and `=`; C9s a streamed body
 with the value split across chunks; C9p zero-padded entities, whole and streamed in 16-character pieces; C9g no
 `Range` upstream; C9r redirects and `STI-Notice`; C10 grants and proofs (replay,
 wrong key, other path, longer path, other grant, forged root, other audience, expired, no handle, the scheme and host
@@ -1130,7 +1131,8 @@ spread with NULs in a run's output, now withheld with the notice (X1).
 
 C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh` and SigV4 signing. C45
 (2026-11-13): hop-by-hop headers dropped before the decision. C46 (2026-11-14): a response body in a coding the
-swap point does not decode is withheld. None has run on Hushporter yet.
+swap point does not decode is withheld. C9 gained a form (2026-11-15): punctuation as HTML named references, the
+rest as entities. None has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1645,6 +1647,13 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   both implementations do, the MCP binding too. C46 failed on both first (zstd on the reference, two headers on
   Go), M5 the same; mutants `coded-body` and `coding-list`; the fuzzer now asks for coded bodies. 110 of 110
   mutants caught; HTTP 59 of 59 on both.
+- 2026-11-15: a value whose punctuation came as HTML named references and the rest as entities (what `he.encode`
+  writes with `encodeEverything` and `useNamedReferences`: `pv&lowbar;...`, `ya29&period;...`) went out: a browser
+  reads the whole value there, and the decoded view read all of it but the punctuation. The decoded view knew ten
+  names (the Go one thirteen), not `lowbar`, `period` or `commat`. 7.5 now undoes every named reference of at most 8
+  letters that stands for an ASCII character, the same table in both, so the 8-letter tail rule still holds. C9's new form
+  `named-entities` failed on both first, as did D11 and the Go test; the judge has its own table of WHATWG's ASCII
+  names; mutant `named-ascii`. 111 of 111 mutants caught; HTTP 59 of 59 on both.
 
 ## Appendix A. Wire examples
 
