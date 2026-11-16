@@ -243,19 +243,30 @@ func denied(path string, deny []string) bool {
 	for i, r := range raw {
 		segs[i], ok[i] = readSegment(r)
 	}
-	for _, x := range deny {
-		pat := segments(asciiLower(x))
-		if len(pat) > len(segs) {
-			continue
+	// The path is also read with its last segment cut at its first '.', when
+	// something is left before it: a format suffix, which Rails routes to the
+	// same action (/v1/tokens.json is /v1/tokens) and Spring MVC before 5.3
+	// matched by default.
+	var cut []string
+	if n := len(segs); n > 0 && ok[n-1] {
+		if i := strings.IndexByte(segs[n-1], '.'); i > 0 {
+			cut = append(append([]string(nil), segs[:n-1]...), segs[n-1][:i])
 		}
-		hit := true
+	}
+	match := func(pat, segs []string) bool {
+		if len(pat) > len(segs) {
+			return false
+		}
 		for i, q := range pat {
 			if q != "*" && ok[i] && segs[i] != q {
-				hit = false
-				break
+				return false
 			}
 		}
-		if hit {
+		return true
+	}
+	for _, x := range deny {
+		pat := segments(asciiLower(x))
+		if match(pat, segs) || cut != nil && match(pat, cut) {
 			return true
 		}
 	}

@@ -69,7 +69,7 @@ var b64 = base64.StdEncoding.EncodeToString
 
 func FuzzDenied(f *testing.F) {
 	for _, s := range [][2]string{{"/v1/tokens", "/v1/tokens"}, {"/V1/%54okens;x/y", "/v1/tokens"}, {"/a/b/c?q=/v1/tokens", "/a/*/c"},
-		{"/v1/%zz", "/v1/tokens"}, {"/v1/%C0%80", "/v1/x"}, {"/v1/%E2%82%AC", "/v1/x"}, {"/v1/tokens-x", "/v1/tokens"}, {"//v1//tokens/", "/v1/tokens"}} {
+		{"/v1/%zz", "/v1/tokens"}, {"/v1/tokens.json", "/v1/tokens"}, {"/v1/.json", "/v1/*"}, {"/v1/%C0%80", "/v1/x"}, {"/v1/%E2%82%AC", "/v1/x"}, {"/v1/tokens-x", "/v1/tokens"}, {"//v1//tokens/", "/v1/tokens"}} {
 		f.Add(s[0], s[1])
 	}
 	f.Fuzz(func(t *testing.T, path, deny string) {

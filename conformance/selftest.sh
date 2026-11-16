@@ -54,6 +54,7 @@ mutate header-name    server.mjs 's/if \(gate\.scrubber\.holdsAnyCase\(h\)\) \{ 
 mutate stream-batch   scrub.mjs 's/ \|\| \(this\.window\.length > 65536 && p < this\.window\.length >> 1\)//'
 mutate padded-stream  scrub.mjs 's/ \|\| view\.padded \|\| PRIVATE_KEY/ || PRIVATE_KEY/'
 mutate named-ascii    scrub.mjs 's/ lowbar: \x27_\x27, underbar: \x27_\x27,//'
+mutate deny-suffix    grant.mjs 's/ \|\| \(cut !== null && matches\(pat, cut\)\)//'
 mutate rfc2231        gate.mjs  's/\|name\\s\*\\\*\/i\.test\(bare\)/\/i.test(bare)/; s/if \(m\[1\] !== \x27\x27\) return true/if (false) return true/; s/if \(isOverride\(v\)\) return true/if (false) return true/'
 mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.window = seen.slice(-(this.keep + 1))/'
 mutate nul-counted    scrub.mjs 's/(const reads = n => decodedView\(p\.slice\(-n\)\.replace\([^\n]*?, \x27\x27\))/$1.replaceAll(\x27\\0\x27, \x27 \x27)/'

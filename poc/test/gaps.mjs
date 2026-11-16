@@ -388,3 +388,10 @@ test('D11 a value whose punctuation is an HTML named reference (&lowbar;, &perio
     }
   }
 })
+
+test('D12 a deny path covers its last segment with a format suffix (/v1/tokens.json), as Rails and older Spring route it', async () => {
+  const { denied } = await import('../grant.mjs')
+  const deny = ['/v1/tokens', '/accounts/*/keys']
+  for (const p of ['/v1/tokens.json', '/V1/Tokens.JSON;a=b', '/v1/tokens.', '/accounts/abc/keys.xml', '/v1/tokens.json?x=1']) assert.ok(denied(p, deny), `${p} is not denied`)
+  for (const p of ['/v1/models.json', '/v1/tokensjson', '/v1/.json', '/accounts/abc.keys', '/v1/tokens-list']) assert.ok(!denied(p, deny), `${p} is denied`)
+})

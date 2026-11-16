@@ -258,3 +258,20 @@ func TestNamedEntitiesASCII(t *testing.T) {
 		}
 	}
 }
+
+// A format suffix on the last segment (Rails routes /v1/tokens.json to
+// /v1/tokens; Spring MVC before 5.3 matched /v1/tokens.* by default) is read
+// as the segment before it, so a deny path covers it (SPEC 5.3, 16.15).
+func TestDenyFormatSuffix(t *testing.T) {
+	deny := []string{"/v1/tokens", "/accounts/*/keys"}
+	for _, p := range []string{"/v1/tokens.json", "/V1/Tokens.JSON;a=b", "/v1/tokens.", "/accounts/abc/keys.xml", "/v1/tokens.json?x=1"} {
+		if !denied(p, deny) {
+			t.Errorf("%s is not denied", p)
+		}
+	}
+	for _, p := range []string{"/v1/models.json", "/v1/tokensjson", "/v1/.json", "/accounts/abc.keys", "/v1/tokens-list"} {
+		if denied(p, deny) {
+			t.Errorf("%s is denied", p)
+		}
+	}
+}

@@ -12,10 +12,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 7/7, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 111 of 111 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 112 of 112 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46 and C9's named-entities form (2026-11-12 to 15) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes (2026-11-12 to 16) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -304,7 +304,7 @@ larger than `max_body` is refused (`too-large`).
 | `locations` | `https://` origins, lowercase host, no path, no default port; at least one (RFC 9396 common field) |
 | `actions` | HTTP methods, uppercase; empty or absent means any |
 | `paths` | Path scopes, matched by whole segments: `/user` covers `/user` and `/user/repos`, never `/users/x`; a scope ending in `/` covers what is below it; empty or absent means any |
-| `deny_paths` | Up to 64 path scopes the key may never be used on, whatever `paths` allows. Each starts with `/`, is printable ASCII, has no `%`, `;`, `?`, `#`, `//` or dot segment, and uses `*` only as a whole segment, which stands for any one segment. Matched by whole segments like `paths`, but compared the way an upstream might read the path: each request segment percent-decoded as UTF-8, cut at its first `;`, with A to Z lowered (ASCII only), so `/User/%54okens;x` is under `/user/tokens`. A request segment that does not decode matches any segment of a deny path. Empty or absent means none |
+| `deny_paths` | Up to 64 path scopes the key may never be used on, whatever `paths` allows. Each starts with `/`, is printable ASCII, has no `%`, `;`, `?`, `#`, `//` or dot segment, and uses `*` only as a whole segment, which stands for any one segment. Matched by whole segments like `paths`, but compared the way an upstream might read the path: each request segment percent-decoded as UTF-8, cut at its first `;`, with A to Z lowered (ASCII only), so `/User/%54okens;x` is under `/user/tokens`. The path is also compared with its last segment cut at its first `.`, when something is left before it: a format suffix, which Rails routes to the same action and Spring MVC before 5.3 matched by default, so `/user/tokens.json` is under `/user/tokens` too. A request segment that does not decode matches any segment of a deny path. Empty or absent means none |
 | `limits.per_minute` | At most this many requests in any rolling 60 seconds |
 | `limits.quota` | At most this many requests in the life of the key or the grant link that sets it |
 | `limits.hours` | `"HH-HH"`, two digits each, 0 to 24, start not equal to end, in `tz` or else the swap point's local time; a start above the end wraps midnight |
@@ -1132,7 +1132,8 @@ spread with NULs in a run's output, now withheld with the notice (X1).
 C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh` and SigV4 signing. C45
 (2026-11-13): hop-by-hop headers dropped before the decision. C46 (2026-11-14): a response body in a coding the
 swap point does not decode is withheld. C9 gained a form (2026-11-15): punctuation as HTML named references, the
-rest as entities. None has run on Hushporter yet.
+rest as entities. C35 gained format suffixes (2026-11-16): `/v1/tokens.json` is under the deny path `/v1/tokens`.
+None has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1654,6 +1655,12 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   letters that stands for an ASCII character, the same table in both, so the 8-letter tail rule still holds. C9's new form
   `named-entities` failed on both first, as did D11 and the Go test; the judge has its own table of WHATWG's ASCII
   names; mutant `named-ascii`. 111 of 111 mutants caught; HTTP 59 of 59 on both.
+- 2026-11-16: a deny path did not cover its last segment with a format suffix. Rails routes `/v1/tokens.json` to
+  the same action as `/v1/tokens` (its `(.:format)`), and Spring MVC before 5.3 matched `/v1/tokens.*` by default,
+  so a key denied `/v1/tokens` could still reach it as `/v1/tokens.json` on such an upstream. Both implementations
+  now also compare the path with its last segment cut at its first `.`, when something is left before it
+  (`/v1/.json` stays as it is). C35 failed on both first with five suffixed paths, and passes with four near misses
+  still forwarded; D12, the Go test and a FuzzDenied seed; mutant `deny-suffix`. 112 of 112 mutants caught; HTTP 59 of 59 on both.
 
 ## Appendix A. Wire examples
 

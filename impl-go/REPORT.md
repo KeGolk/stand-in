@@ -324,3 +324,9 @@ receipt and no output.
   `nbsp`, the same table as the reference. It had thirteen names, so `&lowbar;` and `&period;` (he.encode's
   `encodeEverything` with named references) left a value readable to a browser and not to the decoded view.
   `TestNamedEntitiesASCII` and C9's `named-entities` form failed here first.
+
+## Thirteenth round (2026-11-16, SPEC 16.15)
+
+- `denied` also compares the path with its last segment cut at its first `.` when something is left before it (a
+  format suffix: Rails, Spring MVC before 5.3). `/v1/tokens.json` went out on a key denied `/v1/tokens`. C35 and
+  `TestDenyFormatSuffix` failed here first.

@@ -60,7 +60,7 @@ export const under = (path, scope) => path === scope || path.startsWith(scope.en
 // percent-decoded as UTF-8, cut at its first `;` (a matrix parameter), with A to Z in lower case (ASCII only, so every
 // implementation lowers the same way). So `/User/%54okens;x` is under the deny path `/user/tokens`. A `*` segment
 // stands for any one segment. A segment that does not decode matches any segment of a deny path: how the upstream
-// reads it is anyone's guess. Callers check the path is plain first (no dot segment, no encoded dot, slash or percent,
+// reads it is anyone's guess. A format suffix on the last segment is cut too (`unsuffixed`). Callers check the path is plain first (no dot segment, no encoded dot, slash or percent,
 // no `//`).
 const denyPattern = x => typeof x === 'string' && x.length <= 1024 && /^[\x21-\x7e]+$/.test(x) && x.startsWith('/') && plainPathShape(x) && !/[%;?#]/.test(x) &&
   x.split('/').every(s => s === '*' || !s.includes('*'))
@@ -69,10 +69,13 @@ const segments = p => p.split('?')[0].split('/').filter(Boolean)
 const lower = s => s.replace(/[A-Z]+/g, m => m.toLowerCase())
 function readSegment(s) { try { return lower(decodeURIComponent(s.split(';')[0])) } catch { return null } }
 const matches = (pat, segs) => pat.length <= segs.length && pat.every((x, i) => x === '*' || segs[i] === null || segs[i] === x)
+// The path is also read with its last segment cut at its first `.`, when something is left before it: a format suffix,
+// which Rails routes to the same action (`/v1/tokens.json` is `/v1/tokens`) and Spring MVC before 5.3 matched by default.
+const unsuffixed = segs => { const t = segs.at(-1), i = t?.indexOf('.') ?? -1; return i > 0 ? [...segs.slice(0, -1), t.slice(0, i)] : null }
 export const denied = (path, deny) => {
   if (!deny.length) return false
-  const segs = segments(path).map(readSegment)
-  return deny.some(x => matches(segments(lower(x)), segs))
+  const segs = segments(path).map(readSegment), cut = unsuffixed(segs)
+  return deny.some(x => { const pat = segments(lower(x)); return matches(pat, segs) || (cut !== null && matches(pat, cut)) })
 }
 // Does deny path `c` deny at least what `p` denies? A `*` in `c` covers anything in `p`; a name covers only itself.
 const denyCovers = (c, p) => { const a = segments(lower(c)), b = segments(lower(p)); return a.length <= b.length && a.every((x, i) => x === '*' || x === b[i]) }
