@@ -395,3 +395,10 @@ test('D12 a deny path covers its last segment with a format suffix (/v1/tokens.j
   for (const p of ['/v1/tokens.json', '/V1/Tokens.JSON;a=b', '/v1/tokens.', '/accounts/abc/keys.xml', '/v1/tokens.json?x=1']) assert.ok(denied(p, deny), `${p} is not denied`)
   for (const p of ['/v1/models.json', '/v1/tokensjson', '/v1/.json', '/accounts/abc.keys', '/v1/tokens-list']) assert.ok(!denied(p, deny), `${p} is denied`)
 })
+
+test('D13 a deny path covers a segment with white space around it, and skips a segment of white space only (CVE-2016-5007)', async () => {
+  const { denied } = await import('../grant.mjs')
+  const deny = ['/v1/tokens']
+  for (const p of ['/v1/tokens%20', '/v1/%20tokens', '/v1/tokens%09', '/v1%0D/tokens', '/v1/%20/tokens', '/v1/tokens%E3%80%80', '/v1/tokens%20.json']) assert.ok(denied(p, deny), `${p} is not denied`)
+  for (const p of ['/v1/to%20kens', '/v1/tokens%C2%A0', '/v1/tokens-list']) assert.ok(!denied(p, deny), `${p} is denied`)
+})

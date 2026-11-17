@@ -67,14 +67,18 @@ const denyPattern = x => typeof x === 'string' && x.length <= 1024 && /^[\x21-\x
 const plainPathShape = x => !x.includes('//') && !x.split('/').some(s => s === '.' || s === '..')
 const segments = p => p.split('?')[0].split('/').filter(Boolean)
 const lower = s => s.replace(/[A-Z]+/g, m => m.toLowerCase())
-function readSegment(s) { try { return lower(decodeURIComponent(s.split(';')[0])) } catch { return null } }
+// White space as Java's Character.isWhitespace has it: Spring MVC trimmed it from each segment and dropped
+// a segment left empty (CVE-2016-5007), so `/v1/tokens%20` and `/v1/%20/tokens` were `/v1/tokens` there.
+const JAVA_WS = '[\\t\\n\\v\\f\\r\\x1c-\\x20\\u1680\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]'
+const trimWS = s => s.replace(new RegExp(`^${JAVA_WS}+|${JAVA_WS}+$`, 'gu'), '')
+function readSegment(s) { try { return lower(trimWS(decodeURIComponent(s.split(';')[0]))) } catch { return null } }
 const matches = (pat, segs) => pat.length <= segs.length && pat.every((x, i) => x === '*' || segs[i] === null || segs[i] === x)
 // The path is also read with its last segment cut at its first `.`, when something is left before it: a format suffix,
 // which Rails routes to the same action (`/v1/tokens.json` is `/v1/tokens`) and Spring MVC before 5.3 matched by default.
-const unsuffixed = segs => { const t = segs.at(-1), i = t?.indexOf('.') ?? -1; return i > 0 ? [...segs.slice(0, -1), t.slice(0, i)] : null }
+const unsuffixed = segs => { const t = segs.at(-1), i = t?.indexOf('.') ?? -1, c = i > 0 ? trimWS(t.slice(0, i)) : ''; return c ? [...segs.slice(0, -1), c] : null }
 export const denied = (path, deny) => {
   if (!deny.length) return false
-  const segs = segments(path).map(readSegment), cut = unsuffixed(segs)
+  const segs = segments(path).map(readSegment).filter(x => x !== ''), cut = unsuffixed(segs)
   return deny.some(x => { const pat = segments(lower(x)); return matches(pat, segs) || (cut !== null && matches(pat, cut)) })
 }
 // Does deny path `c` deny at least what `p` denies? A `*` in `c` covers anything in `p`; a name covers only itself.

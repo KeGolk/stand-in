@@ -330,3 +330,9 @@ receipt and no output.
 - `denied` also compares the path with its last segment cut at its first `.` when something is left before it (a
   format suffix: Rails, Spring MVC before 5.3). `/v1/tokens.json` went out on a key denied `/v1/tokens`. C35 and
   `TestDenyFormatSuffix` failed here first.
+
+## Fourteenth round (2026-11-17, SPEC 16.15)
+
+- `readSegment` trims Java white space (`javaSpace`) after decoding, and `denied` drops a segment left empty, as
+  Spring MVC read paths until the CVE-2016-5007 fix. `/v1/tokens%20` and `/v1/%20/tokens` went out on a key denied
+  `/v1/tokens`. C35 and `TestDenyTrimmedSegment` failed here first.

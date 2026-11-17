@@ -275,3 +275,21 @@ func TestDenyFormatSuffix(t *testing.T) {
 		}
 	}
 }
+
+// White space around a segment is trimmed, and a segment of white space only
+// is dropped, the way Spring MVC read paths until the CVE-2016-5007 fix, so
+// /v1/tokens%20 and /v1/%20/tokens are under the deny path /v1/tokens (SPEC
+// 5.3, 16.15).
+func TestDenyTrimmedSegment(t *testing.T) {
+	deny := []string{"/v1/tokens"}
+	for _, p := range []string{"/v1/tokens%20", "/v1/%20tokens", "/v1/tokens%09", "/v1%0D/tokens", "/v1/%20/tokens", "/v1/tokens%E3%80%80", "/v1/tokens%20.json"} {
+		if !denied(p, deny) {
+			t.Errorf("%s is not denied", p)
+		}
+	}
+	for _, p := range []string{"/v1/to%20kens", "/v1/tokens%C2%A0", "/v1/tokens-list"} {
+		if denied(p, deny) {
+			t.Errorf("%s is denied", p)
+		}
+	}
+}

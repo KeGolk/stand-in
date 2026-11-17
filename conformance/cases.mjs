@@ -731,7 +731,9 @@ export function cases(ctx) {
       const h = { headers: bearer(await A.handle('DENY_KEY')) }
       for (const t of ['/v1/tokens', '/v1/tokens/', '/v1/tokens/abc', '/v1/tokens?x=1', '/V1/Tokens', '/v1/%74okens', '/v1/%54OKENS', '/v1/tokens;a=b', '/v1;x/tokens', '/accounts/abc/keys', '/accounts/ABC/KEYS/1', '/v1/%zz/x',
         // A format suffix: Rails routes /v1/tokens.json to /v1/tokens, Spring MVC before 5.3 matched /v1/tokens.* too.
-        '/v1/tokens.json', '/V1/Tokens.JSON;a=b', '/v1/tokens.', '/accounts/abc/keys.xml', '/v1/tokens.json?x=1']) {
+        '/v1/tokens.json', '/V1/Tokens.JSON;a=b', '/v1/tokens.', '/accounts/abc/keys.xml', '/v1/tokens.json?x=1',
+        // White space around a segment, and a segment of white space only: Spring MVC trimmed and dropped them until the CVE-2016-5007 fix.
+        '/v1/tokens%20', '/v1/%20tokens', '/v1/tokens%09', '/v1%0D/tokens', '/v1/%20/tokens', '/v1/tokens%E3%80%80', '/v1/tokens%20.json']) {
         up.clear()
         const r = await A.call('GET', `/deny.example.com${t}`, h)
         check(r.refusal === 'out-of-scope', `${t}: got ${r.status} ${r.refusal ?? ''}`)
@@ -743,7 +745,7 @@ export function cases(ctx) {
         const r = await raw(A.url, `GET /deny.example.com${t} HTTP/1.1`, [`Authorization: ${h.headers.authorization}`])
         check(r.status === 403 && up.seen.length === 0, `${t}: got ${r.status} ${r.refusal ?? ''}`)
       }
-      for (const t of ['/v1/tokens-list', '/v1/models', '/accounts/abc', '/accounts/abc/keysets', '/v1/models.json', '/v1/tokensjson', '/v1/.json', '/accounts/abc.keys']) {
+      for (const t of ['/v1/tokens-list', '/v1/models', '/accounts/abc', '/accounts/abc/keysets', '/v1/models.json', '/v1/tokensjson', '/v1/.json', '/accounts/abc.keys', '/v1/to%20kens', '/v1/tokens%C2%A0']) {
         const r = await A.call('GET', `/deny.example.com${t}`, h)
         check(r.status === 200, `${t}, not under a deny path, got ${r.status} ${r.refusal ?? ''}`)
       }

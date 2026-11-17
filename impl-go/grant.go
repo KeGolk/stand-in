@@ -230,18 +230,31 @@ func readSegment(s string) (string, bool) {
 	if err != nil || !utf8.ValidString(d) {
 		return "", false
 	}
-	return asciiLower(d), true
+	return asciiLower(strings.TrimFunc(d, javaSpace)), true
+}
+
+// javaSpace is white space as Java's Character.isWhitespace has it: Spring
+// MVC trimmed it from each segment and dropped a segment left
+// empty (CVE-2016-5007), so /v1/tokens%20 and /v1/%20/tokens were /v1/tokens.
+func javaSpace(r rune) bool {
+	switch {
+	case r >= '\t' && r <= '\r', r >= 0x1c && r <= 0x20, r == 0x1680, r >= 0x2000 && r <= 0x2006, r >= 0x2008 && r <= 0x200a,
+		r == 0x2028, r == 0x2029, r == 0x205f, r == 0x3000:
+		return true
+	}
+	return false
 }
 
 func denied(path string, deny []string) bool {
 	if len(deny) == 0 {
 		return false
 	}
-	raw := segments(path)
-	segs := make([]string, len(raw))
-	ok := make([]bool, len(raw))
-	for i, r := range raw {
-		segs[i], ok[i] = readSegment(r)
+	var segs []string
+	var ok []bool
+	for _, r := range segments(path) {
+		if s, k := readSegment(r); !k || s != "" { // a segment of white space only is dropped
+			segs, ok = append(segs, s), append(ok, k)
+		}
 	}
 	// The path is also read with its last segment cut at its first '.', when
 	// something is left before it: a format suffix, which Rails routes to the
@@ -250,7 +263,9 @@ func denied(path string, deny []string) bool {
 	var cut []string
 	if n := len(segs); n > 0 && ok[n-1] {
 		if i := strings.IndexByte(segs[n-1], '.'); i > 0 {
-			cut = append(append([]string(nil), segs[:n-1]...), segs[n-1][:i])
+			if c := strings.TrimFunc(segs[n-1][:i], javaSpace); c != "" {
+				cut = append(append([]string(nil), segs[:n-1]...), c)
+			}
 		}
 	}
 	match := func(pat, segs []string) bool {
