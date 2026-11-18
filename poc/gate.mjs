@@ -74,6 +74,11 @@ function jsonKeys(v, depth = 0) {
   if (depth > 64) return true
   return Object.entries(v).some(([k, x]) => isOverride(k) || jsonKeys(x, depth + 1))
 }
+// A header that rewrites the path upstream, on every request that carries a handle: a name that is `url`, `uri` or
+// `path`, or ends in one after `-` or `_`, in any case. Symfony and Zend Framework routed on X-Original-URL and
+// X-Rewrite-URL (CVE-2018-14773; PHP reads `_` as `-`), and proxies set X-Original-URI, X-Forwarded-Uri and
+// X-Envoy-Original-Path: the path the rules checked would not be the one the upstream acts on.
+export const rewritesPath = headers => headers.some(([k]) => /(?:^|[-_])(?:url|uri|path)$/i.test(k))
 export function overridesMethod(headers, path, body) {
   if (headers.some(([k]) => /method/i.test(k) && k.toLowerCase() !== 'access-control-request-method')) return true
   const fieldNames = q => { try { return [...new URLSearchParams(q).keys()] } catch { return [] } }
@@ -519,6 +524,7 @@ export class Gate {
     if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
     const pathOnly = req.path.split('?')[0]
     if ((k.paths.length || k.deny_paths.length || k.site.sigv4 || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
+    if (rewritesPath(req.headers)) return this.#refuse('path-not-plain', 'a header that rewrites the path upstream (X-Original-URL, say)', ctx)
     if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
     // A Basic site takes one gzip coding (git compresses its fetch requests), read as it decompresses.
     const gz = k.site.basic && plain !== null

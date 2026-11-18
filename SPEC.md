@@ -12,10 +12,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 7/7, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 113 of 113 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 114 of 114 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space (2026-11-12 to 17) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, and C6's path-rewriting headers (2026-11-12 to 18) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -567,7 +567,12 @@ here is not searched, not checked and not forwarded.
    the key's locations (`not-bound-here`); refuse an expired key (`expired`).
 6. Scope. When the key has paths or deny paths, or the request is remote, the path must be plain: no dot segment in any spelling
    (`.`, `..`, and `..;`, which Tomcat and Spring read as `..`), no `%2e`, `%2f`, `%5c` or `%25` in any case, no `//`
-   (`path-not-plain`). Then the key's methods (`out-of-scope`).
+   (`path-not-plain`). On every request that carries a handle, whatever the key's rules, no header that rewrites the
+   path upstream: a name that is `url`, `uri` or `path`, or ends in one after `-` or `_`, in any case
+   (`path-not-plain`). Symfony and Zend Framework routed on `X-Original-URL` and `X-Rewrite-URL` (CVE-2018-14773; PHP
+   reads `_` as `-`), and proxies set `X-Original-URI`, `X-Forwarded-Uri` and `X-Envoy-Original-Path`: the path
+   checked here, and shown on an approval card, would not be the one the upstream acts on. Then the key's methods
+   (`out-of-scope`).
 7. Body encoding, on every request that carries a handle: refuse a `Content-Encoding` member other than `identity`
    (empty members aside), and a `Content-Type` charset other than `utf-8`, `utf8` or `us-ascii` in any case, every
    `charset` parameter counted, its value trimmed of quotes too (`encoded-body`). The checks read the body as UTF-8; a body the
@@ -1133,7 +1138,8 @@ C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh
 (2026-11-13): hop-by-hop headers dropped before the decision. C46 (2026-11-14): a response body in a coding the
 swap point does not decode is withheld. C9 gained a form (2026-11-15): punctuation as HTML named references, the
 rest as entities. C35 gained format suffixes (2026-11-16): `/v1/tokens.json` is under the deny path `/v1/tokens`.
-C35 gained white space around a segment (2026-11-17): `/v1/tokens%20` and `/v1/%20/tokens` are too. None has run on Hushporter yet.
+C35 gained white space around a segment (2026-11-17): `/v1/tokens%20` and `/v1/%20/tokens` are too.
+C6 gained path-rewriting headers (2026-11-18): `X-Original-URL` and the like are refused with a handle. None has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1669,6 +1675,14 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   white space there and stays. C35 failed on both first with seven such paths and passes with two near misses still
   forwarded; D13, the Go test, two FuzzDenied seeds (a minute of fuzzing found no difference); mutant `deny-trim`
   (and `deny-bytes` follows the rewritten line). 113 of 113 mutants caught; HTTP 59 of 59 on both.
+- 2026-11-18: a header that rewrites the path upstream went through with a handle. Symfony and Zend Framework routed
+  on `X-Original-URL` and `X-Rewrite-URL` until CVE-2018-14773, so a request checked (and approved) as
+  `GET /repos/kegolk/x` with `X-Original-URL: /orgs/x` acted on `/orgs/x` there, past `paths`, `deny_paths` and the
+  approval digest. Step 6 now refuses, on every request that carries a handle, a header named `url`, `uri` or `path`
+  or ending in one after `-` or `_` (`path-not-plain`), the way step 7 treats any header holding `method`. C6 failed
+  on both first with seven such names and passes with three near misses forwarded; the whole suite passes with the
+  rule in place, so no case's client sends one. D14, the Go test; mutant `path-rewrite`. 114 of 114 mutants caught;
+  HTTP 59 of 59 on both.
 
 ## Appendix A. Wire examples
 

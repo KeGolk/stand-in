@@ -336,3 +336,9 @@ receipt and no output.
 - `readSegment` trims Java white space (`javaSpace`) after decoding, and `denied` drops a segment left empty, as
   Spring MVC read paths until the CVE-2016-5007 fix. `/v1/tokens%20` and `/v1/%20/tokens` went out on a key denied
   `/v1/tokens`. C35 and `TestDenyTrimmedSegment` failed here first.
+
+## Fifteenth round (2026-11-18, SPEC 16.15)
+
+- Step 6 refuses `path-not-plain` for a header that rewrites the path upstream (`rewritesPath`: a name that is
+  `url`, `uri` or `path` or ends in one after `-` or `_`), on every request with a handle. `X-Original-URL` went
+  through, which Symfony and Zend Framework routed on (CVE-2018-14773). C6 and `TestRewritesPath` failed here first.

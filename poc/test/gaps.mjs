@@ -402,3 +402,9 @@ test('D13 a deny path covers a segment with white space around it, and skips a s
   for (const p of ['/v1/tokens%20', '/v1/%20tokens', '/v1/tokens%09', '/v1%0D/tokens', '/v1/%20/tokens', '/v1/tokens%E3%80%80', '/v1/tokens%20.json']) assert.ok(denied(p, deny), `${p} is not denied`)
   for (const p of ['/v1/to%20kens', '/v1/tokens%C2%A0', '/v1/tokens-list']) assert.ok(!denied(p, deny), `${p} is denied`)
 })
+
+test('D14 a header that rewrites the path upstream (X-Original-URL, X-Rewrite-URL, CVE-2018-14773) is refused with a handle', async () => {
+  const { rewritesPath } = await import('../gate.mjs')
+  for (const n of ['X-Original-URL', 'x-rewrite-url', 'X_Original_URL', 'X-Original-URI', 'X-Forwarded-Uri', 'X-Envoy-Original-Path', 'URL', 'path']) assert.ok(rewritesPath([[n, '/x']]), `${n} passed`)
+  for (const n of ['X-Urls', 'X-Pathway', 'X-Request-Id', 'Content-Type', 'Authorization']) assert.ok(!rewritesPath([[n, '/x']]), `${n} refused`)
+})

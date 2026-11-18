@@ -293,3 +293,19 @@ func TestDenyTrimmedSegment(t *testing.T) {
 		}
 	}
 }
+
+// A header that rewrites the path upstream (Symfony and Zend Framework routed
+// on X-Original-URL and X-Rewrite-URL, CVE-2018-14773) is refused with a
+// handle: the checked path would not be the one the upstream acts on.
+func TestRewritesPath(t *testing.T) {
+	for _, n := range []string{"X-Original-URL", "x-rewrite-url", "X_Original_URL", "X-Original-URI", "X-Forwarded-Uri", "X-Envoy-Original-Path", "URL", "path"} {
+		if !rewritesPath([]Header{{Name: n, Value: "/x"}}) {
+			t.Errorf("%s passed", n)
+		}
+	}
+	for _, n := range []string{"X-Urls", "X-Pathway", "X-Request-Id", "Content-Type", "Authorization"} {
+		if rewritesPath([]Header{{Name: n, Value: "/x"}}) {
+			t.Errorf("%s refused", n)
+		}
+	}
+}

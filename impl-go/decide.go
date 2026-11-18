@@ -401,6 +401,23 @@ func bodyHasMethod(b []byte, jsonType bool) bool {
 	return false
 }
 
+// rewritesPath: a header that rewrites the path upstream, on every request
+// that carries a handle. A name that is url, uri or path, or ends in one after
+// '-' or '_', in any case: Symfony and Zend Framework routed on X-Original-URL
+// and X-Rewrite-URL (CVE-2018-14773; PHP reads '_' as '-'), and proxies set
+// X-Original-URI, X-Forwarded-Uri and X-Envoy-Original-Path.
+func rewritesPath(hs []Header) bool {
+	for _, h := range hs {
+		n := asciiLower(h.Name)
+		for _, w := range []string{"url", "uri", "path"} {
+			if n == w || strings.HasSuffix(n, "-"+w) || strings.HasSuffix(n, "_"+w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func methodOverride(req *Request, query string) bool {
 	for _, h := range req.Headers {
 		if containsFold(h.Name, "method") && !strings.EqualFold(h.Name, "access-control-request-method") {
@@ -777,6 +794,9 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		if !plainPath(d.pathPart) {
 			return 0, refuse("path-not-plain", "the path is not plain")
 		}
+	}
+	if rewritesPath(req.Headers) {
+		return 0, refuse("path-not-plain", "a header that rewrites the path upstream (X-Original-URL, say)")
 	}
 	if len(pol.Actions) > 0 && !slices.Contains(pol.Actions, req.Method) {
 		return 0, refuse("out-of-scope", "the key does not allow "+req.Method)

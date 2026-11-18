@@ -186,7 +186,7 @@ export function cases(ctx) {
       check(r.refusal === 'not-bound-here', `expected not-bound-here, got ${r.status} ${r.refusal}`)
       check(up.seen.length === 0, 'something reached the upstream')
     }],
-    ['C6', 'methods, segment scopes, plain paths and method overrides', async () => {
+    ['C6', 'methods, segment scopes, plain paths, method overrides and path-rewriting headers', async () => {
       const h = await A.handle('GITHUB_TOKEN')
       const tries = [
         ['out-of-scope', 'DELETE', '/repos/kegolk/x'],
@@ -210,6 +210,18 @@ export function cases(ctx) {
       for (const [hname, hval] of [['x-http-method-override', 'DELETE'], ['x-original-http-method', 'DELETE'], ['x-method', 'DELETE']]) {
         const r = await A.call('GET', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), [hname]: hval } })
         check(r.refusal === 'method-override', `${hname}: got ${r.status} ${r.refusal}`)
+      }
+      // A header that rewrites the path upstream: Symfony and Zend Framework routed on X-Original-URL and X-Rewrite-URL
+      // (CVE-2018-14773), PHP reads `_` as `-`, and proxies set X-Original-URI, X-Forwarded-Uri and X-Envoy-Original-Path.
+      // The checked path would not be the one the upstream acts on.
+      for (const hname of ['x-original-url', 'X-Rewrite-URL', 'x_original_url', 'x-original-uri', 'x-forwarded-uri', 'x-envoy-original-path', 'url']) {
+        up.clear()
+        const r = await raw(A.url, 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, `${hname}: /orgs/x`])
+        check(r.refusal === 'path-not-plain' && up.seen.length === 0, `${hname}: got ${r.status} ${r.refusal ?? ''}`)
+      }
+      for (const hname of ['x-urls', 'x-pathway', 'x-request-id']) {
+        const r = await raw(A.url, 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, `${hname}: /orgs/x`])
+        check(r.status === 200, `${hname}, which rewrites nothing, got ${r.status} ${r.refusal ?? ''}`)
       }
       for (const [ct, body] of [['application/x-www-form-urlencoded', '%5Fmethod=DELETE'], ['application/json', '{"_method":"DELETE"}'], ['application/json', '{"\\u005fmethod":"DELETE"}']]) {
         const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': ct }, body })
