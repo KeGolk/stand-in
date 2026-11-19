@@ -78,8 +78,15 @@ export function noticeOf(gate, forward, seen) {
 // STI-Reason is percent-encoded UTF-8 (section 8), so any language fits in a header; undecodable means none.
 const reason = v => { if (v == null) return null; try { return decodeURIComponent(v) } catch { return null } }
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
-// Any sign of an upgrade: the header itself, `upgrade` listed in Connection, or HTTP2-Settings (h2c).
-export const wantsUpgrade = h => h.upgrade !== undefined || h['http2-settings'] !== undefined || (h.connection ?? '').split(',').map(fieldText).includes('upgrade')
+// The headers the decision reads, from [name, value] pairs as the request gave them (7.4, before step 1): whether it
+// asks to change protocol (an Upgrade or HTTP2-Settings header, or `upgrade` listed in Connection), then the hop-by-hop ones and every one a Connection header names dropped. Proxy-Authorization
+// is kept to be searched (step 3); it is never sent on. The HTTP binding and http_request (MCP) both use it.
+export function forThisHop(pairs) {
+  const named = new Set(pairs.flatMap(([h, v]) => /^connection$/i.test(h) ? String(v).split(',').map(fieldText) : []))
+  const upgrade = named.has('upgrade') || pairs.some(([h]) => /^(?:upgrade|http2-settings)$/i.test(h))
+  const headers = pairs.filter(([h]) => { const n = h.toLowerCase(); return n === 'proxy-authorization' || !HOP.has(n) && !named.has(n) })
+  return { headers, upgrade }
+}
 export function serve(gate, { dial = o => o, relay = false, control = null, port = 0 } = {}) {
   const server = createServer(async (req, res) => {
     // The body is read whole (its hash is in the proof and the receipt), up to the gate's limit. Past it, the rest is
@@ -113,19 +120,16 @@ export function serve(gate, { dial = o => o, relay = false, control = null, port
     if (!m) return send(404, { 'content-type': 'text/plain' }, 'route is /<host>/<path>')
     // The headers the decision reads are the ones that go on: hop-by-hop ones, and every one Connection names, are
     // dropped first (7.4 step 1). Proxy-Authorization is kept to be searched (step 3); it is never sent on.
-    const raw = req.rawHeaders, named = new Set(raw.flatMap((h, i) => i % 2 === 0 && /^connection$/i.test(h) ? raw[i + 1].split(',').map(fieldText) : []))
-    const headers = []
-    for (let i = 0; i < raw.length; i += 2) {
-      const n = raw[i].toLowerCase()
-      if (n === 'proxy-authorization' || !HOP.has(n) && !named.has(n)) headers.push([raw[i], raw[i + 1]])
-    }
+    const pairs = []
+    for (let i = 0; i < req.rawHeaders.length; i += 2) pairs.push([req.rawHeaders[i], req.rawHeaders[i + 1]])
+    const { headers, upgrade } = forThisHop(pairs)
     const get = n => headers.find(([h]) => h.toLowerCase() === n)?.[1]
     const remote = get('sti-grant') ? { grant: get('sti-grant'), proof: get('dpop') ?? '' } : null
     if (relay && !remote) {
       const problem = { type: 'tag:ivanm.dev,2026:stand-in:refusal:consumer-proof', title: 'consumer proof', status: 401, detail: 'this swap point is a relay: send STI-Grant and DPoP' }
       return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(problem))
     }
-    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade: wantsUpgrade(req.headers) })
+    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade })
     if (d.refuse) {
       const extra = d.refuse.status === 401 ? { 'www-authenticate': 'DPoP algs="ES256"' } : d.refuse.status === 429 ? { 'retry-after': '60' } : {}
       return send(d.refuse.status, { 'content-type': 'application/problem+json', 'sti-refusal': d.refuse.code, ...extra }, JSON.stringify(d.refuse.problem))

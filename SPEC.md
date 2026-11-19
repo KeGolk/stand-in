@@ -9,13 +9,13 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 7/7, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 7/7, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 114 of 114 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 115 of 115 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, and C6's path-rewriting headers (2026-11-12 to 18) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, C6's path-rewriting headers and MCP M8 (2026-11-12 to 19) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -1108,7 +1108,7 @@ identity` and two headers (`identity`, then `zstd`) withheld, the value readable
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
-not JSON, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed again.
+not JSON, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed again, M8 an upgrade and hop-by-hop headers given to `http_request`.
 Run binding: X1 a listed run with the value in the environment only, the exit status passed through, the output
 scrubbed in five encodings and the receipt written first; X2 commands that are not listed; X3 only the bound file (not
 another of the same name, not a changed one, a symlink to it allowed, a code runner never); X4 the environment built
@@ -1139,7 +1139,8 @@ C44 (2026-11-12, 16.15) came after: header values read as bytes, in step 7, `rqh
 swap point does not decode is withheld. C9 gained a form (2026-11-15): punctuation as HTML named references, the
 rest as entities. C35 gained format suffixes (2026-11-16): `/v1/tokens.json` is under the deny path `/v1/tokens`.
 C35 gained white space around a segment (2026-11-17): `/v1/tokens%20` and `/v1/%20/tokens` are too.
-C6 gained path-rewriting headers (2026-11-18): `X-Original-URL` and the like are refused with a handle. None has run on Hushporter yet.
+C6 gained path-rewriting headers (2026-11-18): `X-Original-URL` and the like are refused with a handle. MCP M8 (2026-11-19):
+hop rules for `http_request` headers. None has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1683,6 +1684,15 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   on both first with seven such names and passes with three near misses forwarded; the whole suite passes with the
   rule in place, so no case's client sends one. D14, the Go test; mutant `path-rewrite`. 114 of 114 mutants caught;
   HTTP 59 of 59 on both.
+- 2026-11-19: the reference's MCP binding skipped the hop rules that open section 7.4, which `http_request` goes
+  through like any request: they lived in the HTTP server, not the decision. An upgrade (`Upgrade: websocket`)
+  given as a tool header was decided and its receipt written as sent, then `fetch` refused it and the tool said
+  `upstream`; `Connection: x-extra` with `X-Extra`, `Keep-Alive` or `Expect` did the same, and a header named in
+  `Connection` was checked although it is not forwarded. Go already applied the rules in its decision. Both bindings
+  of the reference now share one `forThisHop`. New MCP case M8 failed on the reference first and passes on Go
+  unchanged; the selftest now runs MCP mutants too, the first `mcp-hop`. Benchmarks against section 15 showed no
+  regression (a decision on a key with deny paths 16 to 17 us in three runs). 115 of 115 mutants caught; HTTP 59 of
+  59 and MCP 8 of 8 on both.
 
 ## Appendix A. Wire examples
 

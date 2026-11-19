@@ -7,7 +7,7 @@
 // stdout; nothing else is written to stdout.
 import { createInterface } from 'node:readline'
 import { fromConfig } from './config.mjs'
-import { sendUpstream, responseHeaders, noticeOf, undecoded } from './server.mjs'
+import { sendUpstream, responseHeaders, noticeOf, undecoded, forThisHop } from './server.mjs'
 import { cutFields } from './scrub.mjs'
 
 const at = process.argv.indexOf('--config')
@@ -62,7 +62,9 @@ async function httpRequest(a) {
   else if (k.site.basic) headers.push(['Authorization', 'Basic ' + Buffer.from(`${k.site.basic.username}:${k.handle}`).toString('base64')])
   else if (k.site.sigv4) headers.push(['Authorization', `AWS4-HMAC-SHA256 Credential=${k.handle}/${new Date().toISOString().slice(0, 10).replaceAll('-', '')}/${k.site.sigv4.region}/${k.site.sigv4.service}/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}`])
   else headers.push([k.site.header, k.site.template.replace('{secret}', () => k.site.prefix + k.handle)])
-  const d = await gate.decide({ method, host: u.host, path: target, headers, body, reason: a.reason ?? null })
+  // The same hop rules as the HTTP binding (7.4, before step 1): an upgrade is refused, hop-by-hop headers dropped.
+  const hop = forThisHop(headers)
+  const d = await gate.decide({ method, host: u.host, path: target, headers: hop.headers, body, reason: a.reason ?? null, upgrade: hop.upgrade })
   if (d.refuse) return toolError(d.refuse.problem)
   let fwd
   try { fwd = await gate.prepare(d.forward) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream', status: 502, detail: 'the token endpoint gave no token for this key; nothing went to the upstream' }) }

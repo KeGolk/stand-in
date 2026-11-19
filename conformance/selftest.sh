@@ -9,10 +9,12 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # that does not start) proves nothing about the check, so it is an error.
 JOBS=${JOBS:-4}
 n=0
-# The HTTP gate mutants run against run.mjs; the run binding mutants (suite=cli, below) against cli.mjs.
+# The HTTP gate mutants run against run.mjs; the run binding mutants (suite=cli, below) against cli.mjs, and the
+# MCP binding's own (suite=mcp, last) against mcp.mjs.
 suite=run
 iut() { # dir
   if [ "$suite" = cli ]; then node cli.mjs -- "$(command -v node)" "$1/poc/standin-run.mjs" --config {config}
+  elif [ "$suite" = mcp ]; then node mcp.mjs -- node "$1/poc/mcp.mjs" --config {config}
   else node run.mjs -- node "$1/poc/standin-gate.mjs" --config {config}; fi
 }
 mutate() { # name file perl-expression
@@ -143,6 +145,8 @@ mutate run-git-commands  runner.mjs 's/if \(!GIT_COMMANDS\.includes\(args\[i\]\)
 mutate run-git-global    runner.mjs 's/      GIT_CONFIG_GLOBAL: \x27\/dev\/null\x27, GIT_ATTR_SOURCE: GIT_EMPTY_TREE,\n//'
 mutate run-git-prefix    runner.mjs 's/names\.some\(n => n\.startsWith\(m\[1\]\)\)/names.includes(m[1])/'
 mutate run-git-cluster   runner.mjs 's/ \|\| \/\^-\[\^-\]\*\[cu\]\/\.test\(a\)//'
+suite=mcp
+mutate mcp-hop           mcp.mjs    's/headers: hop\.headers, /headers, /; s/, upgrade: hop\.upgrade \}/ }/'
 wait
 cat "$work"/r* 
 grep -qv ': caught (' "$work"/r* && bad=1 || bad=0

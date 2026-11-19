@@ -120,6 +120,16 @@ const cases = [
     const handleElsewhere = await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/x', headers: { 'x-copy': (await call('list_keys', {})).structuredContent.keys[0].handle } })
     check(handleElsewhere.isError, 'a handle the agent put in another header went out')
   }],
+  ['M8', 'http_request headers go through the same hop rules as the HTTP binding: an upgrade is refused, hop-by-hop headers and those Connection names are dropped (7.4)', async () => {
+    up.clear()
+    const u = await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/kegolk/x', headers: { Upgrade: 'websocket', Connection: 'Upgrade' } })
+    check(u.isError && u.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:bad-request', `an upgrade: expected bad-request, got ${u.isError ? u.structuredContent?.type : 'a result'}`)
+    check(up.seen.length === 0, 'an upgrade reached the upstream')
+    const r = await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/kegolk/x', headers: { Connection: 'x-extra', 'X-Extra': '1', 'Keep-Alive': '5', TE: 'trailers', Expect: '100-continue', 'X-Kept': '1' } })
+    check(!r.isError && r.structuredContent?.status === 200, `hop-by-hop headers: got ${r.isError ? r.structuredContent?.type : r.structuredContent?.status}`)
+    const names = (up.seen.at(-1)?.headers ?? []).filter((_, i) => i % 2 === 0).map(h => h.toLowerCase())
+    check(names.includes('x-kept') && !['x-extra', 'keep-alive', 'te', 'expect'].some(n => names.includes(n)), `went upstream: ${names.filter(n => n.startsWith('x-') || ['keep-alive', 'te', 'expect'].includes(n)).join(', ')}`)
+  }],
   ['M5', 'a reflecting upstream does not get the value back to the agent through a tool result, nor in a coding the swap point does not decode', async () => {
     for (const form of ['plain', 'json', 'base64-1', 'hex', 'header', 'half-entities']) {
       const r = await call('http_request', { key: 'GITHUB_TOKEN', url: `https://api.github.com/repos/kegolk/reflect?form=${form}` })

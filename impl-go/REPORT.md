@@ -342,3 +342,8 @@ receipt and no output.
 - Step 6 refuses `path-not-plain` for a header that rewrites the path upstream (`rewritesPath`: a name that is
   `url`, `uri` or `path` or ends in one after `-` or `_`), on every request with a handle. `X-Original-URL` went
   through, which Symfony and Zend Framework routed on (CVE-2018-14773). C6 and `TestRewritesPath` failed here first.
+
+## Sixteenth round (2026-11-19, SPEC 16.15)
+
+- Nothing to change here: `decide` already notes an upgrade and drops hop-by-hop headers before step 1, so
+  `http_request` gets the same rules as the HTTP binding. The new MCP case M8, which failed on the reference, passes.
