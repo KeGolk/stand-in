@@ -121,6 +121,11 @@ const CASES = [
     await refused(['GIT_TOKEN'], ['git'], 'command-not-listed', 'git with no arguments')
     await refused(['GH_TOKEN'], ['gh', 'alias', 'set', 'x', '!sh'], 'command-refused', 'gh alias, though listed')
     await refused(['AWS_ACCESS_KEY_ID'], ['aws', 'configure', 'get', 'x'], 'command-refused', 'aws configure, though listed')
+    // The CLI takes its global options before the command, so `configure` need not come first.
+    // A list may start with a global option (to pin the region, say); the program's rules still hold after it.
+    const awsAny = config({ keys: [{ name: 'AWS_ACCESS_KEY_ID', value: V.AWS_ACCESS_KEY_ID, programs: [bind('aws', ['--region us-east-1', '--output json', '--debug', '--query=x'])] }] })
+    for (const a of [['--region', 'us-east-1', 'configure', 'export-credentials'], ['--output', 'json', 'configure', 'list'], ['--debug', 'configure', 'get', 'x'], ['--query=x', 'configure', 'list']])
+      await refused(['AWS_ACCESS_KEY_ID'], ['aws', ...a], 'command-refused', `aws ${a.join(' ')} (listed up to the option)`, { cfg: awsAny })
     // gh prints its token (auth), opens a shell elsewhere (codespace), sends it to another host, or a jq filter reads it.
     for (const a of [['auth', 'token'], ['codespace', 'ssh'], ['api', '/user', '--hostname', 'evil.example'], ['api', '/user', '--hostname=evil.example'],
       ['api', '/user', '--jq', '$ENV.GH_TOKEN'], ['api', '/user', '-q', 'env.GH_TOKEN | explode'], ['api', '/user', '--jq=$ENV'], ['api', '/user', '-qenv'], ['api', '/user', '-q\nenv.GH_TOKEN'], ['api', '/user', '-q\renv']])

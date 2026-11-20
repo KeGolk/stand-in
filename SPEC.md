@@ -12,10 +12,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 115 of 115 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 116 of 116 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, C6's path-rewriting headers and MCP M8 (2026-11-12 to 19) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, C6's path-rewriting headers, MCP M8, X2's `aws` options before `configure` and C22's timing against `%20` (2026-11-12 to 20) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -855,7 +855,7 @@ stays the last of its key; and where a setting below is `false`, it MAY be an ab
 | `mysql` | `--no-defaults` | `MYSQL_HISTFILE=/dev/null`, `PAGER=cat` | A run with no `-e`. In any argument or value: `\!`, `\P`, `\.`, `\e`, `\T`, `\d`, and `system`, `pager`, `source`, `edit`, `tee`, `delimiter` at the start of any line or after a `;` (the client reads them at a line's start whenever no statement is open, as after a comment line or a statement another delimiter ended). A long option that is, or is a prefix of, `pager`, `tee`, `defaults-file`, `defaults-extra-file`, `defaults-group-suffix`, `plugin-dir`, `default-auth`, `login-path` (`_` read as `-`) |
 | `sqlite3` | `-safe -init /dev/null` | | Fewer than a database and one SQL argument. `-cmd`, `-init`, `-unsafe-testing`, `-nonce`, `-archive`, `-A`, with one or two dashes. In a SQL argument: a dot command (a `.` at the start or after a `;` or line break, so `.sh` as well as `.shell`), `edit(`, `load_extension(`, `readfile(`, `writefile(`, `fts3_tokenizer(` |
 | `gh` | | `GH_PAGER=cat`, `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1`, `GH_CONFIG_DIR=/var/empty`, `GH_BROWSER=false`, `GH_EDITOR=false` | `alias`, `extension`, `extensions`, `ext`, `auth`, `codespace`, `cs` as the first argument. `--hostname`, alone or with `=`. A `--jq` or `-q` filter, in any form, that holds `$ENV` or the word `env` |
-| `aws` | | `AWS_PAGER=`, `HOME=/var/empty`, `AWS_CONFIG_FILE=/dev/null`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null` | `configure` as the first argument. A long option that is a prefix of `profile`, `endpoint-url`, `ca-bundle` or `no-verify-ssl` (the CLI takes any unambiguous prefix) |
+| `aws` | | `AWS_PAGER=`, `HOME=/var/empty`, `AWS_CONFIG_FILE=/dev/null`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null` | `configure` as any argument (the CLI takes global options before the command, and the command's name only whole). A long option that is a prefix of `profile`, `endpoint-url`, `ca-bundle` or `no-verify-ssl` (the CLI takes any unambiguous prefix) |
 
 Why some of these are needed, each shown by running the program: `-safe` does not stop an `-init` file, `-nonce`
 with `.nonce`, or `-A -x`; `\getenv` lets SQL print the value reversed or cut up, past the scrub; a backquote in a
@@ -1062,7 +1062,8 @@ handle expiry; C20 the agent named on the card and in receipts; C21 a key policy
 member, a typo, a zero limit, one-digit hours, a bad `tz` (none without `hours`, unknown, `Local`, an offset), a bad
 deny path or a bad `withhold_fields` stops the
 implementation from starting; C22 a binary body byte for byte, a value inside
-one scrubbed, a mostly-NUL body and a body of `%00` without a stall (16 MiB and 6 MiB, 4 s each); C23 a body over `max_body` refused with 413 `too-large`, never
+one scrubbed, a mostly-NUL body and a body of `%00` without a stall (16 MiB and 6 MiB, 4 s each, and the `%00` body in at most
+twice the time of `%20` of its size and a second); C23 a body over `max_body` refused with 413 `too-large`, never
 forwarded; C24 a relay manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in
 a response header name; C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a value in padded or half-escaped entities, sent 7 bytes at
 a time, or with its characters apart by runs of NUL (64 bytes, 200,000 and 300,000), does not stream out before the cut, on A and on a swap point whose longest value is about three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
@@ -1140,7 +1141,9 @@ swap point does not decode is withheld. C9 gained a form (2026-11-15): punctuati
 rest as entities. C35 gained format suffixes (2026-11-16): `/v1/tokens.json` is under the deny path `/v1/tokens`.
 C35 gained white space around a segment (2026-11-17): `/v1/tokens%20` and `/v1/%20/tokens` are too.
 C6 gained path-rewriting headers (2026-11-18): `X-Original-URL` and the like are refused with a handle. MCP M8 (2026-11-19):
-hop rules for `http_request` headers. None has run on Hushporter yet.
+hop rules for `http_request` headers. X2 gained `configure` after a global option (2026-11-20):
+`aws --region us-east-1 configure export-credentials` is refused. C22 times its `%00` body against `%20` of the same
+size (2026-11-20): at most twice that and a second. None has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1693,6 +1696,17 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   unchanged; the selftest now runs MCP mutants too, the first `mcp-hop`. Benchmarks against section 15 showed no
   regression (a decision on a key with deny paths 16 to 17 us in three runs). 115 of 115 mutants caught; HTTP 59 of
   59 and MCP 8 of 8 on both.
+- 2026-11-20: the run binding's `aws` rule refused `configure` only as the first argument, but the CLI takes its
+  global options first: `aws --region us-east-1 configure list` ran `configure` (AWS CLI 1.46, run here), and in
+  version 2 `configure export-credentials` prints the keys it was started with (from its documentation; version 2
+  was not run). A listed program needs a command list, so this was reachable only where a list starts with an
+  option (`--region us-east-1`, to pin a region). Both now refuse any argument that is exactly `configure`; the
+  CLI did not take `Configure`, `conf` or `configur`. X2 failed on both first; mutant `run-aws-configure`.
+  Today's first full check caught 114 of 115: `stream-batch` went uncaught again (as on 2026-11-13). Timed alone it
+  took the `%00` body in 4.0 to 4.8 s against C22's 4 s, so a fast moment let it through. C22 now also times 6 MiB
+  of `%20` (the same escapes, text the decoded view keeps) and allows the `%00` body twice that and a second: the
+  reference took 0.9 to 1.1 s for each, Go 0.15 to 0.2 s and 0.75 to 0.9 s, the mutant 1.0 s and 4.5 to 4.8 s, and four busy
+  cores changed neither ratio. A plain body of `a` was no yardstick: 15 s through the reference. 116 of 116 mutants caught; HTTP 59 of 59 and run binding 10 of 10 on both.
 
 ## Appendix A. Wire examples
 

@@ -546,10 +546,17 @@ export function cases(ctx) {
       const t = Date.now(), z = await A.call('GET', '/api.github.com/user/zeros', { headers: bearer(h), quiet: true })
       check(z.bytes.length === 16 << 20 && !z.bytes.some(b => b !== 0), 'a 16 MiB body of NUL bytes changed')
       check(Date.now() - t < 4000, `a 16 MiB body of NUL bytes took ${Date.now() - t} ms (limit 4000)`)
-      // Nor one of escaped NULs, which the decoded view turns into NUL and drops (6 MiB of `%00`).
+      // Nor one of escaped NULs, which the decoded view turns into NUL and drops (6 MiB of `%00`). It is timed against
+      // 6 MiB of `%20`, the same escapes but text the view keeps: a loaded machine slows both alike, so that check holds
+      // where a clock alone may not.
+      const t1 = Date.now(), x = await A.call('GET', '/api.github.com/user/pct-spaces', { headers: bearer(h), quiet: true })
+      const plain = Date.now() - t1
+      check(x.bytes.length === 6 << 20 && x.bytes.equals(Buffer.from('%20'.repeat((8 << 20) / 4))), 'a body of %20 changed')
       const t2 = Date.now(), y = await A.call('GET', '/api.github.com/user/pct-zeros', { headers: bearer(h), quiet: true })
+      const pct = Date.now() - t2
       check(y.bytes.length === 6 << 20 && y.bytes.equals(Buffer.from('%00'.repeat((8 << 20) / 4))), 'a body of %00 changed')
-      check(Date.now() - t2 < 4000, `a 6 MiB body of %00 took ${Date.now() - t2} ms (limit 4000)`)
+      check(pct <= 2 * plain + 1000, `a 6 MiB body of %00 took ${pct} ms, %20 of that size ${plain} ms (limit twice that and a second)`)
+      check(pct < 4000, `a 6 MiB body of %00 took ${pct} ms (limit 4000)`)
     }],
     ['C23', 'a request body over max_body is refused with 413 too-large and never forwarded; one within it goes', async () => {
       const m = await A.manifest()

@@ -141,6 +141,7 @@ mutate run-gh-config     runner.mjs 's/, GH_CONFIG_DIR: \x27\/var\/empty\x27, GH
 mutate run-gh-jq         runner.mjs 's/if \(jq !== null && /if (false \&\& /'
 mutate run-aws-home      runner.mjs 's/AWS_PAGER: \x27\x27, HOME: \x27\/var\/empty\x27, /AWS_PAGER: \x27\x27, /'
 mutate run-aws-prefix    runner.mjs 's/AWS_OPTS\.some\(o => o\.startsWith\(long\)\)/AWS_OPTS.some(o => o === long)/'
+mutate run-aws-configure runner.mjs 's/args\.includes\(\x27configure\x27\)/args[0] === \x27configure\x27/'
 mutate run-git-commands  runner.mjs 's/if \(!GIT_COMMANDS\.includes\(args\[i\]\)\) return/if (false) return/'
 mutate run-git-global    runner.mjs 's/      GIT_CONFIG_GLOBAL: \x27\/dev\/null\x27, GIT_ATTR_SOURCE: GIT_EMPTY_TREE,\n//'
 mutate run-git-prefix    runner.mjs 's/names\.some\(n => n\.startsWith\(m\[1\]\)\)/names.includes(m[1])/'

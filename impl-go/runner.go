@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -245,7 +246,9 @@ func listedRefusal(name string, args []string, cwd string) string {
 			}
 		}
 	case "aws":
-		if len(args) > 0 && args[0] == "configure" {
+		// Global options may come before the command (aws --region r configure), and
+		// the CLI takes the command's name only whole and in this case.
+		if slices.Contains(args, "configure") {
 			return "aws configure reads and writes credentials"
 		}
 		for _, a := range args {

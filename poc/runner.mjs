@@ -126,7 +126,9 @@ export function listedRefusal(name, args, cwd) {
       return null
     }
     case 'aws': {
-      if (args[0] === 'configure') return 'aws configure reads and writes credentials'
+      // Global options may come before the command (aws --region r configure), and the CLI takes the command's name
+      // only whole and in this case, so any argument that is exactly `configure` is refused.
+      if (args.includes('configure')) return 'aws configure reads and writes credentials'
       for (const a of args) {
         // The CLI takes any unambiguous prefix of a long option (--prof).
         const long = /^--([A-Za-z0-9_-]+)/.exec(a)?.[1].toLowerCase()

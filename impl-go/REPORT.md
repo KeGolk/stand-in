@@ -347,3 +347,10 @@ receipt and no output.
 
 - Nothing to change here: `decide` already notes an upgrade and drops hop-by-hop headers before step 1, so
   `http_request` gets the same rules as the HTTP binding. The new MCP case M8, which failed on the reference, passes.
+
+## Seventeenth round (2026-11-20, SPEC 16.15)
+
+- The `aws` rule refuses any argument that is exactly `configure`, not only the first: the CLI takes global options
+  before the command (`aws --region us-east-1 configure list`). X2 failed here first; the fuzz seeds gained that form.
+- C22 now times the `%00` body against 6 MiB of `%20`; this implementation takes about 0.15 s and 0.75 s, inside the
+  new bound (twice the `%20` time and a second).

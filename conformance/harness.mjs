@@ -154,6 +154,7 @@ export class Upstream {
       return s.end()
     }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
+    if (path.endsWith('/pct-spaces')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('%20'.repeat((8 << 20) / 4)) }
     if (path.endsWith('/pct-zeros')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('%00'.repeat((8 << 20) / 4)) }
     if (path.endsWith('/binary')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(this.blob) }
     if (path.endsWith('/binary-echo')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.concat([this.blob, Buffer.from(cred), this.blob])) }
