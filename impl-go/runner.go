@@ -215,6 +215,11 @@ func listedRefusal(name string, args []string, cwd string) string {
 			}
 		}
 	case "gh":
+		// gh finds its command past options (it skips an unknown option and the
+		// word after it): gh -h github.com auth token prints the token.
+		if len(args) > 0 && strings.HasPrefix(args[0], "-") {
+			return "gh " + args[0] + " before the command hides which command runs"
+		}
 		if len(args) > 0 {
 			switch args[0] {
 			case "alias", "extension", "extensions", "ext":

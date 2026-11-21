@@ -122,6 +122,11 @@ const CASES = [
     await refused(['GH_TOKEN'], ['gh', 'alias', 'set', 'x', '!sh'], 'command-refused', 'gh alias, though listed')
     await refused(['AWS_ACCESS_KEY_ID'], ['aws', 'configure', 'get', 'x'], 'command-refused', 'aws configure, though listed')
     // The CLI takes its global options before the command, so `configure` need not come first.
+    // gh finds its command past any options (cobra skips an unknown option and the word after it): gh -h github.com
+    // auth token printed the token (gh 2.89). So gh refuses an option before the command, even where it is listed.
+    const ghAny = config({ keys: [{ name: 'GH_TOKEN', value: V.GH_TOKEN, programs: [bind('gh', ['-h github.com', '--x', '-R o/r'])] }] })
+    for (const a of [['-h', 'github.com', 'auth', 'token'], ['--x', 'y', 'alias', 'set', 'x', '!sh'], ['-R', 'o/r', 'codespace', 'ssh'], ['--x']])
+      await refused(['GH_TOKEN'], ['gh', ...a], 'command-refused', `gh ${a.join(' ')} (listed up to the option)`, { cfg: ghAny })
     // A list may start with a global option (to pin the region, say); the program's rules still hold after it.
     const awsAny = config({ keys: [{ name: 'AWS_ACCESS_KEY_ID', value: V.AWS_ACCESS_KEY_ID, programs: [bind('aws', ['--region us-east-1', '--output json', '--debug', '--query=x'])] }] })
     for (const a of [['--region', 'us-east-1', 'configure', 'export-credentials'], ['--output', 'json', 'configure', 'list'], ['--debug', 'configure', 'get', 'x'], ['--query=x', 'configure', 'list']])

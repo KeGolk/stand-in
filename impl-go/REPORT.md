@@ -354,3 +354,8 @@ receipt and no output.
   before the command (`aws --region us-east-1 configure list`). X2 failed here first; the fuzz seeds gained that form.
 - C22 now times the `%00` body against 6 MiB of `%20`; this implementation takes about 0.15 s and 0.75 s, inside the
   new bound (twice the `%20` time and a second).
+
+## Eighteenth round (2026-11-21, SPEC 16.15)
+
+- The `gh` rule refuses a first argument that starts with `-`: gh finds its command past options, so
+  `gh -h github.com auth token` ran `auth token`. X2 failed here first; the fuzz seeds gained that form.
