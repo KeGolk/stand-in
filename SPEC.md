@@ -12,10 +12,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 117 of 117 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 119 of 119 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, C6's path-rewriting headers, MCP M8, X2's options before `aws configure` and before a `gh` command, and C22's timing against `%20` (2026-11-12 to 21) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, C6's path-rewriting headers, MCP M8, X2's options before `aws configure` and before a `gh` command and `gh repo ... --`, X4's git settings for `gh`, and C22's timing against `%20` (2026-11-12 to 22) not yet run there (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -854,14 +854,17 @@ stays the last of its key; and where a setting below is `false`, it MAY be an ab
 | `psql` | | `PSQLRC=/dev/null`, `PAGER=cat`, `PSQL_PAGER=cat`, `PSQL_EDITOR=false` | A run with no `-c` or `-f` (it would read commands typed in). In any argument, or in the value after `=` or after the letter of an attached option: `\!`, `\setenv`, `\getenv`, `\c`, `\connect`, `\i`, `\ir`, `\include`, `\include_relative`, `\e`, `\edit`, `\ef`, `\ev`, a meta-command with a `\|` or a backquote after it on its line, `\copy ... program`. A file given to `-f` (in any form) that is `-`, cannot be read, or holds one of those. An output starting with `\|`. A cluster of short options that hides `c`, `f` or `o` (`-Xf`) |
 | `mysql` | `--no-defaults` | `MYSQL_HISTFILE=/dev/null`, `PAGER=cat` | A run with no `-e`. In any argument or value: `\!`, `\P`, `\.`, `\e`, `\T`, `\d`, and `system`, `pager`, `source`, `edit`, `tee`, `delimiter` at the start of any line or after a `;` (the client reads them at a line's start whenever no statement is open, as after a comment line or a statement another delimiter ended). A long option that is, or is a prefix of, `pager`, `tee`, `defaults-file`, `defaults-extra-file`, `defaults-group-suffix`, `plugin-dir`, `default-auth`, `login-path` (`_` read as `-`) |
 | `sqlite3` | `-safe -init /dev/null` | | Fewer than a database and one SQL argument. `-cmd`, `-init`, `-unsafe-testing`, `-nonce`, `-archive`, `-A`, with one or two dashes. In a SQL argument: a dot command (a `.` at the start or after a `;` or line break, so `.sh` as well as `.shell`), `edit(`, `load_extension(`, `readfile(`, `writefile(`, `fts3_tokenizer(` |
-| `gh` | | `GH_PAGER=cat`, `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1`, `GH_CONFIG_DIR=/var/empty`, `GH_BROWSER=false`, `GH_EDITOR=false` | A first argument that starts with `-` (gh finds its command past options, skipping an unknown one and the word after it). `alias`, `extension`, `extensions`, `ext`, `auth`, `codespace`, `cs` as the first argument. `--hostname`, alone or with `=`. A `--jq` or `-q` filter, in any form, that holds `$ENV` or the word `env` |
+| `gh` | | Every setting of `git` above, then `GH_PAGER=cat`, `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1`, `GH_CONFIG_DIR=/var/empty`, `GH_BROWSER=false`, `GH_EDITOR=false` | A first argument that starts with `-` (gh finds its command past options, skipping an unknown one and the word after it). `alias`, `extension`, `extensions`, `ext`, `auth`, `codespace`, `cs` as the first argument. `--` in a run whose first argument is `repo` (`gh repo clone` and `gh repo fork` hand what follows it to git). `--hostname`, alone or with `=`. A `--jq` or `-q` filter, in any form, that holds `$ENV` or the word `env` |
 | `aws` | | `AWS_PAGER=`, `HOME=/var/empty`, `AWS_CONFIG_FILE=/dev/null`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null` | `configure` as any argument (the CLI takes global options before the command, and the command's name only whole). A long option that is a prefix of `profile`, `endpoint-url`, `ca-bundle` or `no-verify-ssl` (the CLI takes any unambiguous prefix) |
 
 Why some of these are needed, each shown by running the program: `-safe` does not stop an `-init` file, `-nonce`
 with `.nonce`, or `-A -x`; `\getenv` lets SQL print the value reversed or cut up, past the scrub; a backquote in a
 psql meta-command runs a shell; gh runs the browser and editor its own config names, and that config is under
 `HOME`; the AWS CLI runs a profile's `credential_process`, and an alias in `~/.aws/cli/alias` that starts with `!`
-runs a shell and may take a command's own name (`s3`), so `aws s3 ls` runs it. `/var/empty` need not exist.
+runs a shell and may take a command's own name (`s3`), so `aws s3 ls` runs it. gh runs git itself, with the token
+in git's environment: `gh pr status` runs `git config`, `git remote` and `git symbolic-ref`, and `pr create`, `pr
+checkout` and `repo clone` push, check out and clone, so the hooks and `core.fsmonitor` a repository's config or
+`~/.gitconfig` names would run with the token; gh therefore gets git's settings. `/var/empty` need not exist.
 
 Why git is held to four commands: git has no switch to ignore a repository's own config, and no setting that unsets
 another, so a filter or diff driver that the agent writes into `.git/config` runs under `git status` and `git diff`
@@ -1144,7 +1147,8 @@ C6 gained path-rewriting headers (2026-11-18): `X-Original-URL` and the like are
 hop rules for `http_request` headers. X2 gained `configure` after a global option (2026-11-20):
 `aws --region us-east-1 configure export-credentials` is refused. C22 times its `%00` body against `%20` of the same
 size (2026-11-20): at most twice that and a second. X2 gained an option before a `gh` command (2026-11-21):
-`gh -h github.com auth token` is refused. None has run on Hushporter yet.
+`gh -h github.com auth token` is refused. X4 gained git's settings for gh, and X2 `gh repo clone o/r -- -c ...`
+(2026-11-22). None has run on Hushporter yet.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1714,6 +1718,16 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   only where a command list starts with an option. gh has no option an agent needs before its command, so both
   implementations now refuse a first argument that starts with `-`. X2 failed on both first; mutant
   `run-gh-option`; Go fuzz seed added. git already refused any option before its command but `-C`. 117 of 117 mutants caught; HTTP 59 of 59 and run binding 10 of 10 on both.
+- 2026-11-22: gh runs git itself with the token in its environment, and the gh rule gave that git none of the git
+  binding's settings. Shown by running gh 2.89 in a repository whose `.git/config` names `core.hooksPath` and
+  `core.fsmonitor`: `gh pr status` ran `git config`, `git remote` and `git symbolic-ref` with the token set, and
+  each read the repository's `core.hooksPath` and `core.fsmonitor`; with git's settings added, each read `/dev/null`
+  and `false`. From gh's documentation, not run to the end here (that needs a real token): `pr create` pushes, so a
+  pre-push hook would run with the token, and `repo clone` and `repo fork` hand what follows `--` to `git clone`,
+  where `-c` beats any setting from the environment (git's documentation) and `--upload-pack` names a program. Both
+  implementations now give gh every git setting and refuse `--` in a `gh repo` run. X4 and X2 failed on both first;
+  mutants `run-gh-git` and `run-gh-dashdash`; Go fuzz seed added. 119 of 119 mutants caught; HTTP 59 of 59 and run
+  binding 10 of 10 on both.
 
 ## Appendix A. Wire examples
 

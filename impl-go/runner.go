@@ -90,8 +90,10 @@ func forcedEnv(name string) [][2]string {
 		return [][2]string{{"MYSQL_HISTFILE", "/dev/null"}, {"PAGER", "cat"}}
 	// gh and aws read files under HOME that the agent can write: gh a browser and an editor it runs, aws a
 	// profile's credential_process and ~/.aws/cli/alias, whose ! aliases run a shell and can take a command's name.
+	// gh also runs git itself (pr status, pr create, pr checkout, repo clone) with the
+	// token in its environment, so it gets git's settings too.
 	case "gh":
-		return [][2]string{{"GH_PAGER", "cat"}, {"GH_PROMPT_DISABLED", "1"}, {"GH_NO_UPDATE_NOTIFIER", "1"}, {"GH_CONFIG_DIR", "/var/empty"}, {"GH_BROWSER", "false"}, {"GH_EDITOR", "false"}}
+		return append(forcedEnv("git"), [][2]string{{"GH_PAGER", "cat"}, {"GH_PROMPT_DISABLED", "1"}, {"GH_NO_UPDATE_NOTIFIER", "1"}, {"GH_CONFIG_DIR", "/var/empty"}, {"GH_BROWSER", "false"}, {"GH_EDITOR", "false"}}...)
 	case "aws":
 		return [][2]string{{"AWS_PAGER", ""}, {"HOME", "/var/empty"}, {"AWS_CONFIG_FILE", "/dev/null"}, {"AWS_SHARED_CREDENTIALS_FILE", "/dev/null"}}
 	}
@@ -219,6 +221,11 @@ func listedRefusal(name string, args []string, cwd string) string {
 		// word after it): gh -h github.com auth token prints the token.
 		if len(args) > 0 && strings.HasPrefix(args[0], "-") {
 			return "gh " + args[0] + " before the command hides which command runs"
+		}
+		// gh repo clone and gh repo fork hand what follows -- to git, where -c and
+		// --upload-pack run a program.
+		if len(args) > 0 && args[0] == "repo" && slices.Contains(args, "--") {
+			return "gh repo passes what follows -- to git, which can run a program"
 		}
 		if len(args) > 0 {
 			switch args[0] {

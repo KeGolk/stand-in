@@ -68,7 +68,8 @@ export function forcedEnv(name) {
     case 'mysql': return { MYSQL_HISTFILE: '/dev/null', PAGER: 'cat' }
     // gh and aws read files under HOME that the agent can write: gh a browser and an editor it runs, aws a profile's
     // credential_process and ~/.aws/cli/alias, whose `!` aliases run a shell and can take a command's name (s3).
-    case 'gh': return { GH_PAGER: 'cat', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_CONFIG_DIR: '/var/empty', GH_BROWSER: 'false', GH_EDITOR: 'false' }
+    // gh also runs git itself (pr status, pr create, pr checkout, repo clone) with the token in its environment.
+    case 'gh': return { ...forcedEnv('git'), GH_PAGER: 'cat', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_CONFIG_DIR: '/var/empty', GH_BROWSER: 'false', GH_EDITOR: 'false' }
     case 'aws': return { AWS_PAGER: '', HOME: '/var/empty', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null' }
     default: return {}
   }
@@ -117,6 +118,8 @@ export function listedRefusal(name, args, cwd) {
       // gh finds its command past options (it skips an unknown option and the word after it), so the rules below would
       // read the wrong word: gh -h github.com auth token prints the token. No option goes before the command.
       if (args[0]?.startsWith('-')) return `gh ${args[0]} before the command hides which command runs`
+      // gh repo clone and gh repo fork hand what follows -- to git, where -c and --upload-pack run a program.
+      if (args[0] === 'repo' && args.includes('--')) return 'gh repo passes what follows -- to git, which can run a program'
       if (['alias', 'extension', 'extensions', 'ext'].includes(args[0])) return `gh ${args[0]} runs whatever it is set to`
       if (['auth', 'codespace', 'cs'].includes(args[0])) return `gh ${args[0]} prints the token or opens a shell elsewhere`
       for (let i = 0; i < args.length; i++) {

@@ -359,3 +359,9 @@ receipt and no output.
 
 - The `gh` rule refuses a first argument that starts with `-`: gh finds its command past options, so
   `gh -h github.com auth token` ran `auth token`. X2 failed here first; the fuzz seeds gained that form.
+
+## Nineteenth round (2026-11-22, SPEC 16.15)
+
+- gh gets every setting of git first (`forcedEnv("gh")` starts with git's), since gh runs git with the token in
+  its environment; and a `gh repo` run with `--` is refused, since `repo clone` and `repo fork` hand what follows
+  to git. X4 and X2 failed here first; the fuzz seeds gained the `--` form.

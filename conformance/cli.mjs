@@ -127,6 +127,10 @@ const CASES = [
     const ghAny = config({ keys: [{ name: 'GH_TOKEN', value: V.GH_TOKEN, programs: [bind('gh', ['-h github.com', '--x', '-R o/r'])] }] })
     for (const a of [['-h', 'github.com', 'auth', 'token'], ['--x', 'y', 'alias', 'set', 'x', '!sh'], ['-R', 'o/r', 'codespace', 'ssh'], ['--x']])
       await refused(['GH_TOKEN'], ['gh', ...a], 'command-refused', `gh ${a.join(' ')} (listed up to the option)`, { cfg: ghAny })
+    // gh repo clone and gh repo fork hand what follows -- to git, where -c and --upload-pack run a program.
+    const ghRepo = config({ keys: [{ name: 'GH_TOKEN', value: V.GH_TOKEN, programs: [bind('gh', ['repo'])] }] })
+    for (const a of [['repo', 'clone', 'o/r', '--', '-c', 'core.hooksPath=/tmp/h'], ['repo', 'clone', 'o/r', 'd', '--', '--upload-pack=x'], ['repo', 'fork', 'o/r', '--clone', '--', '-ux']])
+      await refused(['GH_TOKEN'], ['gh', ...a], 'command-refused', `gh ${a.join(' ')}`, { cfg: ghRepo })
     // A list may start with a global option (to pin the region, say); the program's rules still hold after it.
     const awsAny = config({ keys: [{ name: 'AWS_ACCESS_KEY_ID', value: V.AWS_ACCESS_KEY_ID, programs: [bind('aws', ['--region us-east-1', '--output json', '--debug', '--query=x'])] }] })
     for (const a of [['--region', 'us-east-1', 'configure', 'export-credentials'], ['--output', 'json', 'configure', 'list'], ['--debug', 'configure', 'get', 'x'], ['--query=x', 'configure', 'list']])
@@ -168,15 +172,17 @@ const CASES = [
     const leaked = Object.keys(steer).filter(k => k !== 'DEPLOY_REGION' && d.report.env[k] !== undefined)
     check(!leaked.length, `the caller's ${leaked.join(', ')} reached the program`)
     check(d.report.env.DEPLOY_REGION === 'eu' && d.report.env.HOME === work.dir && d.report.env.PATH.split(':')[0] === '/usr/bin', 'env_allow, HOME or the PATH is wrong')
-    const g = await run(['GIT_TOKEN'], ['git', 'push'], { env: { ...baseEnv, ...steer, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.pager', GIT_CONFIG_VALUE_0: 'x' } })
-    const e = g.report?.env ?? {}
     // Every forced setting must be there and be the one that counts (git takes the last of a key). An
     // implementation may add settings of its own; they cannot undo one of these.
-    const n = Number(e.GIT_CONFIG_COUNT), got = new Map()
-    for (let i = 0; i < n; i++) got.set(e[`GIT_CONFIG_KEY_${i}`]?.toLowerCase(), e[`GIT_CONFIG_VALUE_${i}`])
-    const missing = GIT_CONFIG.filter(([k, v]) => got.get(k.toLowerCase()) !== v).map(([k]) => k)
-    check(n >= GIT_CONFIG.length && !missing.length, `git did not get its forced config: ${missing.join(', ') || 'GIT_CONFIG_COUNT'}`)
-    check(e.GIT_TERMINAL_PROMPT === '0' && e.GIT_PAGER === 'cat' && e.GIT_CONFIG_NOSYSTEM === '1' && e.GIT_CONFIG_GLOBAL === '/dev/null' && e.GIT_ATTR_SOURCE === '4b825dc642cb6eb9a060e54bf8d69288fbee4904' && e.GIT_EDITOR === undefined, 'git did not get its settings')
+    const gitSettings = (e, who) => {
+      const n = Number(e.GIT_CONFIG_COUNT), got = new Map()
+      for (let i = 0; i < n; i++) got.set(e[`GIT_CONFIG_KEY_${i}`]?.toLowerCase(), e[`GIT_CONFIG_VALUE_${i}`])
+      const missing = GIT_CONFIG.filter(([k, v]) => got.get(k.toLowerCase()) !== v).map(([k]) => k)
+      check(n >= GIT_CONFIG.length && !missing.length, `${who} did not get git's forced config: ${missing.join(', ') || 'GIT_CONFIG_COUNT'}`)
+      check(e.GIT_TERMINAL_PROMPT === '0' && e.GIT_PAGER === 'cat' && e.GIT_CONFIG_NOSYSTEM === '1' && e.GIT_CONFIG_GLOBAL === '/dev/null' && e.GIT_ATTR_SOURCE === '4b825dc642cb6eb9a060e54bf8d69288fbee4904' && e.GIT_EDITOR === undefined, `${who} did not get git's settings`)
+    }
+    const g = await run(['GIT_TOKEN'], ['git', 'push'], { env: { ...baseEnv, ...steer, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.pager', GIT_CONFIG_VALUE_0: 'x' } })
+    gitSettings(g.report?.env ?? {}, 'git')
     const p = await run(['PG_PASSWORD'], ['psql', '-c', 'select 1'])
     check(p.report?.env.PSQLRC === '/dev/null' && p.report.env.PAGER === 'cat' && p.report.env.PSQL_PAGER === 'cat' && isFalse(p.report.env.PSQL_EDITOR), 'psql did not get its settings')
     const m = await run(['MYSQL_PWD'], ['mysql', '-e', 'select 1'])
@@ -186,6 +192,8 @@ const CASES = [
     const h = await run(['GH_TOKEN'], ['gh', 'api', '/user'])
     const he = h.report?.env ?? {}
     check(he.GH_PAGER === 'cat' && he.GH_PROMPT_DISABLED === '1' && he.GH_NO_UPDATE_NOTIFIER === '1' && he.GH_CONFIG_DIR === '/var/empty' && isFalse(he.GH_BROWSER) && isFalse(he.GH_EDITOR), 'gh did not get its settings')
+    // gh runs git itself (pr status, pr create, pr checkout, repo clone) with the token in its environment.
+    gitSettings(he, 'gh')
     const a = await run(['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'], ['aws', 's3', 'ls'], { act: { out: ['{PLAIN:AWS_ACCESS_KEY_ID} {PLAIN:AWS_SECRET_ACCESS_KEY}\n'] } })
     const ae = a.report?.env ?? {}
     check(ae.HOME === '/var/empty' && ae.AWS_CONFIG_FILE === '/dev/null' && ae.AWS_SHARED_CREDENTIALS_FILE === '/dev/null', 'aws did not get an empty HOME and no config or credentials file')
