@@ -16,6 +16,8 @@ export const REFUSALS = {
   'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
   'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
   'upstream': 502, 'too-large': 413, 'bad-request': 400,
+  // 7.4: a swap point whose values sit behind the device's lock; the reference has no such lock and never sends it.
+  'locked': 423,
 }
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
 const sha = b => createHash('sha256').update(b).digest('hex')

@@ -370,3 +370,8 @@ receipt and no output.
 
 - The gh rule refuses `--` anywhere, not only in a `gh repo` run: `gh gist clone` hands what follows it to git too.
   X2 failed here first; the fuzz seeds gained the gist form.
+
+## Twenty-first round (2026-11-24, SPEC 16.15)
+
+- The refusal table knows `locked` (423), for a swap point whose store sits behind the device's lock (7.4). This
+  implementation has no such store and never sends it.
