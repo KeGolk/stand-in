@@ -15,7 +15,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | `selftest.sh` shows every broken copy of the reference failing | Met: 119 of 119 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-11: 0.4.61, HTTP 56/56, MCP 7/7, run binding 10/10. C44 to C46, C9's named-entities form and C35's format suffixes and white space, C6's path-rewriting headers, MCP M8, X2's options before `aws configure` and before a `gh` command and any `gh ... --`, X4's git settings for `gh`, and C22's timing against `%20` (2026-11-12 to 23) not yet run there (section 12) |
+| Hushporter's gate runs the suite | Met for the suite of 2026-11-23 (`f2717e8`) by the 0.5.0-rc.2 candidate, not yet installed: HTTP 59/59, MCP 8/8, run binding 10/10 (section 12). Installed 0.4.61 met the suite of 2026-11-11 |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -526,6 +526,12 @@ answered `100 Continue` itself), and every header a `Connection` header names, e
 a header value. `Proxy-Authorization` stays to be searched (step 3) and is never sent on (step 11). A header dropped
 here is not searched, not checked and not forwarded.
 
+A swap point whose values sit behind a lock of the device (a store that locks with the screen or with sleep, or when
+an unlock window ends) MAY stop deciding while it is locked. It then refuses every request it would decide with 423
+`locked`, before step 1: nothing goes upstream, no rate, quota or budget is charged, and no approval is asked. The
+refusal writes its receipt like any other. Once unlocked it decides again without a restart. The manifest is not a
+decision and may still be served.
+
 1. Host. Refuse anything but printable ASCII before lowercasing (lowercasing first would turn the Kelvin sign U+212A
    into `k`). Then lowercase, drop every trailing dot, and allow only letters, digits, dots and dashes, with an optional
    `:port`; refuse userinfo, `/`, backslash, `%`, an empty label or a leading dot (`bad-host`). A port, even the
@@ -757,7 +763,7 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `approval-denied` | 403 | Do not retry; tell the user |
 | `approval-timeout` | 403 | Retry once later at most |
 | `audit-failed` | 503 | Stop; nothing was sent |
-| `locked` | 423 | Wait; the user unlocks the vault on their device, then retry |
+| `locked` | 423 | Wait until the user unlocks the swap point's store on their device, then retry |
 | `upstream` | 502 | The request was sent and written down; the upstream did not answer |
 | `bad-statement` | 400 | (custodian) Fix the statement |
 | `unknown-key`, `code-runner`, `program-not-bound`, `program-changed`, `command-not-listed`, `command-refused` | exit 77 | (run binding, 7.8) Stop, or ask the user to bind the program or list the command |
@@ -1149,7 +1155,14 @@ hop rules for `http_request` headers. X2 gained `configure` after a global optio
 `aws --region us-east-1 configure export-credentials` is refused. C22 times its `%00` body against `%20` of the same
 size (2026-11-20): at most twice that and a second. X2 gained an option before a `gh` command (2026-11-21):
 `gh -h github.com auth token` is refused. X4 gained git's settings for gh, and X2 `gh repo clone o/r -- -c ...`
-(2026-11-22) and `gh gist clone ID -- -c ...` (2026-11-23). None has run on Hushporter yet.
+(2026-11-22) and `gh gist clone ID -- -c ...` (2026-11-23).
+
+All of these ran on the Mac on 2026-11-24, the suite at `f2717e8` against the 0.5.0-rc.2 candidate (head `e6a419b`,
+not yet installed). Before the port it passed HTTP 53 of 59 and MCP 6 of 8, failing C6, C9, C35, C44, C45, C46, M5
+and M8, and the HTTP leak check found a reflected planted value in the agent's views; the run binding passed 9 of
+10, X2 failing on `gh -h github.com auth token` (its output scrub still caught the value). After: HTTP 59 of 59, MCP
+8 of 8, run binding 10 of 10, every leak check 0 hits with its positive control found. C46 there withholds every
+coding outside the list, `br` too, and asks upstream for `gzip, deflate` only.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
@@ -1737,6 +1750,14 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   does the same in a later gh; the cost is `gh search issues -- -label:bug` is refused too. X2 failed on both first;
   mutant `run-gh-dashdash` now puts back the `repo`-only rule; Go fuzz seed added. 119 of 119 mutants caught; HTTP
   59 of 59 and run binding 10 of 10 on both.
+- 2026-11-24: Hushporter's gate now stops serving while its vault is locked and serves again after unlock, with no
+  code to say so (asked from the Mac). 7.4 now lets a swap point with a store behind the device's lock refuse every
+  decision with 423 `locked` before step 1, charging nothing and sending nothing, and 7.6 lists the code. The
+  reference and Go have no such lock: both know the code and never send it, so no case reaches it. HTTP 59 of 59,
+  MCP 8 of 8, run binding 10 of 10 and 119 of 119 mutants on both.
+- 2026-11-24, later: Hushporter's 0.5.0-rc.2 candidate ran the suite of 2026-11-23 on the Mac. Before its port: HTTP
+  53 of 59, MCP 6 of 8 and run binding 9 of 10, with leak hits in the HTTP agent views. After: 59 of 59, 8 of 8, 10
+  of 10, no leak hits. Section 0 and 12 say so; it is not installed yet.
 
 ## Appendix A. Wire examples
 

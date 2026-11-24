@@ -374,6 +374,8 @@ var refusalStatus = map[string]int{
 	"method-override": 403, "outside-hours": 403, "out-of-grant": 403, "rate-limited": 429, "quota": 429,
 	"consumer-proof": 401, "encoded-body": 415, "too-large": 413, "approval-denied": 403, "approval-timeout": 403,
 	"audit-failed": 503, "upstream": 502, "bad-statement": 400, "bad-request": 400,
+	// 7.4: for a store behind the device's lock; this implementation has none.
+	"locked": 423,
 }
 
 func writeRefusal(bw *bufio.Writer, req *Request, r *refusal) {
