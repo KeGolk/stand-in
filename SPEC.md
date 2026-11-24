@@ -757,6 +757,7 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `approval-denied` | 403 | Do not retry; tell the user |
 | `approval-timeout` | 403 | Retry once later at most |
 | `audit-failed` | 503 | Stop; nothing was sent |
+| `locked` | 423 | Wait; the user unlocks the vault on their device, then retry |
 | `upstream` | 502 | The request was sent and written down; the upstream did not answer |
 | `bad-statement` | 400 | (custodian) Fix the statement |
 | `unknown-key`, `code-runner`, `program-not-bound`, `program-changed`, `command-not-listed`, `command-refused` | exit 77 | (run binding, 7.8) Stop, or ask the user to bind the program or list the command |
