@@ -222,10 +222,10 @@ func listedRefusal(name string, args []string, cwd string) string {
 		if len(args) > 0 && strings.HasPrefix(args[0], "-") {
 			return "gh " + args[0] + " before the command hides which command runs"
 		}
-		// gh repo clone and gh repo fork hand what follows -- to git, where -c and
-		// --upload-pack run a program.
-		if len(args) > 0 && args[0] == "repo" && slices.Contains(args, "--") {
-			return "gh repo passes what follows -- to git, which can run a program"
+		// gh repo clone, gh repo fork and gh gist clone hand what follows -- to git,
+		// where -c and --upload-pack run a program. Any -- is refused.
+		if slices.Contains(args, "--") {
+			return "gh passes what follows -- to git (repo clone, repo fork, gist clone), which can run a program"
 		}
 		if len(args) > 0 {
 			switch args[0] {

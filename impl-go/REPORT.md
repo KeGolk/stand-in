@@ -365,3 +365,8 @@ receipt and no output.
 - gh gets every setting of git first (`forcedEnv("gh")` starts with git's), since gh runs git with the token in
   its environment; and a `gh repo` run with `--` is refused, since `repo clone` and `repo fork` hand what follows
   to git. X4 and X2 failed here first; the fuzz seeds gained the `--` form.
+
+## Twentieth round (2026-11-23, SPEC 16.15)
+
+- The gh rule refuses `--` anywhere, not only in a `gh repo` run: `gh gist clone` hands what follows it to git too.
+  X2 failed here first; the fuzz seeds gained the gist form.

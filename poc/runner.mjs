@@ -118,8 +118,9 @@ export function listedRefusal(name, args, cwd) {
       // gh finds its command past options (it skips an unknown option and the word after it), so the rules below would
       // read the wrong word: gh -h github.com auth token prints the token. No option goes before the command.
       if (args[0]?.startsWith('-')) return `gh ${args[0]} before the command hides which command runs`
-      // gh repo clone and gh repo fork hand what follows -- to git, where -c and --upload-pack run a program.
-      if (args[0] === 'repo' && args.includes('--')) return 'gh repo passes what follows -- to git, which can run a program'
+      // gh repo clone, gh repo fork and gh gist clone hand what follows -- to git, where -c and --upload-pack run a
+      // program. Any -- is refused, so a command that does the same later is covered too.
+      if (args.includes('--')) return 'gh passes what follows -- to git (repo clone, repo fork, gist clone), which can run a program'
       if (['alias', 'extension', 'extensions', 'ext'].includes(args[0])) return `gh ${args[0]} runs whatever it is set to`
       if (['auth', 'codespace', 'cs'].includes(args[0])) return `gh ${args[0]} prints the token or opens a shell elsewhere`
       for (let i = 0; i < args.length; i++) {

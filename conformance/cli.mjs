@@ -127,9 +127,11 @@ const CASES = [
     const ghAny = config({ keys: [{ name: 'GH_TOKEN', value: V.GH_TOKEN, programs: [bind('gh', ['-h github.com', '--x', '-R o/r'])] }] })
     for (const a of [['-h', 'github.com', 'auth', 'token'], ['--x', 'y', 'alias', 'set', 'x', '!sh'], ['-R', 'o/r', 'codespace', 'ssh'], ['--x']])
       await refused(['GH_TOKEN'], ['gh', ...a], 'command-refused', `gh ${a.join(' ')} (listed up to the option)`, { cfg: ghAny })
-    // gh repo clone and gh repo fork hand what follows -- to git, where -c and --upload-pack run a program.
-    const ghRepo = config({ keys: [{ name: 'GH_TOKEN', value: V.GH_TOKEN, programs: [bind('gh', ['repo'])] }] })
-    for (const a of [['repo', 'clone', 'o/r', '--', '-c', 'core.hooksPath=/tmp/h'], ['repo', 'clone', 'o/r', 'd', '--', '--upload-pack=x'], ['repo', 'fork', 'o/r', '--clone', '--', '-ux']])
+    // gh repo clone, gh repo fork and gh gist clone hand what follows -- to git, where -c and --upload-pack run a
+    // program; gh gist clone does so before it asks the API anything. So gh refuses -- wherever it is.
+    const ghRepo = config({ keys: [{ name: 'GH_TOKEN', value: V.GH_TOKEN, programs: [bind('gh', ['repo', 'gist', 'search'])] }] })
+    for (const a of [['repo', 'clone', 'o/r', '--', '-c', 'core.hooksPath=/tmp/h'], ['repo', 'clone', 'o/r', 'd', '--', '--upload-pack=x'], ['repo', 'fork', 'o/r', '--clone', '--', '-ux'],
+      ['gist', 'clone', '0123abcd', '--', '-c', 'core.hooksPath=/tmp/h'], ['search', 'issues', '--', '-label:bug']])
       await refused(['GH_TOKEN'], ['gh', ...a], 'command-refused', `gh ${a.join(' ')}`, { cfg: ghRepo })
     // A list may start with a global option (to pin the region, say); the program's rules still hold after it.
     const awsAny = config({ keys: [{ name: 'AWS_ACCESS_KEY_ID', value: V.AWS_ACCESS_KEY_ID, programs: [bind('aws', ['--region us-east-1', '--output json', '--debug', '--query=x'])] }] })

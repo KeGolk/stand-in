@@ -141,7 +141,7 @@ mutate run-gh-config     runner.mjs 's/, GH_CONFIG_DIR: \x27\/var\/empty\x27, GH
 mutate run-gh-jq         runner.mjs 's/if \(jq !== null && /if (false \&\& /'
 mutate run-gh-option     runner.mjs 's/if \(args\[0\]\?\.startsWith\(\x27-\x27\)\) return/if (false) return/'
 mutate run-gh-git        runner.mjs 's/case \x27gh\x27: return \{ \.\.\.forcedEnv\(\x27git\x27\), /case \x27gh\x27: return { /'
-mutate run-gh-dashdash   runner.mjs 's/if \(args\[0\] === \x27repo\x27 && args\.includes\(\x27--\x27\)\) return/if (false) return/'
+mutate run-gh-dashdash   runner.mjs 's/if \(args\.includes\(\x27--\x27\)\) return/if (args[0] === \x27repo\x27 \&\& args.includes(\x27--\x27)) return/'
 mutate run-aws-home      runner.mjs 's/AWS_PAGER: \x27\x27, HOME: \x27\/var\/empty\x27, /AWS_PAGER: \x27\x27, /'
 mutate run-aws-prefix    runner.mjs 's/AWS_OPTS\.some\(o => o\.startsWith\(long\)\)/AWS_OPTS.some(o => o === long)/'
 mutate run-aws-configure runner.mjs 's/args\.includes\(\x27configure\x27\)/args[0] === \x27configure\x27/'
