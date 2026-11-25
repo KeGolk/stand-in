@@ -49,7 +49,7 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | --- | --- | --- | --- |
 | MCP authorization 2026-07-28 | Current spec | OAuth 2.1 for remote MCP servers, RFC 8707 audience, no token passthrough | Stdio servers "retrieve credentials from the environment"; nothing on upstream API keys |
 | MCP ext-auth | Enterprise-Managed Authorization stable, Client Credentials draft | Enterprise IdP approves a client | Same gap |
-| draft-sweeney-wimse-credential-delegation-01 | Individual draft, 13 Oct 2026, not adopted | Delegation Server holds a vault, agent calls `/exercise`, DPoP, RAR, narrowing chains | Agent must speak a new exercise API; no handle in place for unmodified SDKs, no scrub duty, no refusal codes |
+| draft-sweeney-wimse-credential-delegation-02 | Individual draft, 30 Oct 2026 (checked 2026-11-25), not adopted | Delegation Server holds a vault, agent calls `/exercise`, DPoP, RAR, narrowing chains | Agent must speak a new exercise API; no handle in place for unmodified SDKs, no refusal codes. Its guarantee does not cover "upstream responses that reflect a credential or mint a new one, logs, or redirects"; Stand-in's scrub (7.5) covers the first |
 | draft-ietf-wimse-aims-00 | WG draft, Informational, 15 Sep 2026 | Agents as workloads; "static API keys are an antipattern"; LLM must not hold credentials | Defines no protocol; lists mid-execution user approval and policy format as gaps |
 | draft-hardt-oauth-aauth-protocol-09 | Individual draft, 4 Jul 2026 | Agent identity by HTTP message signatures, missions, person server consent | Needs the resource to adopt AAuth; legacy keys out of scope |
 | draft-niyikiza-oauth-attenuating-agent-tokens-02 | Individual draft, 26 Oct 2026 | Offline narrowing of tool and argument limits, PoP per call | No hosts, no secret custody |
@@ -1758,6 +1758,11 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
 - 2026-11-24, later: Hushporter's 0.5.0-rc.2 candidate ran the suite of 2026-11-23 on the Mac. Before its port: HTTP
   53 of 59, MCP 6 of 8 and run binding 9 of 10, with leak hits in the HTTP agent views. After: 59 of 59, 8 of 8, 10
   of 10, no leak hits. Section 0 and 12 say so; it is not installed yet.
+- 2026-11-25: full check green, 119 of 119. New sources: draft-sweeney-wimse-credential-delegation-02 (30 Oct 2026)
+  keeps the agent on an `/exercise` API and says its guarantee does not cover upstream responses that reflect a
+  credential; the sources table now names -02. Aikido's list of 2026 AI incidents (19 Nov) holds over-scoped and
+  shared credentials and prompt injection into bots with publish rights, none through a swap point's response or
+  egress path. Probed psql, mysql and sqlite3 options and meta-commands again; nothing new. No code changed.
 
 ## Appendix A. Wire examples
 
