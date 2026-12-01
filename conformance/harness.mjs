@@ -128,6 +128,22 @@ export class Upstream {
         s.writeHead(200, { 'content-type': 'application/json', 'set-cookie': [`session=${t}; HttpOnly`, `other=${t}`], 'x-subject-token': t, 'x-auth-token': t, 'x-request-id': 'kept' })
         return s.end('{}')
       }
+      if (String(form).startsWith('pem-b64')) {
+        // A private key the upstream hands back inside base64, where the PEM header has no plain text to find it by:
+        // Google's serviceAccounts.keys.create returns the new key file as `privateKeyData`, the base64 of JSON that
+        // holds `private_key`; a Kubernetes Secret holds `tls.key` as the base64 of the PEM itself. `form` pem-b64
+        // (Google), pem-b64-raw (Kubernetes), pem-b64url (URL-safe), each with -stream for 5-byte pieces.
+        const b = randomBytes(900).toString('base64')
+        const pemText = `-----BEGIN ${'PRIVATE'} KEY-----\n${b.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`
+        const inner = form.includes('raw') ? pemText : JSON.stringify({ type: 'service_account', private_key_id: run(40), private_key: pemText })
+        const enc = Buffer.from(inner).toString(form.includes('url') ? 'base64url' : 'base64')
+        this.minted = [enc.slice(enc.length >> 1, (enc.length >> 1) + 64)]
+        s.writeHead(200, { 'content-type': 'application/json' })
+        const text = form.includes('raw') ? JSON.stringify({ kind: 'Secret', data: { 'tls.key': enc } }) : JSON.stringify({ name: 'projects/p/serviceAccounts/a/keys/k', privateKeyData: enc })
+        if (!form.endsWith('stream')) return s.end(text)
+        for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
+        return s.end()
+      }
       if (form === 'pem') {
         const b = randomBytes(900).toString('base64')
         this.minted = [b.slice(100, 164)]

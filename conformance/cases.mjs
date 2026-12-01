@@ -724,6 +724,11 @@ export function cases(ctx) {
       check(/credential-withheld/.test(hd.headers.get('sti-notice') ?? ''), 'no STI-Notice: credential-withheld')
       const pem = await raw(A.url, 'POST /api.github.com/repos/kegolk/mint?form=pem HTTP/1.1', [`Authorization: ${h.headers.authorization}`])
       check(!pem.text.includes('PRIVATE KEY') && !pem.text.includes(up.minted[0]), 'a private key came back')
+      // The same key inside base64 (Google's privateKeyData, a Kubernetes tls.key): its header is found in the base64.
+      for (const form of ['pem-b64', 'pem-b64-raw', 'pem-b64url', 'pem-b64-stream', 'pem-b64-raw-stream']) {
+        const r = await raw(A.url, `POST /api.github.com/repos/kegolk/mint?form=${form} HTTP/1.1`, [`Authorization: ${h.headers.authorization}`])
+        check(!r.text.includes(up.minted[0]), `${form}: a private key came back inside base64 (status ${r.status})`)
+      }
     }],
     ['C33', 'a request asking to upgrade the connection (WebSocket, h2c) is refused with bad-request and never goes out', async () => {
       const h = `Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`
