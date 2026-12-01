@@ -15,7 +15,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | `selftest.sh` shows every broken copy of the reference failing | Met: 120 of 120 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-11-23 (`f2717e8`) by the 0.5.0-rc.2 candidate, not yet installed: HTTP 59/59, MCP 8/8, run binding 10/10 (section 12). Installed 0.4.61 met the suite of 2026-11-11 |
+| Hushporter's gate runs the suite | Met for the suite of 2026-12-01 (`e434296`) by installed 0.5.0-rc.2 (`9166a53`, installed 2026-12-01): HTTP 59/59, MCP 8/8, run binding 10/10 (section 12) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -1170,6 +1170,11 @@ and M8, and the HTTP leak check found a reflected planted value in the agent's v
 8 of 8, run binding 10 of 10, every leak check 0 hits with its positive control found. C46 there withholds every
 coding outside the list, `br` too, and asks upstream for `gzip, deflate` only.
 
+0.5.0-rc.2 was installed on 2026-12-01 at `9166a53`, which adds the suite of that day (`e434296`, a private key
+inside base64, C32). C32 failed there first, with the key coming back, and passed after the port. On the installed
+commit: HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10, every leak check 0 hits with its positive control found.
+Scrubbing 4 MB took about the same time after the port as before (JSON 35.6 ms against 36.7, text 29.9 against 30.4).
+
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
 ## 13. Versioning
@@ -1777,6 +1782,8 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   both; mutant `private-key-b64`. New sources in the table: draft-ietf-wimse-aims-01, draft-pandey-agent-identity-00
   (approval bound to an argument hash, as Stand-in's card digest), draft-kavian-aep-api-key-session-credential-05
   (the agent holds the key). HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10 and 120 of 120 mutants on both.
+- 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes
+  the suite at `e434296` (59, 8, 10, leak checks clean). Sections 0 and 12 say so.
 
 ## Appendix A. Wire examples
 
