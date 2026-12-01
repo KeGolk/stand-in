@@ -154,7 +154,15 @@ export class Union {
     return at ? out + s.slice(at) : s
   }
 }
-export const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/
+// The same key inside base64 has no header in plain text: Google's serviceAccounts.keys.create returns the new key
+// file as `privateKeyData`, the base64 of JSON that holds `private_key`, and a Kubernetes Secret holds `tls.key` as
+// the base64 of the PEM. So `PRIVATE KEY-----` is also looked for as base64, standard and URL-safe, at all three
+// alignments (only the characters whose six bits all come from it, 20 or 21 of them).
+const KEY_B64 = [...new Set([0, 1, 2].flatMap(k => {
+  const e = Buffer.concat([Buffer.alloc(k), Buffer.from('PRIVATE KEY-----')]).toString('base64').slice(Math.ceil((8 * k) / 6), Math.floor((8 * (k + 16)) / 6))
+  return [e, e.replaceAll('+', '-').replaceAll('/', '_')]
+}))].map(escapeRe)
+export const PRIVATE_KEY = new RegExp(['-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----', ...KEY_B64].join('|'))
 
 // A response body is scrubbed as bytes, not as text (`bytes: true`): each byte is one character, as latin1 reads it,
 // and every form and value is matched as its UTF-8 bytes. So an image or a PDF passes byte for byte, and a body that

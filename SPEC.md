@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 119 of 119 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 120 of 120 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-11-23 (`f2717e8`) by the 0.5.0-rc.2 candidate, not yet installed: HTTP 59/59, MCP 8/8, run binding 10/10 (section 12). Installed 0.4.61 met the suite of 2026-11-11 |
@@ -49,8 +49,8 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | --- | --- | --- | --- |
 | MCP authorization 2026-07-28 | Current spec | OAuth 2.1 for remote MCP servers, RFC 8707 audience, no token passthrough | Stdio servers "retrieve credentials from the environment"; nothing on upstream API keys |
 | MCP ext-auth | Enterprise-Managed Authorization stable, Client Credentials draft | Enterprise IdP approves a client | Same gap |
-| draft-sweeney-wimse-credential-delegation-01 | Individual draft, 13 Oct 2026, not adopted | Delegation Server holds a vault, agent calls `/exercise`, DPoP, RAR, narrowing chains | Agent must speak a new exercise API; no handle in place for unmodified SDKs, no scrub duty, no refusal codes |
-| draft-ietf-wimse-aims-00 | WG draft, Informational, 15 Sep 2026 | Agents as workloads; "static API keys are an antipattern"; LLM must not hold credentials | Defines no protocol; lists mid-execution user approval and policy format as gaps |
+| draft-sweeney-wimse-credential-delegation-02 | Individual draft, 30 Oct 2026 (checked 2026-11-25), not adopted | Delegation Server holds a vault, agent calls `/exercise`, DPoP, RAR, narrowing chains | Agent must speak a new exercise API; no handle in place for unmodified SDKs, no refusal codes. Its guarantee does not cover "upstream responses that reflect a credential or mint a new one, logs, or redirects"; Stand-in's scrub (7.5) covers the first |
+| draft-ietf-wimse-aims-01 | WG draft, Informational, 2 Nov 2026 (checked 2026-12-01) | Agents as workloads; "static API keys are an antipattern"; LLM must not hold credentials | Defines no protocol; lists mid-execution user approval and policy format as gaps |
 | draft-hardt-oauth-aauth-protocol-09 | Individual draft, 4 Jul 2026 | Agent identity by HTTP message signatures, missions, person server consent | Needs the resource to adopt AAuth; legacy keys out of scope |
 | draft-niyikiza-oauth-attenuating-agent-tokens-02 | Individual draft, 26 Oct 2026 | Offline narrowing of tool and argument limits, PoP per call | No hosts, no secret custody |
 | RFC 8693, 9396, 9449, 9635 (GNAP) | RFCs | Token exchange, rich authorization details, sender-constrained tokens, a full grant protocol | All assume the resource accepts the new token |
@@ -69,6 +69,8 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | Google Cloud Agent Compute Engine | Announced 23 Oct 2026 | The microVM never holds backend credentials; the Agent Gateway swaps a token in flight | One cloud, no published format, scrub not described |
 | nono (open source sandbox), Vercel v0's Snowflake proxy | 2026 | "Phantom" or fixed public placeholders swapped by a proxy outside the sandbox; v0 refuses a placeholder outside its field | v0's first proxy swapped blindly and the token came back in a query result, the case Stand-in's refusal rule and scrub exist for; neither publishes a format |
 | NVIDIA OpenShell AWS provider ([docs](https://docs.nvidia.com/openshell/providers/aws-sigv4)) | Docs, checked 2026-10-29 | The sandbox holds placeholder AWS keys; the proxy drops its Authorization and signs again with the real ones; `credential_signing` picks how the payload is hashed | The closest prior art for Stand-in's SigV4 site (5.2). Chunk-signed uploads are not supported there either; the agent's signature is not described as checked; one sandbox product, no published format |
+| draft-pandey-agent-identity-00 | Individual, Informational, 17 Nov 2026 | Per-tool-call decision at a PEP; an approval bound to the tool target and a hash of the arguments, never standing; an append-only receipt per call with the argument hash | Short-lived sender-constrained tokens only; no static keys, so no custody, placeholder or scrub. Its approval binding is Stand-in's card digest (7.6) |
+| draft-kavian-aep-api-key-session-credential-05 | Individual, Standards Track, 15 Nov 2026 | An enrollment service hands the agent an expiring opaque API key, sent unchanged in a header | The agent holds the key; the case Stand-in exists to avoid |
 | draft-fane-opena2a-aap-01 (OpenA2A Agent Authorization Protocol) | Individual, Standards Track, checked 2026-10-29 | Agent identity tokens, capability grants with tiered lifetimes, delegation with `act` chains, behavioural attestation; "no secret should reach the agent" | The broker that keeps a static key from the agent is left to a separate profile; no receipt format, no placeholder, no response scrub |
 
 The gap is narrow and real: **using a secret that the upstream will never stop asking for, from a client that will
@@ -716,7 +718,10 @@ decision and may still be served.
   At a place where a form and a shape both start, the form wins; then the shapes in this order. No match is longer
   than 256 characters, so a streamed body holds back at least 255 bytes whatever the values' forms. A PEM private
   key header (`-----BEGIN ` and any words, then `PRIVATE KEY-----`), in the text or its decoded view, is treated
-  like a value: its base64 lines have no prefix to find them by. Response headers that give the agent a credential
+  like a value: its base64 lines have no prefix to find them by. So is `PRIVATE KEY-----` as base64 (standard or
+  URL-safe, at any of the three alignments, the 20 or 21 characters whose six bits all come from it): Google's
+  `serviceAccounts.keys.create` returns a new key file as `privateKeyData`, the base64 of JSON that holds the PEM,
+  and a Kubernetes Secret holds `tls.key` as the base64 of the PEM, so there the header has no plain text. Response headers that give the agent a credential
   of its own are dropped whole: `Set-Cookie`, `Set-Cookie2`, `Authorization`, `Authentication-Info`, and any name
   holding `token`, `secret`, `session`, `passw`, `apikey`, `api-key` or `api_key` in any case (OpenStack's
   `X-Subject-Token`, say). When a header is dropped this way or a header value held a shape, add `STI-Notice:
@@ -1080,7 +1085,8 @@ a time, or with its characters apart by runs of NUL (64 bytes, 200,000 and 300,0
 `#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
 change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 41 in 7.5 made from the pattern each run, in
-a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key) never reach the agent; C33 WebSocket and h2c upgrades refused, never
+a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and inside base64 as
+Google and Kubernetes return one, whole and streamed) never reach the agent; C33 WebSocket and h2c upgrades refused, never
 forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; C35 a path
 under `deny_paths` in twelve spellings (case, escapes, `;`, a wildcard segment, an undecodable escape) and four with
 dot segments, never forwarded, and four near misses forwarded; C36 `withhold_fields` cut buffered and in 3-byte
@@ -1758,6 +1764,19 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
 - 2026-11-24, later: Hushporter's 0.5.0-rc.2 candidate ran the suite of 2026-11-23 on the Mac. Before its port: HTTP
   53 of 59, MCP 6 of 8 and run binding 9 of 10, with leak hits in the HTTP agent views. After: 59 of 59, 8 of 8, 10
   of 10, no leak hits. Section 0 and 12 say so; it is not installed yet.
+- 2026-11-25: full check green, 119 of 119. New sources: draft-sweeney-wimse-credential-delegation-02 (30 Oct 2026)
+  keeps the agent on an `/exercise` API and says its guarantee does not cover upstream responses that reflect a
+  credential; the sources table now names -02. Aikido's list of 2026 AI incidents (19 Nov) holds over-scoped and
+  shared credentials and prompt injection into bots with publish rights, none through a swap point's response or
+  egress path. Probed psql, mysql and sqlite3 options and meta-commands again; nothing new. No code changed.
+- 2026-12-01 (covers 26 Nov to 1 Dec, missed to a usage limit): full check green before the change. Found: a private
+  key inside base64 reached the agent on both implementations. A Google access token the swap point mints can call
+  `serviceAccounts.keys.create`, whose `privateKeyData` is the base64 of a key file; a Kubernetes Secret's `tls.key`
+  is the same. The PEM check read only plain text and the decoded view. Now `PRIVATE KEY-----` is also looked for as
+  base64 (7.5) in both; C32 gains five bodies (Google, Kubernetes, URL-safe, two streamed), each failing first on
+  both; mutant `private-key-b64`. New sources in the table: draft-ietf-wimse-aims-01, draft-pandey-agent-identity-00
+  (approval bound to an argument hash, as Stand-in's card digest), draft-kavian-aep-api-key-session-credential-05
+  (the agent holds the key). HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10 and 120 of 120 mutants on both.
 
 ## Appendix A. Wire examples
 

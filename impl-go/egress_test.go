@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,25 @@ func TestPrivateKeyWithheld(t *testing.T) {
 	st := sc.newStream()
 	if _, cut := st.feed(body, true); !cut || !st.found.withheld {
 		t.Fatal("a private key streamed out")
+	}
+}
+
+func TestPrivateKeyInBase64(t *testing.T) {
+	sc := testScrubber()
+	pemText := "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEow" + strings.Repeat("A", 400) + "\n-----END RSA PRIVATE KEY-----\n"
+	for _, inner := range []string{`{"type":"service_account","private_key":"` + strings.ReplaceAll(pemText, "\n", `\n`) + `"}`, pemText} {
+		for _, pad := range []string{"", "x", "xy"} {
+			for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+				body := []byte(`{"privateKeyData":"` + enc.EncodeToString([]byte(pad+inner)) + `"}`)
+				if !sc.leaks(body) {
+					t.Errorf("offset %d: a private key in base64 is not seen", len(pad))
+				}
+				st := sc.newStream()
+				if _, cut := st.feed(append([]byte(nil), body...), true); !cut || !st.found.withheld {
+					t.Errorf("offset %d: a private key in base64 streamed out", len(pad))
+				}
+			}
+		}
 	}
 }
 

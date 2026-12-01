@@ -375,3 +375,9 @@ receipt and no output.
 
 - The refusal table knows `locked` (423), for a swap point whose store sits behind the device's lock (7.4). This
   implementation has no such store and never sends it.
+
+## Twenty-second round (2026-12-01, SPEC 16.15)
+
+- `holdsPrivateKey` also finds `PRIVATE KEY-----` as base64, standard and URL-safe, at all three alignments
+  (`keyB64`): Google's `privateKeyData` and a Kubernetes `tls.key` hold a private key whose PEM header has no plain
+  text. C32 and `TestPrivateKeyInBase64` failed here first.

@@ -113,6 +113,21 @@ test('E2 a private key in a response withholds the body', async () => {
   }
 })
 
+test('E2b a private key inside base64 (Google privateKeyData, a Kubernetes tls.key) is withheld, whole and streamed', () => {
+  const pem = `${PEM_HEAD}\n${randomBytes(600).toString('base64')}\n-----END RSA PRIVATE KEY-----\n`
+  const s = new Scrubber([{ name: 'K', value: run(8) }]).forBytes()
+  for (const [what, inner] of [['key file', JSON.stringify({ type: 'service_account', private_key: pem })], ['PEM', pem]]) {
+    for (const pad of ['', 'x', 'xy']) for (const enc of ['base64', 'base64url']) {
+      const b64 = Buffer.from(pad + inner).toString(enc), body = JSON.stringify({ privateKeyData: b64 })
+      truthy(!s.scrub(body).includes(b64.slice(-80, -16)), `${what} in ${enc}, offset ${pad.length}: came back`)
+      const st = new StreamScrub(s)
+      let out = '', cut = false
+      try { for (let i = 0; i < body.length; i += 7) out += st.push(body.slice(i, i + 7)); out += st.end() } catch { cut = true }
+      truthy(cut && !out.includes(b64.slice(-80, -16)), `${what} in ${enc}, offset ${pad.length}: streamed out`)
+    }
+  }
+})
+
 test('E3 session cookies and token headers from the upstream are dropped, with a notice', async () => {
   const { gate, handle } = setup()
   const tok = run(40)

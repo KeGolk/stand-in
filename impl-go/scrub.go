@@ -130,8 +130,35 @@ func shapeAt(data []byte) int {
 // find them by, so the text holding one is withheld.
 var privateKey = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
 
+// keyB64 is `PRIVATE KEY-----` as base64, standard and URL-safe, at all three
+// alignments (only the characters whose six bits all come from it): Google's
+// serviceAccounts.keys.create returns the new key file as `privateKeyData`, the
+// base64 of JSON that holds `private_key`, and a Kubernetes Secret holds
+// `tls.key` as the base64 of the PEM, so the header has no plain text there.
+var keyB64 = func() [][]byte {
+	var out [][]byte
+	seen := map[string]bool{}
+	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+		for k := 0; k < 3; k++ {
+			if e := b64Aligned(enc, []byte("PRIVATE KEY-----"), k); !seen[e] {
+				seen[e] = true
+				out = append(out, []byte(e))
+			}
+		}
+	}
+	return out
+}()
+
 func holdsPrivateKey(b []byte) bool {
-	return bytes.Contains(b, []byte("PRIVATE KEY-----")) && privateKey.Match(b)
+	if bytes.Contains(b, []byte("PRIVATE KEY-----")) && privateKey.Match(b) {
+		return true
+	}
+	for _, e := range keyB64 {
+		if bytes.Contains(b, e) {
+			return true
+		}
+	}
+	return false
 }
 
 type Scrubber struct {
