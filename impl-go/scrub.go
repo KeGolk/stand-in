@@ -86,6 +86,8 @@ var shapes = []shape{
 	{[]string{"sk.eyJ"}, alnumUDDot, 30, 250},
 	{[]string{"sq0atp-", "sq0csp-"}, alnumUD, 22, 60},
 	{[]string{"hvs.", "hvb.", "hvr."}, alnumUD, 24, 250},
+	// Added 2026-12-02: Tailscale, every key type and the older untyped form.
+	{[]string{"tskey-"}, alnumUD, 20, 245},
 }
 
 // shapeMax is the longest a shape match can be; a stream holds back one less.

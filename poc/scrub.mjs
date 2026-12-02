@@ -105,6 +105,9 @@ export const SHAPES = [
   'dp\\.(?:pt|st|ct|sa|scim|audit)\\.[A-Za-z0-9]{40,240}', 'pul-[0-9a-f]{40}', 'sntrys_[A-Za-z0-9+/=_-]{50,245}', 'sntryu_[0-9a-f]{64}',
   'dapi[0-9a-f]{32}', 'do[or]_v1_[0-9a-f]{64}', 'nfp_[A-Za-z0-9]{36}', 'sbp_[0-9a-f]{40}', 'sk\\.eyJ[A-Za-z0-9_.-]{30,250}',
   'sq0(?:atp|csp)-[A-Za-z0-9_-]{22,60}', 'hv[sbr]\\.[A-Za-z0-9_-]{24,250}',
+  // Added 2026-12-02: Tailscale (`tskey-api-`, `-auth-`, `-client-`, `-scim-`, `-webhook-`, and the older untyped
+  // `tskey-k`). An API token creates auth keys and returns them as `key`.
+  'tskey-[A-Za-z0-9_-]{20,245}',
 ]
 export const SHAPE_MAX = 256
 // The shapes grouped by their first character (a leading class such as `[rs]` counts for each), in their order within

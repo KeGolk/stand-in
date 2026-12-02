@@ -714,6 +714,7 @@ decision and may still be served.
   | `sk.eyJ` | 30 to 250 of `A`, `_`, `.` and `-` |
   | `sq0atp-`, `sq0csp-` | 22 to 60 of `A`, `_` and `-` |
   | `hvs.`, `hvb.`, `hvr.` | 24 to 250 of `A`, `_` and `-` |
+  | `tskey-` | 20 to 245 of `A`, `_` and `-` |
 
   At a place where a form and a shape both start, the form wins; then the shapes in this order. No match is longer
   than 256 characters, so a streamed body holds back at least 255 bytes whatever the values' forms. A PEM private
@@ -1084,7 +1085,7 @@ a response header name; C27 a value in padded entities (60,000 and 600,000 zeros
 a time, or with its characters apart by runs of NUL (64 bytes, 200,000 and 300,000), does not stream out before the cut, on A and on a swap point whose longest value is about three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
 `#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
-change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 41 in 7.5 made from the pattern each run, in
+change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 42 in 7.5 made from the pattern each run, in
 a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and inside base64 as
 Google and Kubernetes return one, whole and streamed) never reach the agent; C33 WebSocket and h2c upgrades refused, never
 forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; C35 a path
@@ -1142,7 +1143,7 @@ grants and proofs, P4 3000 random values in random surroundings.
 
 Hushporter is the product implementation; its gate is GateCore, in Swift. The row-by-row gap list made against
 Hushporter 0.4.50 on 2026-10-28 (decision order, refusals, discovery, receipts, grants and DPoP, query, SigV4, minted
-and Basic sites, `deny_paths`, `withhold_fields`, the 41 credential shapes, upgrades, egress) is in this file's history;
+and Basic sites, `deny_paths`, `withhold_fields`, the 42 credential shapes, upgrades, egress) is in this file's history;
 the suite now stands in for it.
 
 Hushporter 0.4.61 (`53f3f26`, installed 2026-11-11) passes the whole suite on the Mac: HTTP 56 of 56, MCP 7 of 7, run
@@ -1229,7 +1230,7 @@ The scrub does not grow with keys times forms: about 150 to 290 MB/s on plain te
 escape every 16 bytes. Hushporter's Swift `Scrubber.replaceAll` loops every needle over the text, the 0.1 shape, so
 a single-pass multi-pattern matcher (Aho-Corasick) is the same win there.
 
-Round 3 (16.8), same machine, `node bench.mjs`. The credential shapes (7.5, 13 in round 2, 41 now) are the main
+Round 3 (16.8), same machine, `node bench.mjs`. The credential shapes (7.5, 13 in round 2, 41 in round 3, 42 now) are the main
 cost on the scrub: every place a shape can start is tried. Grouping them by first character and splitting the
 combined pattern under V8's 20 KB limit keep it flat in the number of keys.
 
@@ -1782,6 +1783,13 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   both; mutant `private-key-b64`. New sources in the table: draft-ietf-wimse-aims-01, draft-pandey-agent-identity-00
   (approval bound to an argument hash, as Stand-in's card digest), draft-kavian-aep-api-key-session-credential-05
   (the agent holds the key). HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10 and 120 of 120 mutants on both.
+- 2026-12-02: full check green before the change. Hugging Face's account of the agent that broke in (Delinea's
+  reading, August 2026) has it read a Kubernetes Secret holding a Tailscale auth key, and Tailscale's API returns a
+  new auth key as `key` when a token creates one. No shape in 7.5 matched `tskey-`, so both implementations passed
+  it to the agent. `tskey-` is now a shape (42); C32 failed first on the old reference and the old Go build. The
+  same intrusion minted Kubernetes service account tokens through TokenRequest: an unprefixed JWT that
+  `withhold_fields: ["token"]` covers on a Kubernetes key. HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10 and
+  120 of 120 mutants on both.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes
   the suite at `e434296` (59, 8, 10, leak checks clean). Sections 0 and 12 say so.
 

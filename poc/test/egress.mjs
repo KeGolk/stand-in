@@ -66,7 +66,7 @@ test('E1 a credential a key mints comes back as [credential], buffered', () => {
 
 test('E1 ordinary text with the prefixes in it is left alone', () => {
   const s = new Scrubber([{ name: 'K', value: 'pv_' + run(30) }])
-  const text = 'sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-, SG. Singapore, dapi docs, lin_api_ guide, hvs.example.com, xai-sdk, dp.pt.br, sk.eyJ, PMAK-1, r8_x'
+  const text = 'sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-, SG. Singapore, dapi docs, lin_api_ guide, hvs.example.com, tskey-auth-k1, xai-sdk, dp.pt.br, sk.eyJ, PMAK-1, r8_x'
   assert.equal(s.scrub(text), text)
 })
 

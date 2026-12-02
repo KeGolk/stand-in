@@ -55,7 +55,7 @@ func TestMintedCredentialsMarked(t *testing.T) {
 	if kept != 0 || bytes.Count(out, credentialMark) != len(toks) || !fd.credential {
 		t.Fatalf("%d of %d minted credentials came back; %d marks", kept, len(toks), bytes.Count(out, credentialMark))
 	}
-	plain := "sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-, SG. Singapore, dapi docs, lin_api_ guide, hvs.example.com, xai-sdk, dp.pt.br, sk.eyJ, PMAK-1, r8_x"
+	plain := "sk-learn tutorial, ghp_short, AIza, the hf_hub library, npm_config_cache, xoxb-, SG. Singapore, dapi docs, lin_api_ guide, hvs.example.com, tskey-auth-k1, xai-sdk, dp.pt.br, sk.eyJ, PMAK-1, r8_x"
 	if got := string(sc.scrubAll([]byte(plain))); got != plain {
 		t.Fatalf("ordinary text changed: %q", got)
 	}

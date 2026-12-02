@@ -381,3 +381,8 @@ receipt and no output.
 - `holdsPrivateKey` also finds `PRIVATE KEY-----` as base64, standard and URL-safe, at all three alignments
   (`keyB64`): Google's `privateKeyData` and a Kubernetes `tls.key` hold a private key whose PEM header has no plain
   text. C32 and `TestPrivateKeyInBase64` failed here first.
+
+## Twenty-third round (2026-12-02, SPEC 16.15)
+
+- A 42nd shape, `tskey-` with 20 to 245 of letters, digits, `_` and `-`: Tailscale's API returns a new auth key as
+  `key`. C32 (`all`) failed here first.
