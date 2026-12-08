@@ -95,12 +95,22 @@ const shapeMax = 256
 
 var credentialMark = []byte("[credential]")
 
-// shapeFirst marks the bytes a shape can start with, so most bytes cost one
-// lookup.
-var shapeFirst = func() (t [256]bool) {
-	for _, sh := range shapes {
-		for _, p := range sh.prefixes {
-			t[p[0]] = true
+// shapeByFirst lists, for each byte, the prefixes that start with it, in the
+// order of shapes, so a byte no shape starts with costs one lookup and any other
+// byte tries only its own few prefixes. Trying all 42 shapes at every letter
+// that starts one made the scrub about thirty times slower (SPEC 16.15).
+type shapePrefix struct {
+	p  []byte
+	sh *shape
+}
+
+var shapeByFirst = func() (t [256][]shapePrefix) {
+	for i := range shapes {
+		for _, p := range shapes[i].prefixes {
+			if len(p) < 2 {
+				panic("a shape prefix is shorter than two bytes")
+			}
+			t[p[0]] = append(t[p[0]], shapePrefix{[]byte(p), &shapes[i]})
 		}
 	}
 	return
@@ -108,21 +118,21 @@ var shapeFirst = func() (t [256]bool) {
 
 // shapeAt gives the length of the credential shape that starts data, or 0.
 func shapeAt(data []byte) int {
-	if len(data) == 0 || !shapeFirst[data[0]] {
+	if len(data) == 0 {
 		return 0
 	}
-	for _, sh := range shapes {
-		for _, p := range sh.prefixes {
-			if !bytes.HasPrefix(data, []byte(p)) {
-				continue
-			}
-			n := 0
-			for len(p)+n < len(data) && n < sh.max && sh.set(data[len(p)+n]) {
-				n++
-			}
-			if n >= sh.min {
-				return len(p) + n
-			}
+	for _, sp := range shapeByFirst[data[0]] {
+		// Every prefix is at least two bytes; the second is checked inline
+		// because most words share a first letter with some prefix.
+		if len(data) < 2 || data[1] != sp.p[1] || !bytes.HasPrefix(data, sp.p) {
+			continue
+		}
+		n := 0
+		for len(sp.p)+n < len(data) && n < sp.sh.max && sp.sh.set(data[len(sp.p)+n]) {
+			n++
+		}
+		if n >= sp.sh.min {
+			return len(sp.p) + n
 		}
 	}
 	return 0
@@ -157,7 +167,7 @@ var keyB64 = func() [][]byte {
 // the agent's parser would rebuild it, and the text is withheld.
 func holdsShape(b []byte) bool {
 	for i := range b {
-		if shapeFirst[b[i]] && shapeAt(b[i:]) > 0 {
+		if shapeByFirst[b[i]] != nil && shapeAt(b[i:]) > 0 {
 			return true
 		}
 	}
