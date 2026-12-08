@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -37,6 +38,8 @@ type MintSite struct {
 	HasClient bool
 	Body      string
 	HasBody   bool
+	Audience  string // the assertion's aud when the policy names one (oauth_jwt_bearer only)
+	Subject   string // the assertion's sub when the policy names one (oauth_jwt_bearer only)
 }
 
 const (
@@ -59,7 +62,7 @@ func parseMint(v any) (*MintSite, error) {
 	}
 	for k := range m {
 		switch k {
-		case "kind", "token_url", "client_id", "body":
+		case "kind", "token_url", "client_id", "body", "audience", "subject":
 		default:
 			return nil, errors.New("bad mint")
 		}
@@ -83,6 +86,27 @@ func parseMint(v any) (*MintSite, error) {
 	}
 	if needsClient[mt.Kind] && !mt.HasClient {
 		return nil, fmt.Errorf("%s needs client_id", mt.Kind)
+	}
+	// Only an assertion grant has an audience and a subject to name;
+	// elsewhere they would be ignored, so they are refused.
+	_, hasAud := m["audience"]
+	_, hasSub := m["subject"]
+	if (hasAud || hasSub) && mt.Kind != "oauth_jwt_bearer" {
+		return nil, errors.New("audience and subject are for oauth_jwt_bearer")
+	}
+	if hasAud {
+		a, _ := asStr(m["audience"])
+		if !audienceOK(a) {
+			return nil, errors.New("audience is an https issuer identifier, with no query or fragment")
+		}
+		mt.Audience = a
+	}
+	if hasSub {
+		s, ok := asStr(m["subject"])
+		if !ok || len(s) < 1 || len(s) > 256 || !printable(s) {
+			return nil, errors.New("subject is 1 to 256 printable ASCII characters")
+		}
+		mt.Subject = s
 	}
 	if b, has := m["body"]; has {
 		s, ok := asStr(b)
@@ -162,6 +186,21 @@ func printable(s string) bool {
 // with no dot segment and nothing the parser would escape, and no fragment.
 // It is stricter than the parser on hosts: ASCII names only, or a dotted
 // quad.
+// audienceOK says whether an assertion's audience is the server's issuer
+// identifier as the server writes it (RFC 8414: https, no query, no
+// fragment; compared as a plain string, so it is sent exactly as given),
+// often with no path at all.
+func audienceOK(a string) bool {
+	if strings.ContainsAny(a, "?#") {
+		return false
+	}
+	if strings.HasPrefix(a, "https://") && !strings.Contains(a[len("https://"):], "/") {
+		a += "/"
+	}
+	_, _, ok := tokenURL(a)
+	return ok
+}
+
 func tokenURL(u string) (host, target string, ok bool) {
 	if len(u) > 2048 || !printable(u) || !strings.HasPrefix(u, "https://") {
 		return "", "", false
@@ -363,13 +402,28 @@ func tokenRequest(k *Key, now float64) ([]Header, []byte, error) {
 		}
 		return []Header{formType}, []byte(strings.Join(f, "&")), nil
 	case "oauth_jwt_bearer":
-		// RFC 7523: the assertion names the client as issuer and the token
-		// URL as audience, and lives an hour.
-		c := newObj().str("iss", mt.ClientID).str("aud", mt.TokenURL)
+		// RFC 7523: the client is the issuer and, unless the policy names
+		// another, the subject; the audience is the token URL unless the
+		// policy names the server's issuer identifier (which RFC 10070 and a
+		// Workload Authorization Grant server want). Five minutes is enough
+		// for one token request, and a fresh jti lets the server refuse a
+		// replay of a captured assertion.
+		sub, aud := mt.ClientID, mt.TokenURL
+		if mt.Subject != "" {
+			sub = mt.Subject
+		}
+		if mt.Audience != "" {
+			aud = mt.Audience
+		}
+		jti := make([]byte, 16)
+		if _, err := rand.Read(jti); err != nil {
+			return nil, nil, err
+		}
+		c := newObj().str("iss", mt.ClientID).str("sub", sub).str("aud", aud)
 		if mt.HasBody {
 			c.str("scope", mt.Body)
 		}
-		a, err := rs256(c.num("iat", t).num("exp", t+3600).bytes(), k.rsaKey)
+		a, err := rs256(c.num("iat", t).num("exp", t+300).str("jti", b64u(jti)).bytes(), k.rsaKey)
 		if err != nil {
 			return nil, nil, err
 		}

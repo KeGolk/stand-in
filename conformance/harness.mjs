@@ -128,6 +128,19 @@ export class Upstream {
         s.writeHead(200, { 'content-type': 'application/json', 'set-cookie': [`session=${t}; HttpOnly`, `other=${t}`], 'x-subject-token': t, 'x-auth-token': t, 'x-request-id': 'kept' })
         return s.end('{}')
       }
+      if (String(form).startsWith('escaped')) {
+        // A credential the upstream writes with a JSON escape inside it, which the agent's JSON parser undoes: PHP's
+        // json_encode writes `/` as `\\/` and .NET's encoder writes `+` as `\\u002B` (a Sentry token holds both), and
+        // a reflecting upstream can escape any character, the prefix too. `form` escaped, escaped-stream.
+        const t = 'sntrys_' + run(10) + '/' + run(30) + '+' + run(20)
+        const p = 'gh' + 'p_' + run(36)
+        this.minted = [t, p]
+        s.writeHead(200, { 'content-type': 'application/json' })
+        const text = `{"token":"${t.replaceAll('/', '\\/').replaceAll('+', '\\u002B')}","other":"gh\\u0070${p.slice(3)}"}`
+        if (!form.endsWith('stream')) return s.end(text)
+        for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
+        return s.end()
+      }
       if (String(form).startsWith('pem-b64')) {
         // A private key the upstream hands back inside base64, where the PEM header has no plain text to find it by:
         // Google's serviceAccounts.keys.create returns the new key file as `privateKeyData`, the base64 of JSON that

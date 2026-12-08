@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 120 of 120 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 126 of 126 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-12-01 (`e434296`) by installed 0.5.0-rc.2 (`9166a53`, installed 2026-12-01): HTTP 59/59, MCP 8/8, run binding 10/10 (section 12) |
@@ -71,6 +71,10 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | NVIDIA OpenShell AWS provider ([docs](https://docs.nvidia.com/openshell/providers/aws-sigv4)) | Docs, checked 2026-10-29 | The sandbox holds placeholder AWS keys; the proxy drops its Authorization and signs again with the real ones; `credential_signing` picks how the payload is hashed | The closest prior art for Stand-in's SigV4 site (5.2). Chunk-signed uploads are not supported there either; the agent's signature is not described as checked; one sandbox product, no published format |
 | draft-pandey-agent-identity-00 | Individual, Informational, 17 Nov 2026 | Per-tool-call decision at a PEP; an approval bound to the tool target and a hash of the arguments, never standing; an append-only receipt per call with the argument hash | Short-lived sender-constrained tokens only; no static keys, so no custody, placeholder or scrub. Its approval binding is Stand-in's card digest (7.6) |
 | draft-kavian-aep-api-key-session-credential-05 | Individual, Standards Track, 15 Nov 2026 | An enrollment service hands the agent an expiring opaque API key, sent unchanged in a header | The agent holds the key; the case Stand-in exists to avoid |
+| draft-carleton-workload-authz-grant-01 (Workload Authorization Grant) | Individual, Informational, 22 Sep 2026; Anthropic, OpenAI, Okta, Defakto, Ping; beta in Claude Managed Agents (checked 2026-12-08) | A platform signs a short-lived RFC 7523 assertion per agent; the server issues a token with no per-agent registration | The server must adopt it; no proof of possession yet. Stand-in's `oauth_jwt_bearer` with `audience` and `subject` (5.2) can act as the platform for such a server |
+| Infisical Agent Proxy | GA 30 Jul 2026 (checked 2026-12-08) | Placeholder swapped at a proxy for a host pattern and injection point, 30 presets | Refusal, response scrub, approval and audit not described; no published format |
+| Docker Sandboxes, CVE-2026-136998 | Fixed in 0.55.0, 30 Nov 2026 | Host proxy overwrites the auth header for a service's hosts | 0.43 to 0.54 never read the approved destinations back, so a changed kit got the real key at its own host: G10 (section 5) |
+| keys-on-the-wire, wardn | Open source proxies, 2026 | Placeholders swapped by a local proxy; host binding; wardn scrubs the value and tracks budgets; keys-on-the-wire signs SigV4 and HMAC | A denied host may get the placeholder forwarded (keys-on-the-wire); neither scrubs new credentials or writes a record before the request |
 | draft-fane-opena2a-aap-01 (OpenA2A Agent Authorization Protocol) | Individual, Standards Track, checked 2026-10-29 | Agent identity tokens, capability grants with tiered lifetimes, delegation with `act` chains, behavioural attestation; "no secret should reach the agent" | The broker that keeps a static key from the agent is left to a separate profile; no receipt format, no placeholder, no response scrub |
 
 The gap is narrow and real: **using a secret that the upstream will never stop asking for, from a client that will
@@ -120,6 +124,7 @@ the value, and side channels in response timing or size.
 | G7 Spending is bounded and visible | Methods, paths, rate, quota, hours, expiry; approval bound to one request digest; receipts first | 5.3, 8, 9 |
 | G8 Every use is accountable | Keyed, numbered, value-free receipts written before the request leaves, with a head kept outside the log; no receipt, no request; a notice line when the answer held a value or a credential | 9 |
 | G9 A key does not become a key the agent holds | Credentials the upstream hands back (listed shapes, session cookies, token headers, private keys) are cut from the response | 7.5 |
+| G10 Only the user changes where a key may go | A key's policy comes from the custodian alone, never from a consumer, a request, or a file or setting the agent can write; every decision is made against the policy in force for that request | 5 |
 
 ### 4.4 What Stand-in does not stop
 
@@ -151,6 +156,16 @@ for arrays of strings that is the same byte string as JCS (RFC 8785). Times are 
 A header value is its bytes, each read as one Latin-1 character (HTTP allows bytes past ASCII in a value): "trimmed"
 removes spaces and tabs at each end and nothing else, and "lowercased" folds `A` to `Z` only. A trim or a case fold
 that also takes a no-break space or a Latin-1 capital would read one header two ways (16.15).
+
+A key's policy (its locations, site, actions, paths, limits, approval and the rest of this section) is the user's,
+held by the custodian. A swap point MUST take it from the custodian only: never from a consumer, a request header,
+a manifest, a plugin or kit that declares where its own key should go, or a file, setting or environment variable
+the agent can write. A change that widens a key (a new location, method, path or site, a looser limit, a weaker
+approval) MUST be made by the user, verified as for an approval (section 8), and is written to the receipts. Every
+decision is made against the policy in force when that request arrives: an approval, a remembered approval or a
+cached decision made under an earlier policy MUST NOT carry a value anywhere the current policy does not allow
+(G10). Docker Sandboxes 0.43 to 0.54 (CVE-2026-136998) shows the failure: a kit's approval recorded its
+destinations, the proxy never read them again, and a changed kit sent the stored key to a host of its own (16.15).
 
 ### 5.1 Handle
 
@@ -213,18 +228,25 @@ goes to the upstream the key is for; what does is a short-lived token the swap p
 value's place in the template. The consumer sends the handle exactly as for a header site, and every header-site
 rule holds (one header, the exact template, `site-shape` otherwise). `mint` is closed world: `kind` (below),
 `token_url` (an `https` URL of at most 2048 printable ASCII characters, written as the WHATWG parser writes it, with
-no userinfo, no fragment (not even an empty one) and no dot segment; its host need not be in `locations`), `client_id` (1 to 256 printable ASCII characters)
-and `body` (1 to 4096 characters). The manifest shows `"mint": {"kind": ...}` and nothing else of it. The kinds, and
+no userinfo, no fragment (not even an empty one) and no dot segment; its host need not be in `locations`), `client_id` (1 to 256 printable ASCII characters),
+`body` (1 to 4096 characters), and for `oauth_jwt_bearer` only, `audience` (the server's issuer identifier, as RFC
+8414 writes one: `https`, no userinfo, query or fragment, at most 2048 printable ASCII characters, sent exactly as
+given since the server compares it as a plain string) and `subject` (1 to 256 printable ASCII characters). The manifest shows `"mint": {"kind": ...}` and nothing else of it. The kinds, and
 what the swap point POSTs to `token_url` (form fields percent-encoded, unreserved characters plain):
 
 | `kind` | The value | The token request | The token in a 2xx JSON answer |
 | --- | --- | --- | --- |
 | `oauth_refresh` | A refresh token | Form `grant_type=refresh_token`, `refresh_token` the value, `client_id` if given | `access_token`; `expires_in` (default 3600); a `refresh_token` replaces the value |
 | `oauth_client_credentials` | A client secret | Form `grant_type=client_credentials`, `client_id`, `client_secret` the value, `scope` the body if given | `access_token`; `expires_in` |
-| `oauth_jwt_bearer` (RFC 7523) | An RSA private key, PEM | Form `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion` an RS256 JWT `{iss: client_id, aud: token_url, scope: body if given, iat, exp: iat + 3600}` | `access_token`; `expires_in` |
+| `oauth_jwt_bearer` (RFC 7523) | An RSA private key, PEM | Form `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion` an RS256 JWT `{iss: client_id, sub: subject or else client_id, aud: audience or else token_url, scope: body if given, iat, exp: iat + 300, jti: 16 random bytes in base64url}` | `access_token`; `expires_in` |
 | `github_app` | The app's RSA private key, PEM | `Authorization: Bearer` an RS256 JWT `{iat: now - 60, exp: now + 540, iss: client_id}`, `Accept: application/vnd.github+json`, the body (a JSON object) if given | `token`; `expires_at` (RFC 3339, default an hour) |
 | `cloudflare_child` | A token that may only make tokens | `Authorization: Bearer` the value, JSON `{name, policies: the body (a non-empty JSON array), expires_on: now + 3600 (RFC 3339, whole seconds)}` | `result.value`; an hour |
 
+RFC 7523 requires the assertion's `sub`; with no `subject` it is the client, as for a service account. `jti` lets the
+server refuse a replay of a captured assertion, and five minutes is enough for one token request. `audience` is for a
+server that wants its issuer identifier rather than its token URL: RFC 10070 (November 2026) makes the issuer the only
+audience for client authentication, and a Workload Authorization Grant server (draft-carleton-workload-authz-grant,
+where `client_id` is the platform and `subject` the agent) must accept the issuer and may refuse the token URL.
 `client_id` is required for `oauth_client_credentials`, `oauth_jwt_bearer` and `github_app`. A PEM value MUST be an
 RSA private key of at least 2048 bits (PKCS#1 or PKCS#8), and a `cloudflare_child` value holds no control character
 (it goes in a header). A policy that breaks any of this MUST stop the swap point from starting. The token request
@@ -716,7 +738,11 @@ decision and may still be served.
   | `hvs.`, `hvb.`, `hvr.` | 24 to 250 of `A`, `_` and `-` |
   | `tskey-` | 20 to 245 of `A`, `_` and `-` |
 
-  At a place where a form and a shape both start, the form wins; then the shapes in this order. No match is longer
+  At a place where a form and a shape both start, the form wins; then the shapes in this order. When the text holds
+  an escape (`\`, `%`, `&` or a NUL) and its decoded view, after the forms and shapes are marked, still holds a
+  shape, the body is withheld (a stream is cut) as for a value: the upstream wrote an escape inside a credential
+  (PHP's `json_encode` writes `/` as `\/`, .NET's encoder `+` as `\u002B`, a reflecting upstream may escape the
+  prefix), which the agent's parser undoes. No match is longer
   than 256 characters, so a streamed body holds back at least 255 bytes whatever the values' forms. A PEM private
   key header (`-----BEGIN ` and any words, then `PRIVATE KEY-----`), in the text or its decoded view, is treated
   like a value: its base64 lines have no prefix to find them by. So is `PRIVATE KEY-----` as base64 (standard or
@@ -1087,21 +1113,23 @@ a time, or with its characters apart by runs of NUL (64 bytes, 200,000 and 300,0
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
 change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 42 in 7.5 made from the pattern each run, in
 a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and inside base64 as
-Google and Kubernetes return one, whole and streamed) never reach the agent; C33 WebSocket and h2c upgrades refused, never
+Google and Kubernetes return one, whole and streamed, and credentials with a JSON escape inside, whole and streamed)
+never reach the agent; C33 WebSocket and h2c upgrades refused, never
 forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; C35 a path
 under `deny_paths` in twelve spellings (case, escapes, `;`, a wildcard segment, an undecodable escape) and four with
 dot segments, never forwarded, and four near misses forwarded; C36 `withhold_fields` cut buffered and in 3-byte
 pieces (nested, spaced, an escaped name), another key's response untouched, a notice line; C37 a SigV4 key: the
 upstream request signed with the real access key id and value (checked with the reference signer, which botocore
 agrees with), a fresh `X-Amz-Date`, the body's hash, no value or handle on the wire, and fifteen other shapes
-refused (a presigned URL, and each SigV4 query parameter beside `Authorization`); C38 five minted keys, one of each
-kind: the token request each kind makes (form fields, an RS256 JWT checked with the public key and its claims, the
-Cloudflare body), the minted token in the site, one mint for two requests, a mint receipt line before its token
+refused (a presigned URL, and each SigV4 query parameter beside `Authorization`); C38 six minted keys, one of each
+kind and a JWT one naming its audience and subject: the token request each kind makes (form fields, an RS256 JWT
+checked with the public key and its claims, `sub` and a fresh `jti` among them, the Cloudflare body), the minted token in the site, one mint for two requests, a mint receipt line before its token
 request, the manifest showing only the kind, and neither value nor token reaching the agent; C39 a token minted again
 after its life, a rotated refresh token used for the next mint and scrubbed, a token under a minute from expiry
 minted again per request, and five requests at once sharing one mint; C40 six bad token answers (401, not JSON, no
 token, a token with a line break or a space, a redirect) each 502 `upstream` with nothing at the API or the redirect
-target, and thirteen bad mint policies that stop the start; C41 a key with `body_handles` `"pass"`: a body holding
+target, and twenty-one bad mint policies that stop the start (an audience or subject on a kind with no assertion, an audience
+that is `http`, has a query, fragment or userinfo, a subject that is empty or holds a space among them); C41 a key with `body_handles` `"pass"`: a body holding
 its own handle and another key's goes out byte for byte with the value only in the site and `"body_handles": 2` on
 the forward line (none on a forward without one), the same body refused `handle-outside-site` with a key that
 refuses them, with no handle in the headers and with a second one there, nothing reaching the upstream, the manifest
@@ -1790,6 +1818,37 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   same intrusion minted Kubernetes service account tokens through TokenRequest: an unprefixed JWT that
   `withhold_fields: ["token"]` covers on a Kubernetes key. HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10 and
   120 of 120 mutants on both.
+- 2026-12-08 (covers 3 to 8 December, missed to a usage limit): full check green before the change. Found: a
+  credential with an escape inside it reached the agent on both implementations. The shapes (7.5) were matched in
+  the text only, so a Sentry token written by PHP (`\/`) or .NET (`\u002B`), or a token whose prefix a reflecting
+  upstream escaped (`gh\u0070_`), went out whole and came back whole from the agent's JSON parser. Now a shape in the
+  decoded view of text that holds an escape withholds the body or cuts the stream; C32 gains two bodies, failing
+  first on both; unit tests E2c and `TestEscapedShape`; mutant `escaped-shape`. Scrubbing 1 MB of escaped JSON took
+  35.6 ms before and 37.4 after on the reference. Sources: Together AI's 21 November incident (a coding agent
+  committed a Hugging Face credential; the attacker then searched the stolen prompt logs for more keys) and
+  Irregular's test where Gemini used keys found in public repositories are agents holding keys, which Stand-in
+  exists to prevent; nothing there passed through a swap point. HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10
+  and 121 of 121 mutants on both.
+- 2026-12-08, later (a best-in-class review Ivan asked for): read against the newest work. (1) RFC 7523 requires an
+  assertion's `sub`; Stand-in's `oauth_jwt_bearer` sent none, and no `jti`, so a server that checks either refused
+  it. It now sends `sub` (the client, or the new `subject`), a fresh `jti`, and lives 5 minutes, not an hour; the new
+  `audience` names the server's issuer identifier for servers that want it: RFC 10070 (November 2026) makes the
+  issuer the only audience for client authentication, and Anthropic's Workload Authorization Grant
+  (draft-carleton-workload-authz-grant-01, with OpenAI, Okta, Defakto and Ping; in beta in Claude Managed Agents,
+  announced 8 December) must accept the issuer and may refuse the token URL. C38 and C40 failed first on both;
+  mutants `mint-sub`, `mint-jti`, `mint-audience`, `mint-assert-life`, `mint-aud-kind`. (2) G10: nothing said who may
+  change a key's policy. Docker Sandboxes 0.43 to 0.54 (CVE-2026-136998, Endor Labs, 30 November) recorded a kit's
+  approved destinations and never read them again, so a changed kit sent the stored key to its own host. Section 5
+  now says the policy comes from the custodian alone, widening needs the verified user, and every decision uses
+  the policy in force. No case reaches it over HTTP (the harness has no way to change a policy); Hushporter meets it
+  by its code (a widening `rule` asks for Touch ID, the policy is in the keychain, a team policy is signed). Also
+  read, nothing to change: Infisical Agent Proxy (GA 30 July; placeholder and host pattern, no scrub or refusal
+  described), keys-on-the-wire and wardn (open source proxies; wardn scrubs the value, neither refuses a
+  placeholder outside its header), the IETF 127 AUDIT BoF (records signed and logged to SCITT, no rule that the
+  record comes before the action, which Stand-in's receipts have). Sweep: the Go swap point did not build for
+  Windows (`syscall.Access`; now a per-platform file, and `check.sh` builds and vets for Windows); the selftest
+  stops a mutant's run at its first failing case (1,906 s, was 3,090 s). HTTP 59 of 59, MCP 8 of 8, run binding 10
+  of 10 and 126 of 126 mutants on both.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes
   the suite at `e434296` (59, 8, 10, leak checks clean). Sections 0 and 12 say so.
 
