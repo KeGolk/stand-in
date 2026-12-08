@@ -390,5 +390,12 @@ receipt and no output.
 ## Twenty-fourth round (2026-12-08, SPEC 16.15)
 
 - `leaks` also withholds text whose decoded view holds a credential shape (`holdsShape`): a shape with an escape
-  inside it (PHP's `\/`, .NET's `+`, an escaped prefix) was not matched in the text and went out whole. C32 and
+  inside it (PHP's `\/`, .NET's `\u002B`, an escaped prefix) was not matched in the text and went out whole. C32 and
   `TestEscapedShape` failed here first.
+
+## Twenty-fifth round (2026-12-08, SPEC 16.15)
+
+- `oauth_jwt_bearer` assertions carry `sub` (the client, or the policy's `subject`) and a fresh 16-byte `jti`, and
+  live 5 minutes; `audience` names the server's issuer identifier (`audienceOK`: https, no userinfo, query or
+  fragment, a bare origin allowed, sent as written). `audience` and `subject` on another kind stop the start.
+  C38 and C40 failed here first.

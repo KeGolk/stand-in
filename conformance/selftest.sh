@@ -15,7 +15,7 @@ suite=run
 iut() { # dir
   if [ "$suite" = cli ]; then node cli.mjs -- "$(command -v node)" "$1/poc/standin-run.mjs" --config {config}
   elif [ "$suite" = mcp ]; then node mcp.mjs -- node "$1/poc/mcp.mjs" --config {config}
-  else node run.mjs -- node "$1/poc/standin-gate.mjs" --config {config}; fi
+  else STI_FAIL_FAST=1 node run.mjs -- node "$1/poc/standin-gate.mjs" --config {config}; fi
 }
 mutate() { # name file perl-expression
   n=$((n + 1)); local i=$(printf %03d $n) dir="$work/m$n"
@@ -97,6 +97,11 @@ mutate mint-app-jwt   mint.mjs  's/exp: t \+ 540/exp: t + 3600/'
 mutate mint-token     mint.mjs  's/export const TOKEN = .*/export const TOKEN = \/^[^\\r\\n]+\$\//'
 mutate mint-pem       mint.mjs  's/if \(PEM_KEY\.has\(m\.kind\)\) \{/if (false) {/'
 mutate mint-url       mint.mjs  's/!s\.includes\(.#.\) && //'
+mutate mint-sub       mint.mjs  's/sub: m\.subject \?\? m\.client_id, //'
+mutate mint-jti       mint.mjs  's/, jti: b64u\(randomBytes\(16\)\)//'
+mutate mint-audience  mint.mjs  's/aud: m\.audience \?\? m\.token_url/aud: m.token_url/'
+mutate mint-assert-life mint.mjs 's/exp: t \+ 300, jti/exp: t + 3600, jti/'
+mutate mint-aud-kind  mint.mjs  's/ && m\.kind !== \x27oauth_jwt_bearer\x27\) throw/ \&\& false) throw/'
 mutate body-handles     gate.mjs  's/if \(!one \|\| this/if (false \&\& this/'
 mutate htu-case        dpop.mjs  's/if \(!sameHtu\(claims\.htu, htu\(url\)\)\)/if (claims.htu !== htu(url))/'
 mutate root-depth      grant.mjs 's/^      if \(!Number\.isInteger\(claims\.max_depth\).*\n//m'

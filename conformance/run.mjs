@@ -96,8 +96,12 @@ const list = cases(ctx)
 // Receipts and the manifest are judged last, after every other case has written to them.
 list.sort((a, b) => (['C12', 'C13'].includes(a[0]) ? 1 : 0) - (['C12', 'C13'].includes(b[0]) ? 1 : 0))
 let pass = 0, fail = 0
+// STI_FAIL_FAST=1 (the mutant selftest) stops at the first failed case: one is enough to judge the copy, and the
+// rest of the suite would only cost time. The leak check below still runs.
+const failFast = process.env.STI_FAIL_FAST === '1'
 for (const [id, title, fn] of list) {
   if (only && !only.has(id)) continue
+  if (failFast && fail) break
   try { await fn(); pass++; console.log(`ok      ${id.padEnd(5)} ${title}`) }
   catch (e) { fail++; console.log(`not ok  ${id.padEnd(5)} ${title}\n        ${e instanceof Failed ? e.message : 'error: ' + String(e.message).slice(0, 200)}`) }
 }

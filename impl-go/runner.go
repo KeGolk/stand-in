@@ -500,7 +500,7 @@ func realPath(p string) (string, error) {
 
 func executable(p string) bool {
 	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular() && syscall.Access(p, 1) == nil
+	return err == nil && fi.Mode().IsRegular() && canExecute(p)
 }
 
 type runRefusal struct{ code, detail string }

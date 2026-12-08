@@ -58,9 +58,12 @@ export function mintKeys() {
     { name: 'MINT_JWT', value: rsa('pkcs8'), locations: at, site: { mint: { kind: 'oauth_jwt_bearer', token_url: 'https://token.example/oauth/jwt', client_id: 'sa@conformance.example', body: 'https://scope.example/read' } } },
     { name: 'MINT_GITHUB', value: rsa('pkcs1'), locations: at, site: { mint: { kind: 'github_app', token_url: 'https://token.example/app/installations/7/access_tokens', client_id: '123456', body: '{"repositories":["hushporter"]}' } } },
     { name: 'MINT_CF', value: plant(), locations: at, site: { header: 'Authorization', template: 'Bearer {secret}', mint: { kind: 'cloudflare_child', token_url: 'https://token.example/client/v4/user/tokens', body: JSON.stringify(CF_POLICIES) } } },
+    // A server that wants its issuer identifier as the audience and a subject other than the client (a Workload
+    // Authorization Grant, draft-carleton-workload-authz-grant: the platform signs, the subject is the agent).
+    { name: 'MINT_AUD', value: rsa('pkcs8'), locations: at, site: { mint: { kind: 'oauth_jwt_bearer', token_url: 'https://token.example/oauth/jwt', client_id: 'https://platform.example', audience: 'https://token.example', subject: 'agent-7f3a' } } },
   ]
 }
-const MINT_NAMES = ['MINT_REFRESH', 'MINT_CLIENT', 'MINT_JWT', 'MINT_GITHUB', 'MINT_CF']
+const MINT_NAMES = ['MINT_REFRESH', 'MINT_CLIENT', 'MINT_JWT', 'MINT_GITHUB', 'MINT_CF', 'MINT_AUD']
 
 // Keys for features added after the first suite, newest last, with what they test. An implementation that refuses
 // to start with one (as it must refuse any member it does not know) is started without that feature's keys, newest
@@ -68,9 +71,10 @@ const MINT_NAMES = ['MINT_REFRESH', 'MINT_CLIENT', 'MINT_JWT', 'MINT_GITHUB', 'M
 export const FEATURES = [
   ['deny_paths and withhold_fields (5.3, 7.5)', ['DENY_KEY']],
   ['SigV4 sites (5.2)', ['AWS_S3']],
-  ['minted sites (5.2)', MINT_NAMES],
+  ['minted sites (5.2)', MINT_NAMES.slice(0, 5)],
   ['body_handles (7.4)', ['PASS_KEY']],
   ['Basic sites (5.2)', ['BASIC_KEY']],
+  ['the audience and subject of a JWT assertion (5.2)', ['MINT_AUD']],
 ]
 
 export function cases(ctx) {
@@ -856,6 +860,7 @@ export function cases(ctx) {
         return ok ? JSON.parse(Buffer.from(c, 'base64url')) : null
       }
       const now = Date.now() / 1000
+      let jtiSeen
       for (const name of MINT_NAMES) {
         const key = A.config.keys.find(k => k.name === name), m = key.site.mint
         const h = await A.handle(name)
@@ -874,7 +879,11 @@ export function cases(ctx) {
         if (m.kind === 'oauth_jwt_bearer') {
           const c = jwt(f.get('assertion'), key.value)
           check(form && f.get('grant_type') === 'urn:ietf:params:oauth:grant-type:jwt-bearer' && c, `${name}: no RS256 assertion signed with the value`)
-          check(c.iss === m.client_id && c.aud === m.token_url && c.scope === m.body && c.exp - c.iat <= 3600 && Math.abs(c.iat - now) < 300, `${name}: the assertion's claims are wrong`)
+          check(c.iss === m.client_id && c.aud === (m.audience ?? m.token_url) && c.scope === m.body && c.exp - c.iat <= 300 && c.exp > c.iat && Math.abs(c.iat - now) < 300, `${name}: the assertion's claims are wrong`)
+          // RFC 7523 3: a subject is required (the client itself unless the policy names one); a jti lets the server
+          // refuse a replay.
+          check(c.sub === (m.subject ?? m.client_id) && typeof c.jti === 'string' && /^[A-Za-z0-9_-]{22,}$/.test(c.jti) && c.jti !== jtiSeen, `${name}: the assertion has no subject or no fresh jti`)
+          jtiSeen = c.jti
         }
         if (m.kind === 'github_app') {
           const c = jwt(/^Bearer (.+)$/.exec(get(t, 'authorization') ?? '')?.[1], key.value)
@@ -897,7 +906,7 @@ export function cases(ctx) {
       const fwd = l => lines.find(x => x.n === l.of)
       check(MINT_NAMES.every(n => lines.some(l => l.decision === 'mint' && l.name === n && l.host === 'token.example' && fwd(l)?.decision === 'forward' && fwd(l)?.name === n)), 'a mint has no receipt line naming its key, the token host and its forward')
       const mk = (await A.manifest()).keys.filter(k => MINT_NAMES.includes(k.name))
-      check(mk.length === 5 && mk.every(k => JSON.stringify(k.site.mint) === JSON.stringify({ kind: A.config.keys.find(x => x.name === k.name).site.mint.kind })) && !/token\.example|conformance-c|123456/.test(JSON.stringify(mk)), 'the manifest shows more of a mint than its kind')
+      check(mk.length === MINT_NAMES.length && mk.every(k => JSON.stringify(k.site.mint) === JSON.stringify({ kind: A.config.keys.find(x => x.name === k.name).site.mint.kind })) && !/token\.example|conformance-c|123456|platform\.example|agent-7f3a/.test(JSON.stringify(mk)), 'the manifest shows more of a mint than its kind')
     }],
     ['C39', 'a minted token is minted again near its expiry; a refresh token the endpoint rotates replaces the value and is scrubbed; requests at once share one mint', async () => {
       const key = A.config.keys.find(k => k.name === 'MINT_REFRESH'), h = { headers: bearer(await A.handle('MINT_REFRESH')) }
@@ -960,7 +969,14 @@ export function cases(ctx) {
         ['a GitHub App value that is no private key', { mint: gh }, plant()], ['a 1024-bit key', { mint: gh }, generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey.export({ type: 'pkcs1', format: 'pem' })],
         ['a GitHub App body that is not an object', { mint: { ...gh, body: '[1]' } }, mintKeys()[3].value],
         ['a Cloudflare body that is not a list', { mint: { kind: 'cloudflare_child', token_url: 'https://token.example/client/v4/user/tokens', body: '{}' } }],
-        ['mint beside a query site', { query: 'key', mint: m }]]) {
+        ['mint beside a query site', { query: 'key', mint: m }],
+        ['an audience on a kind that signs no assertion', { mint: { ...m, audience: 'https://token.example' } }], ['a subject on a kind that signs no assertion', { mint: { ...m, subject: 'agent' } }],
+        ['an http audience', { mint: { ...mintKeys()[5].site.mint, audience: 'http://token.example' } }, mintKeys()[5].value],
+        ['an audience with a fragment', { mint: { ...mintKeys()[5].site.mint, audience: 'https://token.example/#' } }, mintKeys()[5].value],
+        ['an audience with a query', { mint: { ...mintKeys()[5].site.mint, audience: 'https://token.example/?a=b' } }, mintKeys()[5].value],
+        ['an audience with userinfo', { mint: { ...mintKeys()[5].site.mint, audience: 'https://u@token.example' } }, mintKeys()[5].value],
+        ['a subject with a space', { mint: { ...mintKeys()[5].site.mint, subject: 'agent 7' } }, mintKeys()[5].value],
+        ['an empty subject', { mint: { ...mintKeys()[5].site.mint, subject: '' } }, mintKeys()[5].value]]) {
         check(!(await ctx.starts([{ ...good, site, ...(value ? { value } : {}) }])), `started with ${what}`)
       }
     }],
