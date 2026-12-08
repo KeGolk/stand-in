@@ -103,6 +103,22 @@ func TestPrivateKeyInBase64(t *testing.T) {
 	}
 }
 
+func TestEscapedShape(t *testing.T) {
+	sc := testScrubber()
+	sentry := "sntrys_" + run62(10) + "/" + run62(30) + "+" + run62(20)
+	gh := "gh" + "p_" + run62(36)
+	for _, body := range []string{`{"t":"` + strings.ReplaceAll(sentry, "/", `\/`) + `"}`, `{"t":"` + strings.ReplaceAll(sentry, "+", `\u002B`) + `"}`, `{"t":"gh\u0070` + gh[3:] + `"}`, `{"t":"gh&#112;` + gh[3:] + `"}`} {
+		st := sc.newStream()
+		if _, cut := st.feed([]byte(body), true); !cut || !st.found.withheld {
+			t.Errorf("came back: %.14s", body)
+		}
+	}
+	st := sc.newStream()
+	if out, cut := st.feed([]byte(`{"t":"`+gh+`","p":"a\/b"}`), true); cut || string(out) != `{"t":"[credential]","p":"a\/b"}` {
+		t.Error("a plain credential beside an escape is not marked alone")
+	}
+}
+
 func TestCredentialHeaders(t *testing.T) {
 	for _, h := range []string{"set-cookie", "x-subject-token", "x-auth-token", "x-session-id", "x-api-key", "authorization"} {
 		if !credentialHeader(h) {

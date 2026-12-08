@@ -386,3 +386,9 @@ receipt and no output.
 
 - A 42nd shape, `tskey-` with 20 to 245 of letters, digits, `_` and `-`: Tailscale's API returns a new auth key as
   `key`. C32 (`all`) failed here first.
+
+## Twenty-fourth round (2026-12-08, SPEC 16.15)
+
+- `leaks` also withholds text whose decoded view holds a credential shape (`holdsShape`): a shape with an escape
+  inside it (PHP's `\/`, .NET's `+`, an escaped prefix) was not matched in the text and went out whole. C32 and
+  `TestEscapedShape` failed here first.

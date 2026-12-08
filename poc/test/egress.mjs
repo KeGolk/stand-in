@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setup, truthy } from './helpers.mjs'
 import { serve } from '../server.mjs'
-import { Scrubber, StreamScrub, Union, SHAPES } from '../scrub.mjs'
+import { Scrubber, StreamScrub, Union, SHAPES, WITHHELD } from '../scrub.mjs'
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 const run = n => [...randomBytes(n)].map(b => ALNUM[b % 62]).join('')
@@ -126,6 +126,19 @@ test('E2b a private key inside base64 (Google privateKeyData, a Kubernetes tls.k
       truthy(cut && !out.includes(b64.slice(-80, -16)), `${what} in ${enc}, offset ${pad.length}: streamed out`)
     }
   }
+})
+
+test('E2c a credential with a JSON escape inside it is withheld, whole and streamed; a plain one is still marked', () => {
+  const s = new Scrubber([{ name: 'K', value: run(8) }]).forBytes()
+  const sentry = 'sntrys_' + run(10) + '/' + run(30) + '+' + run(20), gh = 'gh' + 'p_' + run(36)
+  for (const body of [`{"t":"${sentry.replaceAll('/', '\\/')}"}`, `{"t":"${sentry.replaceAll('+', '\\u002B')}"}`, `{"t":"gh\\u0070${gh.slice(3)}"}`, `{"t":"gh&#112;${gh.slice(3)}"}`]) {
+    truthy(s.scrub(body) === WITHHELD, `came back: ${body.slice(0, 14)}`)
+    const st = new StreamScrub(s)
+    let cut = false
+    try { for (let i = 0; i < body.length; i += 5) st.push(body.slice(i, i + 5)); st.end() } catch { cut = true }
+    truthy(cut, `streamed out: ${body.slice(0, 14)}`)
+  }
+  truthy(s.scrub(`{"t":"${gh}","p":"a\\/b"}`) === '{"t":"[credential]","p":"a\\/b"}', 'a plain credential beside an escape is not marked alone')
 })
 
 test('E3 session cookies and token headers from the upstream are dropped, with a notice', async () => {

@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 120 of 120 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 121 of 121 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-12-01 (`e434296`) by installed 0.5.0-rc.2 (`9166a53`, installed 2026-12-01): HTTP 59/59, MCP 8/8, run binding 10/10 (section 12) |
@@ -716,7 +716,11 @@ decision and may still be served.
   | `hvs.`, `hvb.`, `hvr.` | 24 to 250 of `A`, `_` and `-` |
   | `tskey-` | 20 to 245 of `A`, `_` and `-` |
 
-  At a place where a form and a shape both start, the form wins; then the shapes in this order. No match is longer
+  At a place where a form and a shape both start, the form wins; then the shapes in this order. When the text holds
+  an escape (`\`, `%`, `&` or a NUL) and its decoded view, after the forms and shapes are marked, still holds a
+  shape, the body is withheld (a stream is cut) as for a value: the upstream wrote an escape inside a credential
+  (PHP's `json_encode` writes `/` as `\/`, .NET's encoder `+` as `\u002B`, a reflecting upstream may escape the
+  prefix), which the agent's parser undoes. No match is longer
   than 256 characters, so a streamed body holds back at least 255 bytes whatever the values' forms. A PEM private
   key header (`-----BEGIN ` and any words, then `PRIVATE KEY-----`), in the text or its decoded view, is treated
   like a value: its base64 lines have no prefix to find them by. So is `PRIVATE KEY-----` as base64 (standard or
@@ -1087,7 +1091,8 @@ a time, or with its characters apart by runs of NUL (64 bytes, 200,000 and 300,0
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
 change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 42 in 7.5 made from the pattern each run, in
 a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and inside base64 as
-Google and Kubernetes return one, whole and streamed) never reach the agent; C33 WebSocket and h2c upgrades refused, never
+Google and Kubernetes return one, whole and streamed, and credentials with a JSON escape inside, whole and streamed)
+never reach the agent; C33 WebSocket and h2c upgrades refused, never
 forwarded; C34 notice lines after a reflected value and a minted credential, none after a clean answer; C35 a path
 under `deny_paths` in twelve spellings (case, escapes, `;`, a wildcard segment, an undecodable escape) and four with
 dot segments, never forwarded, and four near misses forwarded; C36 `withhold_fields` cut buffered and in 3-byte
@@ -1790,6 +1795,17 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   same intrusion minted Kubernetes service account tokens through TokenRequest: an unprefixed JWT that
   `withhold_fields: ["token"]` covers on a Kubernetes key. HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10 and
   120 of 120 mutants on both.
+- 2026-12-08 (covers 3 to 8 December, missed to a usage limit): full check green before the change. Found: a
+  credential with an escape inside it reached the agent on both implementations. The shapes (7.5) were matched in
+  the text only, so a Sentry token written by PHP (`\/`) or .NET (`\u002B`), or a token whose prefix a reflecting
+  upstream escaped (`gh\u0070_`), went out whole and came back whole from the agent's JSON parser. Now a shape in the
+  decoded view of text that holds an escape withholds the body or cuts the stream; C32 gains two bodies, failing
+  first on both; unit tests E2c and `TestEscapedShape`; mutant `escaped-shape`. Scrubbing 1 MB of escaped JSON took
+  35.6 ms before and 37.4 after on the reference. Sources: Together AI's 21 November incident (a coding agent
+  committed a Hugging Face credential; the attacker then searched the stolen prompt logs for more keys) and
+  Irregular's test where Gemini used keys found in public repositories are agents holding keys, which Stand-in
+  exists to prevent; nothing there passed through a swap point. HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10
+  and 121 of 121 mutants on both.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes
   the suite at `e434296` (59, 8, 10, leak checks clean). Sections 0 and 12 say so.
 

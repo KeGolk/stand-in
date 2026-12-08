@@ -151,6 +151,19 @@ var keyB64 = func() [][]byte {
 	return out
 }()
 
+// holdsShape says whether a credential shape starts anywhere in b. It is read
+// on the decoded view of text whose shapes are already marked: one found there
+// had an escape inside it (PHP writes `/` as `\/`, .NET `+` as `\u002B`), so
+// the agent's parser would rebuild it, and the text is withheld.
+func holdsShape(b []byte) bool {
+	for i := range b {
+		if shapeFirst[b[i]] && shapeAt(b[i:]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func holdsPrivateKey(b []byte) bool {
 	if bytes.Contains(b, []byte("PRIVATE KEY-----")) && privateKey.Match(b) {
 		return true
@@ -576,7 +589,7 @@ func (sc *Scrubber) leaks(text []byte) bool {
 			return true
 		}
 		dv := stripNUL(decodeRound(r1))
-		if !sc.fold && holdsPrivateKey(dv) {
+		if !sc.fold && (holdsPrivateKey(dv) || holdsShape(dv)) {
 			return true
 		}
 		if sc.fold {

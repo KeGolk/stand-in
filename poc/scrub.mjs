@@ -165,6 +165,13 @@ const KEY_B64 = [...new Set([0, 1, 2].flatMap(k => {
   const e = Buffer.concat([Buffer.alloc(k), Buffer.from('PRIVATE KEY-----')]).toString('base64').slice(Math.ceil((8 * k) / 6), Math.floor((8 * (k + 16)) / 6))
   return [e, e.replaceAll('+', '-').replaceAll('/', '_')]
 }))].map(escapeRe)
+// A credential shape that only the decoded view reads: the upstream wrote an escape inside it (PHP's json_encode writes
+// `/` as `\/`, .NET's encoder `+` as `\u002B`, a reflecting upstream may escape the prefix), so the agent's parser
+// rebuilds a credential the shapes did not match in the text. Such text is withheld, as a value would be. Read only
+// where the text holds an escape at all (`\`, `%`, `&` or NUL), since elsewhere the decoded view is the text.
+const SHAPE_ANY = new RegExp(SHAPE_GROUPS.join('|'))
+const ESCAPES = /[\\%&\0]/
+export const escapedShape = (text, d) => ESCAPES.test(text) && SHAPE_ANY.test(d)
 export const PRIVATE_KEY = new RegExp(['-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----', ...KEY_B64].join('|'))
 
 // A response body is scrubbed as bytes, not as text (`bytes: true`): each byte is one character, as latin1 reads it,
@@ -221,8 +228,8 @@ export class Scrubber {
   scrub(text, seen = null) {
     const s = String(text)
     const out = this.re.replace(s, m => { const k = this.markOf(m); if (seen) seen[k === CREDENTIAL ? 'credential' : 'value'] = true; return k })
-    const left = this.re.test(out)
-    if (left || this.raw.test(decodedView(out, this.bytes))) { if (seen) seen.withheld = true; return WITHHELD }
+    const left = this.re.test(out), d = decodedView(out, this.bytes)
+    if (left || this.raw.test(d) || escapedShape(out, d)) { if (seen) seen.withheld = true; return WITHHELD }
     if (PRIVATE_KEY.test(out) || PRIVATE_KEY.test(decodedView(out, this.bytes))) { if (seen) seen.withheld = true; return WITHHELD_KEY }
     return out
   }
@@ -274,7 +281,7 @@ export class StreamScrub {
     const view = { padded: false }, d = decodedView(seen + held, this.s.bytes, view)
     // A tail that reached 1 MiB before it held a value's worth of characters went out anyway; then 8 characters of
     // a value in a row are enough to cut, so no more than that goes out however thinly the value is spread.
-    if (left || this.s.raw.test(d) || view.padded || PRIVATE_KEY.test(seen + held) || PRIVATE_KEY.test(d) || (!final && this.#capped && this.s.runs?.test(d))) {
+    if (left || this.s.raw.test(d) || view.padded || PRIVATE_KEY.test(seen + held) || PRIVATE_KEY.test(d) || escapedShape(seen + held, d) || (!final && this.#capped && this.s.runs?.test(d))) {
       this.seen.withheld = true
       throw new Error('a secret was still readable in a streamed response')
     }

@@ -724,6 +724,14 @@ export function cases(ctx) {
       check(/credential-withheld/.test(hd.headers.get('sti-notice') ?? ''), 'no STI-Notice: credential-withheld')
       const pem = await raw(A.url, 'POST /api.github.com/repos/kegolk/mint?form=pem HTTP/1.1', [`Authorization: ${h.headers.authorization}`])
       check(!pem.text.includes('PRIVATE KEY') && !pem.text.includes(up.minted[0]), 'a private key came back')
+      // A credential with a JSON escape inside it (PHP's `\/`, .NET's `\u002B`, an escaped prefix): read as JSON reads it.
+      for (const form of ['escaped', 'escaped-stream']) {
+        const r = await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
+        let read = r.text
+        try { read = JSON.stringify(JSON.parse(r.text)) } catch {}
+        const back = up.minted.filter(t => read.includes(t) || read.includes(t.slice(0, 40)))
+        check(back.length === 0, `${form}: ${back.length} escaped credentials came back (status ${r.status}): ${back.map(t => t.slice(0, 8)).join(', ')}`)
+      }
       // The same key inside base64 (Google's privateKeyData, a Kubernetes tls.key): its header is found in the base64.
       for (const form of ['pem-b64', 'pem-b64-raw', 'pem-b64url', 'pem-b64-stream', 'pem-b64-raw-stream']) {
         const r = await raw(A.url, `POST /api.github.com/repos/kegolk/mint?form=${form} HTTP/1.1`, [`Authorization: ${h.headers.authorization}`])

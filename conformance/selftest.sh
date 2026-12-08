@@ -73,6 +73,7 @@ mutate shapes         scrub.mjs 's/\[\.\.\.list\.map\(escapeRe\), \.\.\.SHAPE_GR
 mutate cred-headers   server.mjs 's/if \(CREDENTIAL_HEADER\.test\(h\)\)/if (false)/'
 mutate private-key    scrub.mjs 's/PRIVATE_KEY\.test\(seen \+ held\) \|\| PRIVATE_KEY\.test\(d\) \|\| //; s/if \(PRIVATE_KEY\.test\(out\) \|\| PRIVATE_KEY\.test\(decodedView\(out, this\.bytes\)\)\)/if (false)/'
 mutate private-key-b64 scrub.mjs 's/, \.\.\.KEY_B64\]/]/'
+mutate escaped-shape scrub.mjs 's/ \|\| escapedShape\([^)]*\)//g'
 mutate upgrade        gate.mjs  's/if \(req\.upgrade\) return/if (false) return/'
 mutate no-notice      server.mjs 's/if \(notices\.length\) \{ try \{ gate\.notice/if (false) { try { gate.notice/'
 mutate deny-paths     gate.mjs  's/if \(denied\(pathOnly, k\.deny_paths\)\)/if (false)/'
