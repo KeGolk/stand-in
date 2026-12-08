@@ -9,8 +9,9 @@ dest=${1:?usage: tools/sync-to-hushporter.sh HUSHPORTER_CHECKOUT}
 [ -d "$dest/protocol" ] || { echo "no protocol/ folder in $dest" >&2; exit 1; }
 rev=$(git -C "$here" rev-parse --short HEAD)
 [ -z "$(git -C "$here" status --porcelain)" ] || { echo "commit here first: the copy names a commit" >&2; exit 1; }
-for p in SPEC.md check.sh poc conformance impl-go; do
-  rsync -a --delete --exclude node_modules --exclude standin-go --exclude '*.test' "$here/$p" "$dest/protocol/"
-done
+# Only tracked files, as committed: no node_modules, binaries or local logs.
+paths=(SPEC.md check.sh poc conformance impl-go)
+for p in "${paths[@]}"; do rm -rf "${dest:?}/protocol/$p"; done
+git -C "$here" archive HEAD "${paths[@]}" | tar -x -C "$dest/protocol"
 echo "copied stand-in $rev into $dest/protocol; now in $dest:"
 echo "  git add -- protocol && git commit -m \"Stand-in: take KeGolk/stand-in $rev\" -- protocol"
