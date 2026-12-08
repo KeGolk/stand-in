@@ -1,0 +1,92 @@
+# Stand-in
+
+An open protocol for AI agents that use API keys, tokens and passwords they never hold. The agent gets a handle
+(`sti1_...`); a swap point the user controls puts the real value in only where the key's policy says, writes a
+receipt first, and scrubs the value out of what comes back. Hushporter (KeGolk/hushporter, macOS) is the product
+implementation; this repository is the protocol itself.
+
+Read first: `README.md`, then `SPEC.md` section 0 (status), section 4 (threat model and goals G1 to G10), section 7.4
+(decision order), section 11 (conformance) and the newest entries of section 16 (review log). `ROADMAP.md` says what
+is next and what waits for Ivan.
+
+## Layout
+
+- `SPEC.md`: the protocol. Some paths in it start with `protocol/`, from when it lived in Hushporter; here they are at the root.
+- `poc/`: the reference swap point, plain Node 22, no dependencies. HTTP binding `standin-gate.mjs`, MCP `mcp.mjs`,
+  run binding `standin-run.mjs`; tests in `poc/test`, `bench.mjs`, `leakcheck.sh`.
+- `impl-go/`: a second swap point, clean-room Go from the spec alone, standard library only. `REPORT.md` has every
+  round. Builds for Linux, macOS and Windows.
+- `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
+  HTTP (59 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
+  fuzz targets, `selftest.sh` mutants (126).
+- `check.sh`: every check the status table rests on, one run, one log.
+
+## Commands
+
+Needs Node 22, Go 1.24 or newer, and bash 5 (macOS ships bash 3.2: `brew install node@22 go bash`).
+
+```
+./check.sh                                   # everything (about an hour on a 4-core VM; faster on an M-series Mac)
+./check.sh --quick                           # without the mutant selftest
+(cd poc && npm test)                         # 114 reference tests
+(cd impl-go && go test ./...)                # Go tests
+(cd conformance && node run.mjs --only C38,C40 -- node ../poc/standin-gate.mjs --config {config})
+(cd conformance && node run.mjs --only C38 -- ../impl-go/standin-go --http --config {config})
+(cd poc && node bench.mjs); (cd impl-go && go test -run '^$' -bench .)
+```
+
+The check writes its log to `$STI_CHECK_DIR` (default `~/.cache/hushporter-repo`). Run one check at a time: the
+suites start servers on local ports, and so does a Hushporter gate on the same Mac.
+
+## Rules that do not move
+
+- No value ever reaches the model, a transcript, a log, argv or a plaintext file. Test values are random and planted;
+  test output names keys, never prints values. Claude never types, reads or submits a real secret.
+- Every claim is verified by execution, and every fix fails first: a case, unit test or mutant that fails on the old
+  code, then passes.
+- Both implementations change the same way, in the same commit, and the suites decide. A behaviour only one of them
+  has is a bug in one of them.
+- Any change to how values are handled (scrub, swap, receipts, forwarding, logs) reruns the planted-value leak check
+  with its positive control (`check.sh` does it). A leak check that cannot fail proves nothing.
+- Closed world: an implementation refuses anything it does not fully understand.
+- The repository stays PRIVATE until Ivan says public. No releases, tags, Pages, visibility changes or posts. License
+  is Apache-2.0 (decided 2026-12-08); say Stand-in "will be" open source, with no date.
+- No history rewrites on `main`. Commit only your own paths: `git add -- P && git commit -m .. -- P`.
+- Nothing that costs money without Ivan's explicit OK.
+- Prose: plain words, no em dashes, no arrows.
+
+## How a change goes
+
+1. Show it failing: a case in `conformance/cases.mjs` (or `mcp.mjs`, `cli.mjs`) that fails on both implementations,
+   or a unit test where HTTP cannot reach it.
+2. Fix the reference and the Go swap point the same way. Say it in `SPEC.md` in plain words.
+3. Add a mutant to `conformance/selftest.sh` that removes the new check from the reference; the suite must catch it.
+4. After any edit to `poc/`, run `tools/mutants-apply.sh`: a mutant whose edit no longer matches counts as missed.
+5. `./check.sh` ends with `exit 0`. Add an entry to SPEC 16.15 (the review log) and, for Go, to `impl-go/REPORT.md`.
+   Update the counts in SPEC 0, `README.md` and this file when they change.
+6. If a conformance case changed, Hushporter's gate (GateCore) must port it: append it to the hardening queue
+   (see "Hushporter" below).
+
+## Lessons that cost time
+
+- Never edit `check.sh` or `conformance/selftest.sh` while a check is running: bash reads scripts as it goes, and the
+  running check breaks.
+- The Go swap point started with a config that has no test routes runs in MCP mode: pass `--http` for the HTTP suite.
+- Running a few cases with `--only` prints "positive control MISSING"; that is expected, the control lives in other cases.
+- Some editing tools turn a `\uXXXX` escape you type into the character itself. After writing escapes into a test
+  body or a doc, check the bytes with `grep`.
+- The URL parser adds a trailing slash to a bare origin (`https://a.example` becomes `https://a.example/`); compare
+  origins after normalising.
+- Performance is part of correctness: compare `bench.mjs` and the Go benchmarks with SPEC section 15 after any scrub
+  or decision change. The Go scrub once went twelve times slower for six weeks unnoticed (SPEC 16.15, 2026-12-08).
+
+## Hushporter
+
+- Hushporter keeps a copy of this repository in its `protocol/` folder, because its daily review and its gate tests
+  (GateCore) run the suite from there. Until Ivan moves those here, a change made here is copied there with
+  `tools/sync-to-hushporter.sh`, and a change made there comes here with `git subtree split --prefix=protocol` merged
+  into `main` (keep this repository's own `README.md` on a conflict).
+- New or changed cases for GateCore go at the end of `/mnt/project-files/review/gatecore-suite-queue.md` in the
+  Hushporter cloud project, or in a note to Ivan for the Hushporter thread "Harden and speed up Hushporter".
+- Installed Hushporter 0.5.0-rc.3 passes the suite as it stood before PR 65 (HTTP 59/59, MCP 8/8, run 10/10).
+  C38 and C40 (JWT assertion claims) are queued for 0.5.0-rc.4.

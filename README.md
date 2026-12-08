@@ -32,7 +32,7 @@ files are at the root.
 
 ## Run it
 
-Node 22 and Go 1.24, nothing else.
+Node 22, Go 1.24 or newer and bash 5 (on macOS: `brew install node@22 go bash`).
 
 ```
 ./check.sh                 # everything, about an hour

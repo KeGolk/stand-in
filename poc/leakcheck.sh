@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Planted-value leak check for the Stand-in reference swap point. Runs the end-to-end case with a random value, then
 # greps every form of it over what the agent saw, the receipts, and the Claude transcripts. The upstream log is the
 # positive control: it must hold the value, or the check proves nothing. `--mutant` runs the same check on a copy

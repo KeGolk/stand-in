@@ -1,6 +1,7 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Proves the suite can fail: runs it against copies of the reference with one safety check taken out each, and
 # passes only if every copy is judged DOES NOT CONFORM. Prints mutant names and verdicts only.
+[ "${BASH_VERSINFO[0]}" -ge 5 ] || { echo "selftest.sh needs bash 5 (macOS: brew install bash)" >&2; exit 2; }
 set -uo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT

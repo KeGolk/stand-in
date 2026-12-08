@@ -7,7 +7,8 @@ Found a security problem? Do not open an issue: follow [SECURITY.md](SECURITY.md
 
 ## Set up
 
-Node 22 and Go 1.24. Nothing else; neither implementation has dependencies.
+Node 22, Go 1.24 or newer and bash 5 (on macOS: `brew install node@22 go bash`). Neither implementation has
+dependencies.
 
 ```
 ./check.sh            # everything: unit tests, Go tests, the HTTP, MCP and run binding suites on both
@@ -22,7 +23,7 @@ Node 22 and Go 1.24. Nothing else; neither implementation has dependencies.
    the reference and on `impl-go` before the fix.
 2. Fix both implementations the same way, and say it in `SPEC.md` in plain words.
 3. Add a mutant to `conformance/selftest.sh` that takes the new check out of the reference; the suite must catch it.
-   After any edit to `poc/`, check that every `mutate` line still applies.
+   After any edit to `poc/`, `tools/mutants-apply.sh` must print nothing.
 4. Run `./check.sh`; it must end with `exit 0`.
 5. Add a line to `SPEC.md` section 16 and, for Go, to `impl-go/REPORT.md`.
 

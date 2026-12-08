@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Local CI for Stand-in: every check the spec's status table rests on, in one run, with a log. Runs the reference's
 # unit tests, the Go tests, both implementations through the HTTP and MCP suites, the differential fuzzer, the
 # mutant selftest and the planted-value leak check with its mutants, and the Go fuzz targets against the reference

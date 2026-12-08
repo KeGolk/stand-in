@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Copy this repository's protocol files into a Hushporter checkout's protocol/ folder, so its daily review and
+# GateCore run the same suite. Keeps Hushporter's own protocol/README.md. Commit there with only those paths.
+#
+#   tools/sync-to-hushporter.sh ~/Projects/personal/hushporter
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+dest=${1:?usage: tools/sync-to-hushporter.sh HUSHPORTER_CHECKOUT}
+[ -d "$dest/protocol" ] || { echo "no protocol/ folder in $dest" >&2; exit 1; }
+rev=$(git -C "$here" rev-parse --short HEAD)
+[ -z "$(git -C "$here" status --porcelain)" ] || { echo "commit here first: the copy names a commit" >&2; exit 1; }
+for p in SPEC.md check.sh poc conformance impl-go; do
+  rsync -a --delete --exclude node_modules --exclude standin-go --exclude '*.test' "$here/$p" "$dest/protocol/"
+done
+echo "copied stand-in $rev into $dest/protocol; now in $dest:"
+echo "  git add -- protocol && git commit -m \"Stand-in: take KeGolk/stand-in $rev\" -- protocol"
