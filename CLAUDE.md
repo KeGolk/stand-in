@@ -82,10 +82,12 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
 
 ## Hushporter
 
-- Hushporter keeps a copy of this repository in its `protocol/` folder, because its daily review and its gate tests
-  (GateCore) run the suite from there. Until Ivan moves those here, a change made here is copied there with
-  `tools/sync-to-hushporter.sh`, and a change made there comes here with `git subtree split --prefix=protocol` merged
-  into `main` (keep this repository's own `README.md` on a conflict).
+- This repository is where every change starts (Ivan, 2026-12-08). Hushporter keeps a copy in its `protocol/`
+  folder because its gate tests (GateCore) run the suite from there; after a change lands on `main` here, copy it
+  with `tools/sync-to-hushporter.sh ~/Projects/personal/hushporter` and commit only `protocol/` there. Never edit
+  Hushporter's copy directly.
+- A daily review runs in the cloud at 05:47 Belgrade on this repository (branch `claude/project-thread-rv5hls`,
+  merged by PR). Pull `main` before starting work.
 - New or changed cases for GateCore go at the end of `/mnt/project-files/review/gatecore-suite-queue.md` in the
   Hushporter cloud project, or in a note to Ivan for the Hushporter thread "Harden and speed up Hushporter".
 - Installed Hushporter 0.5.0-rc.3 passes the suite as it stood before PR 65 (HTTP 59/59, MCP 8/8, run 10/10).

@@ -17,8 +17,8 @@ rest can go ahead, each through the usual loop (fails first, both implementation
 
 1. **Ivan: freeze 1.0.** Nothing technical is open in SPEC section 0. Freezing means the wire format (handles,
    headers, refusal codes, receipt lines) only changes in a 2.0.
-2. **Ivan: where the daily review runs.** It still works on Hushporter's `protocol/` copy. Moving it here makes this
-   repository the only place changes start; `tools/sync-to-hushporter.sh` then keeps Hushporter's copy for GateCore.
+2. Done 2026-12-08: the daily review runs on this repository (Ivan's choice), and Hushporter's `protocol/` is a
+   copy kept by `tools/sync-to-hushporter.sh`.
 3. **Test on macOS.** The suites and `check.sh` were run on Linux. Run `./check.sh` once on the Mac, fix what differs
    (shell tools, ports, paths), and note the Mac numbers next to SPEC section 15.
 4. Proposals for 1.1, each small, failing first, both implementations:
