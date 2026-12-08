@@ -1,7 +1,11 @@
 # protocol/
 
 Stand-in 1.0 (candidate), an open protocol for agents that use secrets they never hold. Hushporter is its product
-implementation. Private with this repository until Ivan says public.
+implementation.
+
+Stand-in has its own repository, [KeGolk/stand-in](https://github.com/KeGolk/stand-in) (private, Apache-2.0), made
+from this folder's history. Until the daily review and Hushporter's gate tests run from there, this folder is the
+working copy and the stand-in repository takes its changes by `git subtree split --prefix=protocol`.
 
 - `SPEC.md`: the protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order,
   refusals, approval, receipts, exposure classes, conformance, benchmarks and the review log. Section 0 says what is

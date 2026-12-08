@@ -1274,6 +1274,13 @@ combined pattern under V8's 20 KB limit keep it flat in the number of keys.
 | Stream 8 MiB of `%00` | | 47 s | 1.3 s |
 | Added latency end to end, loopback, 2 KB JSON | 343 us | | 414 us |
 
+2026-12-08, same machine, 42 shapes and the escaped-shape check: the reference held its numbers (local decision
+11 us, SigV4 167 us, 1 MB of base64 with 50 keys 13.9 ms, escape-dense JSON with 50 keys 32.1 ms, end to end 328
+us). The Go swap point had not: since round 3 its stream scrub tried all 42 shapes at every byte a shape could start
+with, so 1 MB of plain words took 140 ms instead of 4 to 5. Its shapes are now indexed by first byte with the second
+byte checked inline, as the reference groups its pattern by first character: 11.8 ms with 1 key, 33.9 ms with 50,
+65.8 ms on escape-dense JSON with 50 (`go test -bench Stream1MB` in `impl-go`).
+
 ## 16. Review log
 
 ### 16.1 First review (0.1, commit ddeac59)
@@ -1847,7 +1854,9 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   placeholder outside its header), the IETF 127 AUDIT BoF (records signed and logged to SCITT, no rule that the
   record comes before the action, which Stand-in's receipts have). Sweep: the Go swap point did not build for
   Windows (`syscall.Access`; now a per-platform file, and `check.sh` builds and vets for Windows); the selftest
-  stops a mutant's run at its first failing case (1,906 s, was 3,090 s). HTTP 59 of 59, MCP 8 of 8, run binding 10
+  stops a mutant's run at its first failing case (1,906 s, was 3,090 s); the Go scrub was twelve times slower than
+  it should be (section 15), now fixed, with `TestShapeScanCost` failing first and `TestShapeIndexSameAsLinear`
+  proving the index finds what the old scan found. HTTP 59 of 59, MCP 8 of 8, run binding 10
   of 10 and 126 of 126 mutants on both.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes
   the suite at `e434296` (59, 8, 10, leak checks clean). Sections 0 and 12 say so.

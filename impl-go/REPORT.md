@@ -399,3 +399,17 @@ receipt and no output.
   live 5 minutes; `audience` names the server's issuer identifier (`audienceOK`: https, no userinfo, query or
   fragment, a bare origin allowed, sent as written). `audience` and `subject` on another kind stop the start.
   C38 and C40 failed here first.
+
+Later the same day (SPEC 15 and 16.15): `shapeAt` tried every shape's prefixes at every byte a shape could start
+with, and most letters can, so since round 3's 28 new shapes a 1 MB stream of plain words took 140 ms instead of
+4 to 5. `shapeByFirst` now lists each byte's own prefixes in shape order, and the second byte is compared inline
+before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at 140 ms;
+`TestShapeIndexSameAsLinear` checks the index against the old scan on 200 random runs after every prefix.
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| Stream scrub 1 MB, 1 key | 140 ms | 11.8 ms |
+| Stream scrub 1 MB, 10 keys | 147 ms | 15.3 ms |
+| Stream scrub 1 MB, 50 keys | 176 ms | 33.9 ms |
+| Stream scrub 1 MB escape-dense JSON, 50 keys | 190 ms | 65.8 ms |
+| End to end, 2 KB JSON, loopback | 814 us | 333 us |
