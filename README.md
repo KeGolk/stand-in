@@ -47,7 +47,7 @@ node run.mjs -- ./your-swap-point --config {config}   # test your own implementa
 - Two independent implementations, each judged `CONFORMS` by every suite.
 - 6,000 random requests per run through both, compared byte for byte (decision, upstream bytes, signatures,
   responses and receipts).
-- 126 deliberately broken copies of the reference, each caught by the suite.
+- 127 deliberately broken copies of the reference, each caught by the suite.
 - A planted random value never shows up on the agent side or in transcripts, with a positive control proving the
   check can see it.
 

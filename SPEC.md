@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 126 of 126 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 127 of 127 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-12-08 before PR 65 (`79d9819`) by installed 0.5.0-rc.3 (`df66d36`, installed 2026-12-08): HTTP 59/59, MCP 8/8, run binding 10/10. The C38 and C40 assertion checks of PR 65 are queued for 0.5.0-rc.4 (section 12) |
@@ -258,7 +258,8 @@ least 60 more seconds by its clock; one mint serves every request until then, an
 under way wait for it, so concurrent requests make one mint. Before the token request goes out the swap point writes a
 receipt line `{"decision": "mint", "of": M, "name": NAME, "host": TOKEN_HOST}` (`of` the forward it is minting for). An
 answer that is not 2xx, not JSON in valid UTF-8, or without a token of 1 to 4096 printable ASCII characters (`expires_in` a
-positive integer, `expires_at` a date, when present) fails the mint: the request gets 502 `upstream` and nothing
+positive integer, `expires_at` an RFC 3339 date and time such as `2026-10-29T12:00:00Z`, when present: a date alone or a one-digit
+hour is not one) fails the mint: the request gets 502 `upstream` and nothing
 reaches the upstream. The minted token, and a refresh token the endpoint rotates in, are held in memory only, are
 secrets like the value from then on (the scrub of 7.5 covers each, under the key's name, as do receipts and logs), and
 the swap point SHOULD keep the last eight of each in its scrub after they are replaced. A rotated refresh token
@@ -1139,8 +1140,9 @@ kind and a JWT one naming its audience and subject: the token request each kind 
 checked with the public key and its claims, `sub` and a fresh `jti` among them, the Cloudflare body), the minted token in the site, one mint for two requests, a mint receipt line before its token
 request, the manifest showing only the kind, and neither value nor token reaching the agent; C39 a token minted again
 after its life, a rotated refresh token used for the next mint and scrubbed, a token under a minute from expiry
-minted again per request, and five requests at once sharing one mint; C40 six bad token answers (401, not JSON, no
-token, a token with a line break or a space, a redirect) each 502 `upstream` with nothing at the API or the redirect
+minted again per request, and five requests at once sharing one mint; C40 eight bad token answers (401, not JSON, no
+token, a token with a line break or a space, a redirect, a GitHub `expires_at` that is a date alone or has a
+one-digit hour) each 502 `upstream` with nothing at the API or the redirect
 target, and twenty-one bad mint policies that stop the start (an audience or subject on a kind with no assertion, an audience
 that is `http`, has a query, fragment or userinfo, a subject that is empty or holds a space among them); C41 a key with `body_handles` `"pass"`: a body holding
 its own handle and another key's goes out byte for byte with the value only in the site and `"body_handles": 2` on
@@ -1886,6 +1888,11 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   reference's `test/realegress.mjs` failed first too: with no `upstream` its HTTP binding crashed, and its MCP
   binding and token requests went out with fetch taking `NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED`
   from the environment. The suite cannot reach a start-up refusal over HTTP, so there is no new case or mutant.
+  The check on the package split found a gap with the Go fuzz target `FuzzTokenOf`: a GitHub token answer with
+  `expires_at` `0000-10-01T0:00:00Z` (a one-digit hour) was a token to Go's `time.Parse` and none to `Date.parse`,
+  which in turn read a date alone (`2099-01-01`) and other layouts Go refuses. Both now take RFC 3339 and nothing
+  else (5.2). C40 gained both answers and failed first on both implementations, one each; the reference's D15 and the
+  saved fuzz input failed first too; mutant `mint-rfc3339` (127) takes the check out of the reference.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes

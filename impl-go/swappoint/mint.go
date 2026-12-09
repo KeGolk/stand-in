@@ -16,6 +16,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -474,9 +475,10 @@ func tokenOf(mt *MintSite, text []byte, now float64) (string, float64, *string, 
 	case "github_app":
 		tok = o["token"]
 		if e, has := o["expires_at"]; has {
+			// RFC 3339 and nothing else: time.Parse also reads a one-digit hour.
 			s, ok := e.(string)
 			at, err := time.Parse(time.RFC3339Nano, s)
-			if !ok || err != nil {
+			if !ok || err != nil || !rfc3339Re.MatchString(s) {
 				return "", 0, nil, false
 			}
 			life = float64(at.UnixMilli())/1000 - now
@@ -509,6 +511,8 @@ func tokenOf(mt *MintSite, text []byte, now float64) (string, float64, *string, 
 	}
 	return s, math.Min(life, mintMaxLife), refresh, true
 }
+
+var rfc3339Re = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
 
 // tokenPost sends the token request: a POST, never redirected, answered
 // within 15 seconds and in at most 64 KiB.

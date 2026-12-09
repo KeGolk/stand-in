@@ -959,6 +959,18 @@ export function cases(ctx) {
           check(!up.seen.some(x => x.host === 'mint.example' || x.host === 'evil.example'), `${what}: something reached the API or the redirect target`)
           check(!leaks(r.view, [cf.value]), `${what}: the agent could read the value`)
         }
+        // A GitHub token's expires_at is RFC 3339 and nothing else: parsers read the rest in different ways.
+        const gk = A.config.keys.find(k => k.name === 'MINT_GITHUB'), gh0 = { headers: bearer(await A.handle('MINT_GITHUB')) }
+        for (const [what, at] of [['an expires_at that is a date alone', '2099-01-01'], ['an expires_at with a one-digit hour', '2099-01-01T0:00:00Z']]) {
+          const token = up.issue('/app/installations/7/access_tokens')
+          up.answer = rec => rec.target.startsWith('/app/') ? { status: 201, body: JSON.stringify({ token, expires_at: at }) } : null
+          await A.control('clock', { now: Date.now() / 1000 + (hours += 2) * 3600 })
+          up.clear()
+          const r = await A.call('GET', '/mint.example/whoami', gh0)
+          check(r.status === 502 && r.refusal === 'upstream', `${what}: got ${r.status} ${r.refusal ?? ''}`)
+          check(!up.seen.some(x => x.host === 'mint.example'), `${what}: something reached the API`)
+          check(!leaks(r.view, [gk.value, token]), `${what}: the agent could read the value or the token`)
+        }
       } finally { up.answer = null; await A.control('clock', { now: Date.now() / 1000 }) }
       const good = mintKeys()[1], m = good.site.mint, gh = { kind: 'github_app', token_url: 'https://token.example/app/installations/7/access_tokens', client_id: '1' }
       check(await ctx.starts([good]), 'a good minted key did not start')

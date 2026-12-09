@@ -19,7 +19,7 @@ is next and what waits for Ivan.
   `impl-go/main.go` only starts it, so a product can build on the package.
 - `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
   HTTP (59 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
-  fuzz targets, `selftest.sh` mutants (126).
+  fuzz targets, `selftest.sh` mutants (127).
 - `check.sh`: every check the status table rests on, one run, one log.
 
 ## Commands
@@ -29,7 +29,7 @@ Needs Node 22, Go 1.24 or newer, and bash 5 (macOS ships bash 3.2: `brew install
 ```
 ./check.sh                                   # everything (about an hour on a 4-core VM; faster on an M-series Mac)
 ./check.sh --quick                           # without the mutant selftest
-(cd poc && npm test)                         # 114 reference tests
+(cd poc && npm test)                         # 118 reference tests
 (cd impl-go && go test ./...)                # Go tests
 (cd conformance && node run.mjs --only C38,C40 -- node ../poc/standin-gate.mjs --config {config})
 (cd conformance && node run.mjs --only C38 -- ../impl-go/standin-go --http --config {config})

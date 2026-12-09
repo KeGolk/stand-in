@@ -422,4 +422,7 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   and token endpoints alike. Roots come from the first Linux bundle that only root can change (`roots_linux.go`);
   other systems refuse real egress for now (`roots_other.go`). `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR` stop
   the start. `realegress_test.go` failed first on `3594d5f` (a config without `upstream` was refused).
+- `tokenOf` takes a GitHub `expires_at` only in RFC 3339 shape (`rfc3339Re`): `time.Parse` read a one-digit hour
+  (`0000-10-01T0:00:00Z`) that the reference does not. `FuzzTokenOf` found it; its input is kept in `testdata`. C40
+  failed here first.
 
