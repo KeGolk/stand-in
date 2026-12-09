@@ -27,12 +27,17 @@ rest can go ahead, each through the usual loop (fails first, both implementation
      two agents on one machine are told apart.
    - HMAC request signing profiles, one per real provider, added when a real key needs one.
    - A receipt export for the IETF AUDIT work (SCITT), once that group fixes its record shape.
-5. A deployable swap point (2 to 4 weeks of agent work, worth it only if people outside the Mac want it): turn
+5. Go scrub with many keys: 33.9 ms per MB with 50 keys against the reference's 13.9 (one combined pattern there).
+   Match all keys and forms in one pass in Go as well; failing first with a timing test like `TestShapeScanCost`.
+6. Build anything that ships with a supported Go (1.26 or 1.27 as of December 2026; the cloud containers have 1.24,
+   which is past support). `go.mod` stays at the minimum the code needs.
+7. A deployable swap point (2 to 4 weeks of agent work, worth it only if people outside the Mac want it): turn
    `impl-go` into something people run, with TLS to real APIs and certificate checks, values kept in each OS's own
    store (macOS Keychain, Linux Secret Service, Windows Credential Manager), and approval through a passkey or the OS
    prompt. Today both implementations are test implementations: they read the harness config and talk to the
-   harness's plain-HTTP upstream.
-6. Polish for outsiders before going public: a short explainer with one worked example (an agent calling an API
+   harness's plain-HTTP upstream. The plan for Windows and Linux (architecture, phases, testing on Ivan's machines):
+   [redacted-draft-note]
+8. Polish for outsiders before going public: a short explainer with one worked example (an agent calling an API
    with a handle), an "implementing Stand-in" guide built from section 11.1, and a way for a third party to run the
    suite against their own swap point in one command.
 
