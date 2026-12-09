@@ -505,7 +505,7 @@ export function cases(ctx) {
       check(first.every(r => r.status === 200), `before the restart: ${first.map(r => r.status).join(',')}`)
       const head = await R.control('receipts-head')
       R = await ctx.again(R, { head })
-      check(R, 'did not start again on its own log and head')
+      check(R, `did not start again on its own log and head (${ctx.againError})`)
       const third = await send(R), fourth = await send(R)
       check(third.status === 200, `the third request after the restart: ${third.status} ${third.refusal ?? ''}`)
       check(fourth.refusal === 'quota', `the fourth, past a quota of 3 across the restart: ${fourth.status} ${fourth.refusal ?? ''}`)

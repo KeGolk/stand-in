@@ -89,7 +89,8 @@ async function fresh(name, opts) { for (const k of opts.keys) allValues.push(k.v
 async function again(inst, receipts = {}) {
   inst.stop()
   await new Promise(r => setTimeout(r, 100))
-  try { return await instance(inst.name, {}, { ...inst.config, receipts: { ...inst.config.receipts, ...receipts } }) } catch { return null }
+  // Why the last start failed (a timeout or an exit code, never the IUT's output), for a case to report.
+  try { return await instance(inst.name, {}, { ...inst.config, receipts: { ...inst.config.receipts, ...receipts } }) } catch (e) { ctx.againError = e.message; return null }
 }
 const ctx = { A, B, C, up, approver, custodian, device, values, starts, fresh, again }
 const list = cases(ctx)
