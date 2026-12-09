@@ -26,6 +26,8 @@ export function keysA() {
     { name: 'SLASH_KEY', value: randomBytes(30).toString('base64') + '/+=', locations: ['https://slash.example.com'] },
     { name: 'WRITE_KEY', value: plant(), locations: ['https://write.example.com'], approval: 'writes' },
     { name: 'EACH_KEY', value: plant(), locations: ['https://each.example.com'], approval: 'each' },
+    // Section 8.2: a key the user marked "always ask". No pass answer approves it.
+    { name: 'ALWAYS_KEY', value: plant(), locations: ['https://always.example.com'], approval: 'each', always_ask: true },
     { name: 'RATE_KEY', value: plant(), locations: ['https://rate.example.com'], limits: { per_minute: 3 } },
     { name: 'QUOTA_KEY', value: plant(), locations: ['https://quota.example.com'], limits: { quota: 2 } },
     { name: 'HOURS_KEY', value: plant(), locations: ['https://hours.example.com'], limits: { hours: '09-17' } },
@@ -503,7 +505,7 @@ export function cases(ctx) {
       check(first.every(r => r.status === 200), `before the restart: ${first.map(r => r.status).join(',')}`)
       const head = await R.control('receipts-head')
       R = await ctx.again(R, { head })
-      check(R, 'did not start again on its own log and head')
+      check(R, `did not start again on its own log and head (${ctx.againError})`)
       const third = await send(R), fourth = await send(R)
       check(third.status === 200, `the third request after the restart: ${third.status} ${third.refusal ?? ''}`)
       check(fourth.refusal === 'quota', `the fourth, past a quota of 3 across the restart: ${fourth.status} ${fourth.refusal ?? ''}`)
@@ -1231,6 +1233,42 @@ export function cases(ctx) {
         if (decoded) check(body.toString().includes('[secret GITHUB_TOKEN]') && !/\r\ncontent-encoding:/.test(head), `${form}: the body was not sent decoded and scrubbed`)
         else check(/\r\nsti-notice: [^\r]*body-withheld/.test(head) && body.length === 0, `${form}: the body was not withheld`)
       }
+    }],
+    // Section 8.2: a pass is a standing approval the approver holds. The swap point takes its id into the receipt, never
+    // remembers its answer (so a pass revoked at the approver stops the very next request), and never lets one approve a
+    // key marked "always ask".
+    ['C47', 'a pass answer is approved once and its id is in the receipt; it is never remembered, so a revoked pass stops the next request; it never approves an always-ask key, whose answers are never remembered and which needs approval writes or each', async () => {
+      const PASS = '3f9c0a7e51d2b864'
+      const tail = () => readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').map(JSON.parse).filter(l => l.decision !== 'notice')
+      const e = await A.handle('EACH_KEY'), read = () => A.call('GET', '/each.example.com/v1/pass?x=1', { headers: bearer(e) })
+      approver.cards = []
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, pass: PASS, remember: 600, uses: 20 } })
+      check((await read()).status === 200, 'a pass answer was refused')
+      const fwd = tail().at(-1)
+      check(fwd.decision === 'forward' && fwd.pass === PASS && fwd.approved === approver.cards[0].digest, 'the receipt does not carry the pass id')
+      // Revoked at the approver: the next identical read is a new card, and the denial holds.
+      approver.answer = c => ({ body: { decision: 'deny', digest: c.digest } })
+      check((await read()).refusal === 'approval-denied' && approver.cards.length === 2, 'a pass answer was remembered past its revocation')
+      // A pass id that is not 16 lowercase hex digits is not written.
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, pass: 'NOT-A-PASS' } })
+      check((await read()).status === 200 && tail().at(-1).pass === undefined, 'a malformed pass id reached the receipt')
+      const a = await A.handle('ALWAYS_KEY'), always = () => A.call('GET', '/always.example.com/v1/x', { headers: bearer(a) })
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, pass: PASS } })
+      check((await always()).refusal === 'approval-denied', 'a pass approved an always-ask key')
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest } })
+      check((await always()).status === 200, 'the person could not approve an always-ask key')
+      // A person's own answer for an always-ask key is not remembered either, whatever `remember` says.
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, remember: 600, uses: 20 } })
+      check((await always()).status === 200, 'the person could not approve an always-ask key with remember')
+      const seen = approver.cards.length
+      approver.answer = c => ({ body: { decision: 'deny', digest: c.digest } })
+      check((await always()).refusal === 'approval-denied' && approver.cards.length === seen + 1, 'an answer for an always-ask key was remembered')
+      approver.answer = () => ({ status: 408 })
+      // "Always ask" with no card to ask on promises nothing: it stops the start unless approval is writes or each.
+      const k = { name: 'K', value: plant(), locations: ['https://k.example.com'], always_ask: true }
+      check(!(await ctx.starts([k])), 'started with always_ask and no approval')
+      check(!(await ctx.starts([{ ...k, approval: 'none' }])), 'started with always_ask and approval none')
+      check(await ctx.starts([{ ...k, approval: 'writes' }]) && await ctx.starts([{ ...k, approval: 'each' }]), 'always_ask with writes or each did not start')
     }],
   ]
 }

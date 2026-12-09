@@ -27,6 +27,7 @@ type dec struct {
 	qEnd        int
 	approved    string
 	approval    string
+	pass        string   // section 8.2: the pass that gave the approval
 	charged     []charge // what step 8 took, given back when the request is not sent
 	chargeMs    int64
 	rn          int64 // the forward receipt's n, for the notice line after the response
@@ -87,7 +88,7 @@ func wantsUpgrade(req *Request) bool {
 
 func (d *dec) receipt() *rcpt {
 	r := &rcpt{method: d.method, host: d.host, path: d.rest, consumer: d.consumer, bodySHA: d.bodySHA,
-		approved: d.approved, approval: d.approval, bodyHandles: d.bodyHandles}
+		approved: d.approved, approval: d.approval, pass: d.pass, bodyHandles: d.bodyHandles}
 	if d.key != nil {
 		r.name = d.key.Name
 	}

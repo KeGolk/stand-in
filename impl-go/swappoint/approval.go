@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -47,6 +48,9 @@ func agentSays(req *Request) *string {
 	c := cleanReason(s)
 	return &c
 }
+
+// passIDRe is a pass id as section 8.2 has it: 16 lowercase hex digits.
+var passIDRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // approve runs step 9: the card, the approver's answer, remembered reads. At
 // most one card per consumer and key waits at a time (section 8).
@@ -102,6 +106,7 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 	var allow bool
 	var remember, uses int64 = 0, 20
 	hasRemember := false
+	pass := ""
 	if sp.hadDevices {
 		tok, _ := asStr(ans["jws"])
 		j, err := parseJWS(tok)
@@ -153,12 +158,23 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 		if u, ok := asInt(ans["uses"]); ok {
 			uses = u
 		}
+		// Section 8.2: an unsigned answer may name the pass that gave it.
+		if p, ok := asStr(ans["pass"]); ok && passIDRe.MatchString(p) {
+			pass = p
+		}
 	}
 	if !allow {
 		return refuse("approval-denied", "the approver said no")
 	}
+	// A pass never approves an "always ask" key, and its answer is never
+	// remembered: a pass revoked at the approver stops the next request. No
+	// answer for an "always ask" key is remembered either.
+	if pass != "" && d.key.AlwaysAsk {
+		return refuse("approval-denied", "a pass cannot approve a key marked always ask")
+	}
 	d.approved = digest
-	if read && hasRemember && remember > 0 {
+	d.pass = pass
+	if read && hasRemember && remember > 0 && pass == "" && !d.key.AlwaysAsk {
 		if remember > 3600 {
 			remember = 3600
 		}

@@ -21,7 +21,7 @@ Status: 1.0 release candidate. Private until its maintainer says public. License
 | `SPEC.md` | The protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order, refusals, approval, receipts, minted credentials, conformance, benchmarks, and the review log (section 16). Section 0 says what holds before 1.0 freezes. |
 | `poc/` | The reference swap point in plain Node 22 with no dependencies, plus unit, review and property tests, the leak check and benchmarks. |
 | `impl-go/` | A second swap point, written clean-room in Go from the spec alone, standard library only. Builds for Linux, macOS and Windows. The swap point is the package `impl-go/swappoint`; `impl-go/main.go` only starts it. |
-| `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (59 cases), MCP (8), run binding (10), the differential fuzzer and the mutant selftest. |
+| `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (60 cases), MCP (8), run binding (10), the differential fuzzer and the mutant selftest. |
 | `check.sh` | Every check the status table rests on, in one run, with a log. |
 
 Both swap points here are test implementations: they read the harness config and talk to the harness's plain-HTTP
@@ -47,7 +47,7 @@ node run.mjs -- ./your-swap-point --config {config}   # test your own implementa
 - Two independent implementations, each judged `CONFORMS` by every suite.
 - 6,000 random requests per run through both, compared byte for byte (decision, upstream bytes, signatures,
   responses and receipts).
-- 127 deliberately broken copies of the reference, each caught by the suite.
+- 132 deliberately broken copies of the reference, each caught by the suite.
 - A planted random value never shows up on the agent side or in transcripts, with a positive control proving the
   check can see it.
 

@@ -19,8 +19,8 @@ is next and what waits for Ivan.
   `impl-go/main.go` only starts it, so a product can build on the package; `swappoint/policy.go` is the product API
   (a policy with nothing secret in it, values from the product's vault).
 - `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
-  HTTP (59 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
-  fuzz targets, `selftest.sh` mutants (127).
+  HTTP (60 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
+  fuzz targets, `selftest.sh` mutants (132).
 - `check.sh`: every check the status table rests on, one run, one log.
 
 ## Commands
@@ -73,6 +73,8 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
 
 - Never edit `check.sh` or `conformance/selftest.sh` while a check is running: bash reads scripts as it goes, and the
   running check breaks.
+- `selftest.sh` runs each mutant against the suite named by the `suite=` line above it: an HTTP gate mutant goes
+  before `suite=cli`, or it runs against the MCP suite and shows as NOT caught (2026-12-09).
 - The Go swap point started with a config that has no test routes runs in MCP mode: pass `--http` for the HTTP suite.
 - Running a few cases with `--only` prints "positive control MISSING"; that is expected, the control lives in other cases.
 - Some editing tools turn a `\uXXXX` escape you type into the character itself. After writing escapes into a test

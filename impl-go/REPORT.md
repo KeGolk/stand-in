@@ -451,3 +451,12 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
 | Stream scrub 1 MB, 10 keys | 22 ms | 18.4 ms |
 | Stream scrub 1 MB, 50 keys | 44 ms | 21.7 ms |
 | Stream scrub 1 MB escape-dense JSON, 50 keys | 96 ms | 27.6 ms |
+
+## Twenty-eighth round (2026-12-09, SPEC 8.2, 9 and C47)
+
+- Passes (SPEC 8.2), ported from Hushporter's rc.5 branch. `parseKey` reads `always_ask` (true or false; a grant
+  detail with it is refused). `approve` takes an unsigned answer's `pass` when it is 16 lowercase hex digits
+  (`passIDRe`), refuses it for an `always_ask` key (`approval-denied`), never remembers such an answer, and the
+  receipt carries it (`rcpt.pass`). C47 failed first here: the config with `always_ask` was refused at start.
+- Then: `parseKey` refuses `always_ask` with approval none, and `approve` never remembers an answer for an
+  `always_ask` key. C47's two new checks failed first here too.
