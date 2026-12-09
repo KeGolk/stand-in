@@ -1893,6 +1893,10 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   which in turn read a date alone (`2099-01-01`) and other layouts Go refuses. Both now take RFC 3339 and nothing
   else (5.2). C40 gained both answers and failed first on both implementations, one each; the reference's D15 and the
   saved fuzz input failed first too; mutant `mint-rfc3339` (127) takes the check out of the reference.
+  For products built on the Go package (the Linux gate first), `impl-go/swappoint/policy.go` reads a policy: the
+  harness config's shape with nothing secret in it, values and the receipt key from the product's vault, every
+  receipt synced (section 9 allows a local swap point not to; a product does anyway), harness members refused. It is
+  product API, like Hushporter's own configuration, outside the suites.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes

@@ -16,7 +16,8 @@ is next and what waits for Ivan.
   run binding `standin-run.mjs`; tests in `poc/test`, `bench.mjs`, `leakcheck.sh`.
 - `impl-go/`: a second swap point, clean-room Go from the spec alone, standard library only. `REPORT.md` has every
   round. Builds for Linux, macOS and Windows. The code is the package `impl-go/swappoint` (tests and fuzz targets too);
-  `impl-go/main.go` only starts it, so a product can build on the package.
+  `impl-go/main.go` only starts it, so a product can build on the package; `swappoint/policy.go` is the product API
+  (a policy with nothing secret in it, values from the product's vault).
 - `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
   HTTP (59 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
   fuzz targets, `selftest.sh` mutants (127).

@@ -425,4 +425,10 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
 - `tokenOf` takes a GitHub `expires_at` only in RFC 3339 shape (`rfc3339Re`): `time.Parse` read a one-digit hour
   (`0000-10-01T0:00:00Z`) that the reference does not. `FuzzTokenOf` found it; its input is kept in `testdata`. C40
   failed here first.
+- The product API (`policy.go`, outside the protocol and its suites): `ParsePolicy` reads a policy
+  (`{"stand_in_policy": 1, ...}`), the harness config's shape with nothing secret in it. Values and the receipt key
+  come from the product's vault through `Values`; a value, a receipt key, the harness upstream, test routes or any
+  unknown member stops the start; every receipt is synced before its request leaves (`SyncReceipts`). `New`, `Serve`
+  and `Close` run it. `product_test.go` covers each refusal, the vault's value reaching the host, and a log that
+  cannot sync (`/dev/null`) stopping the request; each fails with its check taken out.
 
