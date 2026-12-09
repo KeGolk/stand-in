@@ -811,7 +811,20 @@ certificate or a TLS setting from its environment or from any file the agent can
 point's connection at a proxy it controls, or make it trust a CA it made, reads the value off the wire. A system-wide
 proxy setting the user made is the user's choice; one the agent could have made is not. The harness's plain-HTTP
 upstream (section 11.1) is the only exception, under `test_control`. The suite cannot test this clause over HTTP;
-a swap point states how it meets it (Hushporter: section 12).
+a swap point states how it meets it (Hushporter: section 12; the Go swap point and the reference: below).
+
+With no `upstream` in its config, the Go swap point and the reference reach the real hosts. Both stop their start
+while the environment sets a variable their runtime reads a trust root, a proxy or a TLS setting from: the Go swap
+point `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; the reference those two and `NODE_OPTIONS`,
+`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_ENV_PROXY`, `NODE_USE_SYSTEM_CA` and
+`OPENSSL_CONF`. Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
+certificate) and checks the certificate for that host against the first system bundle that only root can change:
+the file, every directory above it and any link on the way belong to root and are not writable by group or others.
+On macOS and Windows, whose verifiers also trust roots a user-level process can add, it offers only the harness
+upstream so far. The reference uses fetch with Node's built-in roots. A launcher (systemd, a LaunchAgent) gives the
+swap point a clean environment. The case is not far-fetched: the cloud container these tests ran in sets
+`NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS` and `SSL_CERT_FILE` for its own TLS-reading proxy, and a swap point started
+there and taking them would have trusted that proxy with every value.
 
 ### 7.8 Run binding (exposure E2)
 
@@ -1862,6 +1875,17 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   it should be (section 15), now fixed, with `TestShapeScanCost` failing first and `TestShapeIndexSameAsLinear`
   proving the index finds what the old scan found. HTTP 59 of 59, MCP 8 of 8, run binding 10
   of 10 and 126 of 126 mutants on both.
+- 2026-12-09: the first step of the Linux plan. The Go swap point is now the package `impl-go/swappoint`, with
+  `impl-go/main.go` only starting it, so a product can build on it (no behaviour change; the full check passed on
+  the split alone). Real egress (7.7) in both implementations: with no `upstream`, the Go swap point dials the named
+  host over TLS against root-owned system roots, and both refuse to start while their runtime's trust, proxy or TLS
+  variables are set (list in 7.7). The Go tests (`realegress_test.go`: the named host gets the request and the value;
+  a certificate for another host, an untrusted CA and a host answering in the clear get nothing; a proxy in the
+  environment gets nothing; each variable stops the start) failed first on `3594d5f`, which refused any config
+  without `upstream`; removing the certificate check, pinning the name or dropping TLS each makes them fail. The
+  reference's `test/realegress.mjs` failed first too: with no `upstream` its HTTP binding crashed, and its MCP
+  binding and token requests went out with fetch taking `NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED`
+  from the environment. The suite cannot reach a start-up refusal over HTTP, so there is no new case or mutant.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes

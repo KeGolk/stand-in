@@ -63,6 +63,9 @@ func newEnv(t testing.TB, upstream string, keys []keyCfg, extra map[string]any) 
 		"receipts":   map[string]any{"path": filepath.Join(dir, "receipts.jsonl"), "key_hex": hex.EncodeToString(make([]byte, 32))},
 		"handle_ttl": 0, "keys": keys,
 	}
+	if upstream == "" {
+		delete(cfg, "upstream") // real egress (section 7.7)
+	}
 	for k, v := range extra {
 		cfg[k] = v
 	}

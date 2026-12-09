@@ -333,7 +333,7 @@ test('D8 a relay syncs every receipt to disk before the request leaves; a local 
   const d = mkdtempSync(join(tmpdir(), 'sti-cfg-')), p = join(d, 'c.json')
   for (const relay of [false, true]) {
     writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://r.example', relay, receipts: { path: join(d, `r-${relay}.jsonl`) }, keys: [] }))
-    assert.equal(fromConfig(p).receipts.sync, relay)
+    assert.equal(fromConfig(p, {}).receipts.sync, relay)   // no upstream: an environment with no TLS settings (7.7)
   }
 })
 

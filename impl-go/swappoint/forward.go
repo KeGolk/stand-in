@@ -7,7 +7,6 @@ import (
 	"compress/zlib"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"sort"
 	"strconv"
@@ -89,15 +88,16 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		rest = rest[:d.qStart] + d.key.Site.Query + "=" + encodeURIComponent(d.key.value) + rest[d.qEnd:]
 	}
 
-	raw, err := net.DialTimeout("tcp", sp.cfg.Upstream, upstreamDial)
+	raw, before, err := sp.dialOrigin(d.host)
 	if err != nil {
+		debugf("egress %s: %s", d.host, err.Error())
 		upstreamDown(bw, req)
 		return true
 	}
 	defer raw.Close()
 	uc := &dlConn{Conn: raw, rd: upstreamHead, wd: upstreamWrite}
 	ubw := bufio.NewWriterSize(uc, 16384)
-	fmt.Fprintf(ubw, "%s /%s%s HTTP/1.1\r\nHost: %s\r\n", req.Method, d.host, rest, d.host)
+	fmt.Fprintf(ubw, "%s %s%s HTTP/1.1\r\nHost: %s\r\n", req.Method, before, rest, d.host)
 	for _, h := range out {
 		ubw.WriteString(h.Name + ": " + h.Value + "\r\n")
 	}

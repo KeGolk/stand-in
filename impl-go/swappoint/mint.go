@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -514,14 +513,14 @@ func tokenOf(mt *MintSite, text []byte, now float64) (string, float64, *string, 
 // tokenPost sends the token request: a POST, never redirected, answered
 // within 15 seconds and in at most 64 KiB.
 func (sp *SwapPoint) tokenPost(mt *MintSite, hs []Header, body []byte) (int, []byte, error) {
-	raw, err := net.DialTimeout("tcp", sp.cfg.Upstream, upstreamDial)
+	raw, before, err := sp.dialOrigin(mt.Host)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer raw.Close()
 	raw.SetDeadline(time.Now().Add(mintTimeout))
 	bw := bufio.NewWriter(raw)
-	fmt.Fprintf(bw, "POST /%s%s HTTP/1.1\r\nHost: %s\r\n", mt.Host, mt.Target, mt.Host)
+	fmt.Fprintf(bw, "POST %s%s HTTP/1.1\r\nHost: %s\r\n", before, mt.Target, mt.Host)
 	accept := false
 	for _, h := range hs {
 		accept = accept || strings.EqualFold(h.Name, "Accept")

@@ -5,9 +5,20 @@ import { Gate } from './gate.mjs'
 import { Receipts } from './receipts.mjs'
 import { tokenPost } from './server.mjs'
 
-export function fromConfig(path) {
+// Real egress (section 7.7). With no harness upstream the swap point reaches the real hosts with fetch, which checks
+// each certificate for its host against Node's built-in roots and takes no proxy. These variables would add a root,
+// turn the check off, send the connection through a proxy or change a TLS setting, so the start stops while any is
+// set. SSL_CERT_FILE and SSL_CERT_DIR stop the Go swap point too.
+export const EGRESS_ENV = ['NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_USE_ENV_PROXY', 'NODE_USE_SYSTEM_CA', 'OPENSSL_CONF', 'SSL_CERT_FILE', 'SSL_CERT_DIR']
+export function egressReady(env = process.env) {
+  const set = EGRESS_ENV.find(v => Object.hasOwn(env, v))
+  if (set) throw new Error(`${set} is set: a swap point that reaches real hosts takes no trust root or TLS setting from its environment (section 7.7)`)
+}
+
+export function fromConfig(path, env = process.env) {
   const cfg = JSON.parse(readFileSync(path, 'utf8'))
   if (cfg.standin_harness !== 1) throw new Error('not an Stand-in harness config')
+  if (cfg.upstream === undefined) egressReady(env)
   let offset = 0   // seconds the harness moved the clock
   const clock = () => new Date(Date.now() + offset * 1000)
 

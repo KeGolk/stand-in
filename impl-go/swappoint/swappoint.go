@@ -3,6 +3,7 @@ package swappoint
 import (
 	"bufio"
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ type remembered struct {
 
 type SwapPoint struct {
 	cfg        *Config
+	roots      *x509.CertPool // real egress only (section 7.7)
 	mu         sync.Mutex
 	offsetMs   atomic.Int64 // the test clock's offset
 	keys       map[string]*Key
@@ -72,6 +74,13 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 		currentExp: map[string]int64{}, revoked: map[string]bool{}, stmtSeq: map[string]int64{},
 		proofs: newReplayCache(), approvalJTIs: map[string]int64{}, remember: map[string]*remembered{},
 		budgets: map[string]*budget{}, pending: map[string]bool{}, rprev: "start",
+	}
+	if cfg.Upstream == "" {
+		roots, err := egressReady()
+		if err != nil {
+			return nil, err
+		}
+		sp.roots = roots
 	}
 	for _, k := range cfg.Keys {
 		// A minted site's value goes to its token endpoint, not in the header;

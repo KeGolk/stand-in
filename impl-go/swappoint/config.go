@@ -95,7 +95,7 @@ type Config struct {
 	PublicURL    string
 	publicPath   string // the path of PublicURL, often empty
 	Relay        bool
-	Upstream     string // host:port
+	Upstream     string // host:port of the harness upstream; empty: real egress (section 7.7)
 	CustodianID  string
 	Custodian    *pubKey
 	ApproverURL  string
@@ -496,11 +496,14 @@ func loadConfig(path string) (*Config, error) {
 	c.TestControl, _ = m["test_control"].(bool)
 	_, hasTC := m["test_control"]
 	c.mcpHarness = m["standin_harness"] != nil && !hasTC
-	up, _ := asStr(m["upstream"])
-	if !strings.HasPrefix(up, "http://") {
-		return nil, errors.New("upstream must be http://host:port")
+	// No upstream: the swap point reaches the real hosts (section 7.7).
+	if uv, has := m["upstream"]; has {
+		up, _ := asStr(uv)
+		if !strings.HasPrefix(up, "http://") || len(up) == len("http://") {
+			return nil, errors.New("upstream must be http://host:port")
+		}
+		c.Upstream = strings.TrimRight(strings.TrimPrefix(up, "http://"), "/")
 	}
-	c.Upstream = strings.TrimRight(strings.TrimPrefix(up, "http://"), "/")
 	if cu, ok := m["custodian"].(map[string]any); ok {
 		c.CustodianID, _ = asStr(cu["id"])
 		k, err := parseJWK(cu["jwk"])
