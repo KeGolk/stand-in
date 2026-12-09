@@ -644,7 +644,7 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 		return err
 	}
 	// A relay's receipts reach the disk before the request leaves (section 9).
-	if sp.cfg.Relay {
+	if sp.cfg.Relay || sp.cfg.SyncReceipts {
 		if err := sp.rf.Sync(); err != nil {
 			return err
 		}
@@ -692,7 +692,7 @@ func (sp *SwapPoint) writeNotice(d *dec, fd found) {
 	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
 		return
 	}
-	if sp.cfg.Relay {
+	if sp.cfg.Relay || sp.cfg.SyncReceipts {
 		sp.rf.Sync()
 	}
 	sp.roffs = append(sp.roffs, sp.rsize)

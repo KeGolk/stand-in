@@ -107,6 +107,7 @@ type Config struct {
 	MaxBody      int64
 	Keys         []*Key
 	TestControl  bool
+	SyncReceipts bool // every receipt on disk before the request leaves, as on a relay (section 9)
 	mcpHarness   bool // the MCP suite's config: standin_harness and no test_control member
 }
 
@@ -476,6 +477,12 @@ func loadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, errors.New("the config is not a JSON object")
 	}
+	return configFrom(m)
+}
+
+// configFrom builds a Config from a parsed harness config or, through
+// ParsePolicy, a product's policy with its values put in.
+func configFrom(m map[string]any) (*Config, error) {
 	c := &Config{}
 	c.Audience, _ = asStr(m["audience"])
 	c.Audience = strings.TrimRight(c.Audience, "/")
