@@ -10,7 +10,7 @@ dest=${1:?usage: tools/sync-to-hushporter.sh HUSHPORTER_CHECKOUT}
 rev=$(git -C "$here" rev-parse --short HEAD)
 [ -z "$(git -C "$here" status --porcelain)" ] || { echo "commit here first: the copy names a commit" >&2; exit 1; }
 # Only tracked files, as committed: no node_modules, binaries or local logs.
-paths=(LICENSE SPEC.md check.sh poc conformance impl-go)
+paths=(LICENSE NOTICE SPEC.md check.sh poc conformance impl-go)
 for p in "${paths[@]}"; do rm -rf "${dest:?}/protocol/$p"; done
 git -C "$here" archive HEAD "${paths[@]}" | tar -x -C "$dest/protocol"
 echo "copied stand-in $rev into $dest/protocol; now in $dest:"
