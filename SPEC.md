@@ -9,10 +9,10 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 127 of 127 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 130 of 130 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-12-08 before PR 65 (`79d9819`) by installed 0.5.0-rc.3 (`df66d36`, installed 2026-12-08): HTTP 59/59, MCP 8/8, run binding 10/10. The C38 and C40 assertion checks of PR 65 are queued for 0.5.0-rc.4 (section 12) |
@@ -338,8 +338,8 @@ larger than `max_body` is refused (`too-large`).
 
 `per_minute` and `quota` are positive integers; there is no zero limit (one implementation would read 0 as "none
 allowed", another as "no limit"). The same members describe a key's own policy in the custodian (a key adds `name`,
-`site`, `exp`, `note`, `withhold_fields`, section 7.5, and `body_handles`, section 7.4; a grant detail with
-`withhold_fields` or `body_handles` is refused). Unknown members, unknown members of `limits` or `site`, and values outside these rules
+`site`, `exp`, `note`, `withhold_fields`, section 7.5, `body_handles`, section 7.4, and `always_ask`, section 8.2; a
+grant detail with `withhold_fields`, `body_handles` or `always_ask` is refused). Unknown members, unknown members of `limits` or `site`, and values outside these rules
 MUST be refused, never ignored, in a grant and in a key policy alike: a misspelt `approval` must never turn an
 approval off.
 
@@ -958,7 +958,7 @@ Before display it loses control characters (U+0000 to U+001F, U+007F to U+009F),
 Unicode code points, never inside one.
 
 - The approver MUST verify the user (Touch ID, a passkey with user verification). A click is not an approval.
-- The answer is `{decision, digest, remember?, uses?}`, or `{jws}` holding a signed approval (8.1). Any digest but
+- The answer is `{decision, digest, remember?, uses?, pass?}`, or `{jws}` holding a signed approval (8.1). Any digest but
   the card's is a denial. No answer in time is `approval-timeout`; how long to wait is the swap point's choice (at
   least 10 seconds under the harness). Without device keys, `jws` is not read and an answer with no `decision` is a
   timeout.
@@ -976,6 +976,29 @@ seconds, `exp` in the future and at most 300 seconds after `iat`, and a `jti` no
 the token, so a relay, an auditor or the custodian can check later that a person said yes to exactly this request.
 Device keys are non-exportable and verify the user on every use: the Secure Enclave behind Touch ID, or a passkey.
 
+### 8.2 Named standing approvals (passes)
+
+An approver MAY answer cards for the user from a pass: a standing approval the user started with one verification,
+for a short time, that answers some cards without showing them. A pass is the approver's, not the swap point's; this
+section says what one may cover and what the swap point does with its answers.
+
+- A pass covers only what the key's policy already allows; it never widens a key, a site or a limit (G10).
+- It belongs to one swap point session and one consumer: the first it answers for. Another consumer, or the same
+  consumer through a new swap point, gets the card.
+- It never covers a key whose policy has `always_ask: true`. The user sets that mark, with verification both ways,
+  and not while a pass runs.
+- Reads (GET and HEAD) for at most 4 hours. Writes only when the user chose them at the start, and for at most the
+  first hour.
+- It ends on the first of: the user ending it, lock or sleep, its end time, its budget, and the third refusal of a
+  request from the consumer it is bound to. When the swap point ends, the pass ends.
+- An answer from a pass carries `pass`, the pass id: 16 lowercase hex characters, in an unsigned answer only. The
+  swap point MUST treat an answer with any other `pass` as having none, MUST NOT remember an answer that carries one
+  (whatever `remember` says), so a pass that has ended stops the next request, and MUST refuse one for a key with
+  `always_ask: true` (`approval-denied`). The receipt carries the id (section 9).
+
+A wider local mode that also changes the vault without a card is outside this protocol: an implementation that has
+one MUST NOT call it a pass, and MUST show the user that it is outside Stand-in.
+
 ## 9. Receipts
 
 One JSON line per decision, refusals included, written before the request leaves:
@@ -990,7 +1013,7 @@ One JSON line per decision, refusals included, written before the request leaves
 whole target, query included, as on the card) and `consumer` (`local`, `remote` when the grant or proof did not
 verify, or the card's `grant:` form; over HTTP it is known from the start, `remote` for a request with `STI-Grant`
 or on a relay) whenever they are known; `name` once the handle was looked up; `code` on a refusal; `approved` (the digest) and `approval`
-(a signed approval) when there was one. `n` counts from 0. `prev` is the HMAC-SHA-256 hex, under the swap point's
+(a signed approval) when there was one; `pass` (the pass id, 8.2) when a pass gave the approval. `n` counts from 0. `prev` is the HMAC-SHA-256 hex, under the swap point's
 receipt key, of the previous line's bytes without its newline (`start` for the first line). Strings lose CR and LF.
 A receipt MUST NOT hold a value.
 
@@ -1165,7 +1188,9 @@ header `Connection` names, a second handle in one, and the site's own header nam
 `Connection` names gone (the last with no `Authorization` at all), `upgrade` after a no-break space in
 `Connection` with no `Upgrade` header forwarded, and an `Upgrade` named among others refused `bad-request`; C46 a reflecting upstream's body in `gzip`, `x-gzip` and
 `deflate` decoded and scrubbed, and in `zstd`, `br`, `x-br`, `gzip` and a no-break space, `gzip, gzip`, `gzip,
-identity` and two headers (`identity`, then `zstd`) withheld, the value readable after no decompression; R4 targets
+identity` and two headers (`identity`, then `zstd`) withheld, the value readable after no decompression; C47 a pass
+answer: its id in the receipt, never remembered, so the next request asks again, a malformed id not written, and
+refused `approval-denied` for an `always_ask` key that a person's answer approves; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1205,7 +1230,7 @@ hop rules for `http_request` headers. X2 gained `configure` after a global optio
 `aws --region us-east-1 configure export-credentials` is refused. C22 times its `%00` body against `%20` of the same
 size (2026-11-20): at most twice that and a second. X2 gained an option before a `gh` command (2026-11-21):
 `gh -h github.com auth token` is refused. X4 gained git's settings for gh, and X2 `gh repo clone o/r -- -c ...`
-(2026-11-22) and `gh gist clone ID -- -c ...` (2026-11-23).
+(2026-11-22) and `gh gist clone ID -- -c ...` (2026-11-23). C47 (2026-12-09, 8.2): pass answers.
 
 All of these ran on the Mac on 2026-11-24, the suite at `f2717e8` against the 0.5.0-rc.2 candidate (head `e6a419b`,
 not yet installed). Before the port it passed HTTP 53 of 59 and MCP 6 of 8, failing C6, C9, C35, C44, C45, C46, M5
@@ -1919,6 +1944,14 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   at 2.7; `TestFormFilterSameAsLinear` and `TestValueIndexSameAsContains` check the result against the old search.
   No behaviour change, so no case or mutant; the differential fuzz and the Go fuzz targets against the reference
   cover the scrub. Section 15 has the numbers.
+- 2026-12-09, later: section 8.2 (named standing approvals, passes), the `pass` member of an approver's answer and
+  of a receipt (8, 9), the `always_ask` key member (5.3, refused in a grant detail), and C47, ported from
+  Hushporter's 0.5.0-rc.5 branch (its commits `fbf9015` and `00cbb56`, written in Hushporter's copy first). A pass is
+  the approver's; the swap point's part is small: an unsigned answer's `pass` of 16 lowercase hex digits goes into
+  the receipt, any other is ignored, such an answer is never remembered (so a pass ended at the approver stops the
+  next request), and one for an `always_ask` key is refused `approval-denied`. C47 failed first on both
+  implementations (each refused to start on the unknown `always_ask`); mutants `pass-remembered`, `pass-always` and
+  `pass-format` take each check out of the reference. 130 of 130 mutants caught; HTTP 60 of 60 on both.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes

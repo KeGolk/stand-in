@@ -82,6 +82,8 @@ type Key struct {
 	// body_handles "pass" (section 7.4): a request with this key's handle may
 	// carry handles in its body, which go out as they are.
 	PassBody bool
+	// always_ask (section 8.2): no pass answer approves this key.
+	AlwaysAsk bool
 
 	// A minted site's state: the RSA key a JWT kind signs with, the cached
 	// token, and the minted tokens and rotated-out values still scrubbed.
@@ -218,7 +220,7 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 				return nil, errors.New("identifier")
 			}
 			d.Identifier = s
-		case "name", "value", "site", "exp", "note", "withhold_fields", "body_handles":
+		case "name", "value", "site", "exp", "note", "withhold_fields", "body_handles", "always_ask":
 			if !isKey {
 				return nil, fmt.Errorf("unknown member %q", k)
 			}
@@ -646,6 +648,13 @@ func parseKey(m map[string]any) (*Key, error) {
 			return nil, errors.New(`body_handles is "refuse" or "pass"`)
 		}
 		k.PassBody = s == "pass"
+	}
+	if a, has := m["always_ask"]; has {
+		b, ok := a.(bool)
+		if !ok {
+			return nil, errors.New("always_ask is true or false")
+		}
+		k.AlwaysAsk = b
 	}
 	if f, has := m["withhold_fields"]; has {
 		l, ok := asStrList(f)

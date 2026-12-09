@@ -146,7 +146,7 @@ export function gunzipped(headers, body, max) {
 
 // Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
 // not know stops it from starting, so a typo can never turn an approval or a limit off.
-const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'body_handles', 'limits', 'approval', 'exp', 'note'])
+const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'body_handles', 'limits', 'approval', 'always_ask', 'exp', 'note'])
 // SigV4 query signing parameters. A request with any of them is refused: AWS takes one way of signing per request,
 // and the swap point's signature would sit in a URL an upstream may echo back (section 5.2).
 const QUERY_AUTH = /^x-amz-(?:algorithm|credential|date|expires|signedheaders|signature|security-token)$/i
@@ -166,6 +166,8 @@ function keyPolicy(k) {
     !/^[\x20-\x39\x3b-\x7e]{1,256}$/.test(basic.username))) throw new Error(`${k.name}: bad basic site`)
   if (k.exp !== undefined && !Number.isInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
   if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
+  // `always_ask` (section 8.2): the user marked the key so that no pass answer approves it.
+  if (k.always_ask !== undefined && typeof k.always_ask !== 'boolean') throw new Error(`${k.name}: always_ask is true or false`)
   // `withhold_fields` (section 7.5) is the key's own: names of JSON fields whose values its responses never show.
   if (k.withhold_fields !== undefined && !(Array.isArray(k.withhold_fields) && k.withhold_fields.length >= 1 && k.withhold_fields.length <= 64 && k.withhold_fields.every(f => typeof f === 'string' && FIELD_NAME.test(f)))) throw new Error(`${k.name}: withhold_fields is 1 to 64 field names`)
   // `body_handles` (section 7.4) is the key's own too: whether a request using it may carry handles in its body.
@@ -406,7 +408,7 @@ export class Gate {
   }
 
   // Asks the approver about one card. Returns a refusal, or null when the user approved this digest.
-  async #ask(card, digest, method, now, ctx) {
+  async #ask(card, digest, method, now, ctx, alwaysAsk) {
     let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
     if ((this.signedOnly || this.approverKeys.length) && answer?.decision !== 'timeout') {
       const signed = this.#signedApproval(answer?.jws, now)
@@ -416,9 +418,14 @@ export class Gate {
     if (answer?.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
     if (answer?.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
     if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
+    // Section 8.2: an unsigned answer may name the pass (16 lowercase hex digits) that gave it. A pass never approves
+    // an "always ask" key, and its answer is never remembered, so a pass revoked at the approver stops the next request.
+    const pass = !answer.jws && typeof answer.pass === 'string' && /^[0-9a-f]{16}$/.test(answer.pass) ? answer.pass : undefined
+    if (pass && alwaysAsk) return this.#refuse('approval-denied', 'a pass cannot approve a key marked always ask', ctx)
+    if (pass) ctx.pass = pass
     // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
     if (answer.jws) ctx.approval = answer.jws
-    if (SAFE.has(method) && answer.remember > 0) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+    if (SAFE.has(method) && answer.remember > 0 && !pass) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
     return null
   }
 
@@ -579,7 +586,7 @@ export class Gate {
         if (this.#pending.has(slot)) { this.#refund(budgets, now); return this.#refuse('approval-timeout', `a card for ${name} is already waiting for the user`, ctx) }
         this.#pending.add(slot)
         let refused
-        try { refused = await this.#ask(card, digest, method, now, ctx) } finally { this.#pending.delete(slot) }
+        try { refused = await this.#ask(card, digest, method, now, ctx, k.always_ask === true) } finally { this.#pending.delete(slot) }
         if (refused) { this.#refund(budgets, now); return refused }
       }
       ctx.approved = digest

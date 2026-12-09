@@ -588,7 +588,7 @@ func (sp *SwapPoint) control(req *Request, bw *bufio.Writer, name string) {
 // Receipts (section 9).
 type rcpt struct {
 	method, host, path, consumer, name string
-	bodySHA, approved, approval        string
+	bodySHA, approved, approval, pass  string
 	bodyHandles                        int
 	n                                  int64 // set when written
 }
@@ -632,6 +632,9 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 	}
 	if r.approval != "" {
 		o.str("approval", r.approval)
+	}
+	if r.pass != "" {
+		o.str("pass", r.pass)
 	}
 	o.str("prev", sp.rprev)
 	line := o.bytes()

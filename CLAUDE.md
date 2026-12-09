@@ -19,8 +19,8 @@ is next and what waits for Ivan.
   `impl-go/main.go` only starts it, so a product can build on the package; `swappoint/policy.go` is the product API
   (a policy with nothing secret in it, values from the product's vault).
 - `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
-  HTTP (59 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
-  fuzz targets, `selftest.sh` mutants (127).
+  HTTP (60 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
+  fuzz targets, `selftest.sh` mutants (130).
 - `check.sh`: every check the status table rests on, one run, one log.
 
 ## Commands
