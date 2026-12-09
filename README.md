@@ -20,7 +20,7 @@ Status: 1.0 release candidate. Private until its maintainer says public. License
 | --- | --- |
 | `SPEC.md` | The protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order, refusals, approval, receipts, minted credentials, conformance, benchmarks, and the review log (section 16). Section 0 says what holds before 1.0 freezes. |
 | `poc/` | The reference swap point in plain Node 22 with no dependencies, plus unit, review and property tests, the leak check and benchmarks. |
-| `impl-go/` | A second swap point, written clean-room in Go from the spec alone, standard library only. Builds for Linux, macOS and Windows. |
+| `impl-go/` | A second swap point, written clean-room in Go from the spec alone, standard library only. Builds for Linux, macOS and Windows. The swap point is the package `impl-go/swappoint`; `impl-go/main.go` only starts it. |
 | `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (59 cases), MCP (8), run binding (10), the differential fuzzer and the mutant selftest. |
 | `check.sh` | Every check the status table rests on, in one run, with a log. |
 

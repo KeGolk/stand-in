@@ -1,5 +1,5 @@
 // The reference's answer for one piece of the swap point, one JSON line in, one out, so another implementation's
-// fuzz tests can check themselves against it (impl-go/fuzz_test.go). Bytes travel as base64 and are read as the
+// fuzz tests can check themselves against it (impl-go/swappoint/fuzz_test.go). Bytes travel as base64 and are read as the
 // reference reads a request or a body on the wire: one character per byte.
 //
 //   {"op":"denied","path":B64,"deny":[...]}        true or false

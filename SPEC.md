@@ -1283,7 +1283,7 @@ combined pattern under V8's 20 KB limit keep it flat in the number of keys.
 us). The Go swap point had not: since round 3 its stream scrub tried all 42 shapes at every byte a shape could start
 with, so 1 MB of plain words took 140 ms instead of 4 to 5. Its shapes are now indexed by first byte with the second
 byte checked inline, as the reference groups its pattern by first character: 11.8 ms with 1 key, 33.9 ms with 50,
-65.8 ms on escape-dense JSON with 50 (`go test -bench Stream1MB` in `impl-go`).
+65.8 ms on escape-dense JSON with 50 (`go test -bench Stream1MB ./swappoint` in `impl-go`).
 
 ## 16. Review log
 

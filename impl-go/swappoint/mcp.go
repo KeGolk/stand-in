@@ -1,0 +1,252 @@
+package swappoint
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+const mcpVersion = "2026-07-28"
+
+type rpcMsg struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+var mcpOut = struct {
+	sync.Mutex
+	w *bufio.Writer
+}{w: bufio.NewWriter(os.Stdout)}
+
+func mcpSend(b []byte) {
+	mcpOut.Lock()
+	mcpOut.w.Write(b)
+	mcpOut.w.WriteByte('\n')
+	mcpOut.w.Flush()
+	mcpOut.Unlock()
+}
+
+func rpcResult(id json.RawMessage, result []byte) {
+	mcpSend(newObj().str("jsonrpc", "2.0").raw("id", id).raw("result", result).bytes())
+}
+
+func rpcError(id json.RawMessage, code int64, msg string) {
+	mcpSend(newObj().str("jsonrpc", "2.0").raw("id", id).raw("error", newObj().num("code", code).str("message", msg).bytes()).bytes())
+}
+
+var toolsJSON = []byte(`[` +
+	`{"name":"list_keys","description":"List the keys this swap point can use for you, as handles and policies. No tool takes or returns a value.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},` +
+	`{"name":"http_request","description":"Send an HTTPS request with a key put in its site by the swap point. The response comes back scrubbed.","inputSchema":{"type":"object","properties":{` +
+	`"key":{"type":"string","description":"the key name"},` +
+	`"url":{"type":"string","description":"https://host/path?query"},` +
+	`"method":{"type":"string","description":"HTTP method, default GET"},` +
+	`"headers":{"type":"object","additionalProperties":{"type":"string"}},` +
+	`"body":{"type":"string"},` +
+	`"reason":{"type":"string","description":"why, shown to the user as your words"}},` +
+	`"required":["key","url"],"additionalProperties":false}}]`)
+
+func runMCP(sp *SwapPoint) {
+	in := bufio.NewReaderSize(os.Stdin, 1<<20)
+	var wg sync.WaitGroup
+	for {
+		line, err := in.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			var m rpcMsg
+			if jerr := json.Unmarshal(line, &m); jerr != nil {
+				rpcError([]byte("null"), -32700, "parse error")
+			} else if len(m.ID) > 0 && string(m.ID) != "null" {
+				wg.Add(1)
+				go func(m rpcMsg) {
+					defer wg.Done()
+					sp.mcpCall(m)
+				}(m)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	wg.Wait()
+}
+
+func (sp *SwapPoint) mcpCall(m rpcMsg) {
+	switch m.Method {
+	case "initialize":
+		// One version is spoken whatever the client asks for; the
+		// client decides whether it can use it.
+		rpcResult(m.ID, newObj().str("protocolVersion", mcpVersion).
+			raw("capabilities", []byte(`{"tools":{"listChanged":false}}`)).
+			raw("serverInfo", newObj().str("name", "standin-go").str("version", "1.0.0").bytes()).bytes())
+	case "ping":
+		rpcResult(m.ID, []byte("{}"))
+	case "tools/list":
+		rpcResult(m.ID, newObj().raw("tools", toolsJSON).bytes())
+	case "tools/call":
+		var p struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			rpcError(m.ID, -32602, "invalid params")
+			return
+		}
+		switch p.Name {
+		case "list_keys":
+			sc := newObj().raw("keys", keyList(sp.keyObjects(nil))).bytes()
+			rpcResult(m.ID, toolResult(sc, false))
+		case "http_request":
+			sc, isErr := sp.mcpHTTP(p.Arguments)
+			rpcResult(m.ID, toolResult(sc, isErr))
+		default:
+			rpcError(m.ID, -32602, "unknown tool")
+		}
+	default:
+		rpcError(m.ID, -32601, "method not found")
+	}
+}
+
+func toolResult(structured []byte, isErr bool) []byte {
+	content := "[" + string(newObj().str("type", "text").str("text", string(structured)).bytes()) + "]"
+	return newObj().raw("content", []byte(content)).raw("structuredContent", structured).boolean("isError", isErr).bytes()
+}
+
+func mcpProblem(code string, status int, detail string) ([]byte, bool) {
+	return problem(code, status, detail), true
+}
+
+// currentHandle gives the key's live handle, renewing an expired one.
+func (sp *SwapPoint) currentHandle(name string) string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.renewExpired()
+	return sp.current[name]
+}
+
+func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
+	name, _ := a["key"].(string)
+	k := sp.keys[name]
+	if k == nil {
+		return mcpProblem("unknown-key", 404, "no key by that name; call list_keys")
+	}
+	u, _ := a["url"].(string)
+	method := "GET"
+	if mv, ok := a["method"].(string); ok && mv != "" {
+		method = mv
+	}
+	if !isToken(method) {
+		return mcpProblem("out-of-scope", 403, "not an HTTP method")
+	}
+	if len(u) < 8 || !strings.EqualFold(u[:8], "https://") {
+		return mcpProblem("bad-host", 400, "the url must be https://host/path")
+	}
+	rest := u[8:]
+	if strings.ContainsRune(rest, '#') {
+		return mcpProblem("path-not-plain", 403, "the url has a fragment")
+	}
+	cut := strings.IndexAny(rest, "/?")
+	authority, target := rest, ""
+	if cut >= 0 {
+		authority, target = rest[:cut], rest[cut:]
+	}
+	if strings.ContainsAny(authority, "@") {
+		return mcpProblem("bad-host", 400, "the url has userinfo")
+	}
+	if target == "" {
+		target = "/"
+	} else if target[0] == '?' {
+		target = "/" + target
+	}
+	handle := sp.currentHandle(name)
+	var hdrs []Header
+	if hm, ok := a["headers"].(map[string]any); ok {
+		names := make([]string, 0, len(hm))
+		for n := range hm {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			v, ok := hm[n].(string)
+			if !ok || !isToken(n) || strings.ContainsAny(v, "\r\n\x00") {
+				return mcpProblem("site-shape", 403, "headers must be an object of strings")
+			}
+			hdrs = append(hdrs, Header{n, v})
+		}
+	}
+	if k.Site.isQuery() {
+		_, q, hasQ := strings.Cut(target, "?")
+		if hasQ {
+			for _, p := range strings.Split(q, "&") {
+				n, _, _ := strings.Cut(p, "=")
+				if n == k.Site.Query || fullyDecode(n, true) == k.Site.Query {
+					return mcpProblem("site-shape", 403, "the url already holds the key's query parameter")
+				}
+			}
+			if q == "" {
+				target += k.Site.Query + "=" + k.Site.Prefix + handle
+			} else {
+				target += "&" + k.Site.Query + "=" + k.Site.Prefix + handle
+			}
+		} else {
+			target += "?" + k.Site.Query + "=" + k.Site.Prefix + handle
+		}
+	} else if b := k.Site.Basic; b != nil {
+		hdrs = append(hdrs, Header{"Authorization", basicOf(b.Username, handle)})
+	} else if v4 := k.Site.SigV4; v4 != nil {
+		hdrs = append(hdrs, Header{"Authorization", "AWS4-HMAC-SHA256 Credential=" + handle + "/" + amzDate(sp.nowMs())[:8] + "/" + v4.Region + "/" + v4.Service +
+			"/aws4_request, SignedHeaders=host, Signature=" + strings.Repeat("0", 64)})
+	} else {
+		hdrs = append(hdrs, Header{k.Site.Header, strings.Replace(k.Site.Template, "{secret}", k.Site.Prefix+handle, 1)})
+	}
+	var body []byte
+	if b, ok := a["body"].(string); ok {
+		if int64(len(b)) > sp.cfg.MaxBody {
+			return mcpProblem("too-large", 413, "the body is longer than max_body")
+		}
+		body = []byte(b)
+		hdrs = append(hdrs, Header{"Content-Length", strconv.Itoa(len(body))})
+	}
+	if r, ok := a["reason"].(string); ok && r != "" {
+		hdrs = append(hdrs, Header{"STI-Reason", encodeURIComponent([]byte(r))})
+	}
+	req := &Request{Method: method, Target: "/" + authority + target, Proto: "HTTP/1.1", Headers: hdrs, Body: body,
+		Peer: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}
+	var buf bytes.Buffer
+	bw := bufio.NewWriter(&buf)
+	sp.route(req, bw)
+	bw.Flush()
+	resp, err := http.ReadResponse(bufio.NewReader(&buf), &http.Request{Method: method})
+	if err != nil {
+		return mcpProblem("upstream", 502, "no response")
+	}
+	rb, _ := io.ReadAll(resp.Body)
+	if code := resp.Header.Get("STI-Refusal"); code != "" {
+		return rb, true
+	}
+	if resp.StatusCode == 502 && strings.Contains(resp.Header.Get("Content-Type"), "problem") {
+		return rb, true
+	}
+	names := make([]string, 0, len(resp.Header))
+	for n := range resp.Header {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	ho := newObj()
+	for _, n := range names {
+		ln := strings.ToLower(n)
+		if ln == "transfer-encoding" || ln == "content-length" || ln == "connection" {
+			continue
+		}
+		ho.str(ln, strings.Join(resp.Header[n], ", "))
+	}
+	return newObj().num("status", int64(resp.StatusCode)).raw("headers", ho.bytes()).str("body", string(rb)).bytes(), false
+}
