@@ -12,7 +12,9 @@ import { cutFields } from './scrub.mjs'
 
 const at = process.argv.indexOf('--config')
 if (at < 0) { console.error('usage: mcp.mjs --config FILE'); process.exit(2) }
-const { cfg, gate } = fromConfig(process.argv[at + 1])
+let built
+try { built = fromConfig(process.argv[at + 1]) } catch (e) { console.error(`stand-in: refusing to start: ${e.message}`); process.exit(2) }
+const { cfg, gate } = built
 const upstream = cfg.upstream?.replace(/\/$/, '')
 const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o
 const PROTOCOL = '2026-07-28'

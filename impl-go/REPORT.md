@@ -413,3 +413,16 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
 | Stream scrub 1 MB, 50 keys | 176 ms | 33.9 ms |
 | Stream scrub 1 MB escape-dense JSON, 50 keys | 190 ms | 65.8 ms |
 | End to end, 2 KB JSON, loopback | 814 us | 333 us |
+
+## Twenty-sixth round (2026-12-09, SPEC 7.7 and 16.15)
+
+- The swap point is the package `swappoint`; `main.go` only calls `swappoint.Main`. Tests, fuzz targets and their
+  corpus moved with it; `check.sh` fuzzes `./swappoint`. No behaviour change.
+- Real egress: a config with no `upstream` dials the named host over TLS (`egress.go`, `dialOrigin`), for requests
+  and token endpoints alike. Roots come from the first Linux bundle that only root can change (`roots_linux.go`);
+  other systems refuse real egress for now (`roots_other.go`). `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR` stop
+  the start. `realegress_test.go` failed first on `3594d5f` (a config without `upstream` was refused).
+- `tokenOf` takes a GitHub `expires_at` only in RFC 3339 shape (`rfc3339Re`): `time.Parse` read a one-digit hour
+  (`0000-10-01T0:00:00Z`) that the reference does not. `FuzzTokenOf` found it; its input is kept in `testdata`. C40
+  failed here first.
+

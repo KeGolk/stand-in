@@ -92,12 +92,14 @@ export function tokenRequest(m, value, keyName, now) {
 
 // The token in a token endpoint's answer: { token, life (seconds), refresh (a rotated refresh token, or null) }, or
 // null when there is none the swap point can use.
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/
 export function tokenOf(m, json, now) {
   if (typeof json !== 'object' || json === null) return null
   let token, life = 3600, refresh = null
   if (m.kind === 'github_app') {
     token = json.token
-    if (json.expires_at !== undefined) { const at = Date.parse(json.expires_at); if (!Number.isFinite(at)) return null; life = at / 1000 - now }
+    // RFC 3339 and nothing else: Date.parse also reads dates alone, other layouts and one-digit hours, as other parsers do not.
+    if (json.expires_at !== undefined) { if (typeof json.expires_at !== 'string' || !RFC3339.test(json.expires_at)) return null; const at = Date.parse(json.expires_at); if (!Number.isFinite(at)) return null; life = at / 1000 - now }
   } else if (m.kind === 'cloudflare_child') token = json.result?.value
   else {
     token = json.access_token

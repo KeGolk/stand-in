@@ -1,0 +1,837 @@
+package swappoint
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+type form struct {
+	b   []byte
+	rep []byte
+}
+
+// found says what a scrub met: a form of a value, a credential shape, or text
+// it had to withhold (section 9's notice line).
+type found struct{ value, credential, withheld bool }
+
+// Credentials an upstream hands out (section 7.5): a key that can make keys
+// must not become a key the agent holds. Each shape is a prefix the issuer
+// chose so scanners find it, then a run of one character set; the run is
+// taken greedily, between min and max characters.
+type shape struct {
+	prefixes []string
+	set      func(byte) bool
+	min, max int
+}
+
+func alnum(c byte) bool       { return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
+func alnumU(c byte) bool      { return alnum(c) || c == '_' }
+func alnumUD(c byte) bool     { return alnum(c) || c == '_' || c == '-' }
+func alnumD(c byte) bool      { return alnum(c) || c == '-' }
+func lowerHexDig(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' }
+func hexDig(c byte) bool      { return lowerHexDig(c) || c >= 'A' && c <= 'F' }
+func lowerHexD(c byte) bool   { return lowerHexDig(c) || c == '-' }
+func alnumUDDot(c byte) bool  { return alnumUD(c) || c == '.' }
+func alnumUDEq(c byte) bool   { return alnumUD(c) || c == '=' }
+func sentrySet(c byte) bool   { return alnumUD(c) || c == '+' || c == '/' || c == '=' }
+
+var shapes = []shape{
+	{[]string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}, alnum, 36, 252},
+	{[]string{"github_pat_"}, alnumU, 22, 245},
+	{[]string{"glpat-"}, alnumUD, 20, 250},
+	{[]string{"xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"}, alnumD, 10, 251},
+	{[]string{"sk-proj-", "sk-svcacct-", "sk-admin-", "sk-ant-", "sk-None-"}, alnumUD, 20, 248},
+	{[]string{"sk-"}, alnum, 48, 48},
+	{[]string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"}, alnum, 16, 248},
+	{[]string{"whsec_"}, alnum, 24, 250},
+	{[]string{"AIza"}, alnumUD, 35, 35},
+	{[]string{"ya29."}, alnumUD, 20, 251},
+	{[]string{"npm_"}, alnum, 36, 36},
+	{[]string{"hf_"}, alnum, 34, 34},
+	{[]string{"dop_v1_"}, lowerHexDig, 64, 64},
+	// Added in round 3 (2026-10-29), in the reference's order.
+	{[]string{"sk-or-v1-"}, lowerHexDig, 64, 64},
+	{[]string{"gsk_"}, alnum, 52, 52},
+	{[]string{"xapp-"}, alnumD, 10, 251},
+	{[]string{"shpat_", "shpca_", "shppa_", "shpss_"}, hexDig, 32, 32},
+	{[]string{"SG."}, alnumUDDot, 66, 66},
+	{[]string{"lin_api_"}, alnum, 40, 40},
+	{[]string{"lin_oauth_"}, lowerHexDig, 64, 64},
+	{[]string{"glptt-", "gldt-", "glrt-", "glsoat-", "glcbt-", "glimt-", "glagent-", "gloas-", "glft-"}, alnumUD, 20, 245},
+	{[]string{"glsa_"}, alnumU, 32, 64},
+	{[]string{"dckr_pat_"}, alnumUD, 20, 64},
+	{[]string{"pypi-AgEIcHlwaS5vcmc"}, alnumUD, 50, 230},
+	{[]string{"figd_"}, alnumUD, 30, 100},
+	{[]string{"r8_"}, alnum, 30, 40},
+	{[]string{"xai-"}, alnum, 60, 100},
+	{[]string{"pplx-"}, alnum, 40, 60},
+	{[]string{"ATATT3"}, alnumUDEq, 50, 250},
+	{[]string{"PMAK-"}, lowerHexD, 59, 59},
+	{[]string{"dp.pt.", "dp.st.", "dp.ct.", "dp.sa.", "dp.scim.", "dp.audit."}, alnum, 40, 240},
+	{[]string{"pul-"}, lowerHexDig, 40, 40},
+	{[]string{"sntrys_"}, sentrySet, 50, 245},
+	{[]string{"sntryu_"}, lowerHexDig, 64, 64},
+	{[]string{"dapi"}, lowerHexDig, 32, 32},
+	{[]string{"doo_v1_", "dor_v1_"}, lowerHexDig, 64, 64},
+	{[]string{"nfp_"}, alnum, 36, 36},
+	{[]string{"sbp_"}, lowerHexDig, 40, 40},
+	{[]string{"sk.eyJ"}, alnumUDDot, 30, 250},
+	{[]string{"sq0atp-", "sq0csp-"}, alnumUD, 22, 60},
+	{[]string{"hvs.", "hvb.", "hvr."}, alnumUD, 24, 250},
+	// Added 2026-12-02: Tailscale, every key type and the older untyped form.
+	{[]string{"tskey-"}, alnumUD, 20, 245},
+}
+
+// shapeMax is the longest a shape match can be; a stream holds back one less.
+const shapeMax = 256
+
+var credentialMark = []byte("[credential]")
+
+// shapeByFirst lists, for each byte, the prefixes that start with it, in the
+// order of shapes, so a byte no shape starts with costs one lookup and any other
+// byte tries only its own few prefixes. Trying all 42 shapes at every letter
+// that starts one made the scrub about thirty times slower (SPEC 16.15).
+type shapePrefix struct {
+	p  []byte
+	sh *shape
+}
+
+var shapeByFirst = func() (t [256][]shapePrefix) {
+	for i := range shapes {
+		for _, p := range shapes[i].prefixes {
+			if len(p) < 2 {
+				panic("a shape prefix is shorter than two bytes")
+			}
+			t[p[0]] = append(t[p[0]], shapePrefix{[]byte(p), &shapes[i]})
+		}
+	}
+	return
+}()
+
+// shapeAt gives the length of the credential shape that starts data, or 0.
+func shapeAt(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	for _, sp := range shapeByFirst[data[0]] {
+		// Every prefix is at least two bytes; the second is checked inline
+		// because most words share a first letter with some prefix.
+		if len(data) < 2 || data[1] != sp.p[1] || !bytes.HasPrefix(data, sp.p) {
+			continue
+		}
+		n := 0
+		for len(sp.p)+n < len(data) && n < sp.sh.max && sp.sh.set(data[len(sp.p)+n]) {
+			n++
+		}
+		if n >= sp.sh.min {
+			return len(sp.p) + n
+		}
+	}
+	return 0
+}
+
+// privateKey finds a PEM private key header: its base64 lines have no prefix to
+// find them by, so the text holding one is withheld.
+var privateKey = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+
+// keyB64 is `PRIVATE KEY-----` as base64, standard and URL-safe, at all three
+// alignments (only the characters whose six bits all come from it): Google's
+// serviceAccounts.keys.create returns the new key file as `privateKeyData`, the
+// base64 of JSON that holds `private_key`, and a Kubernetes Secret holds
+// `tls.key` as the base64 of the PEM, so the header has no plain text there.
+var keyB64 = func() [][]byte {
+	var out [][]byte
+	seen := map[string]bool{}
+	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+		for k := 0; k < 3; k++ {
+			if e := b64Aligned(enc, []byte("PRIVATE KEY-----"), k); !seen[e] {
+				seen[e] = true
+				out = append(out, []byte(e))
+			}
+		}
+	}
+	return out
+}()
+
+// holdsShape says whether a credential shape starts anywhere in b. It is read
+// on the decoded view of text whose shapes are already marked: one found there
+// had an escape inside it (PHP writes `/` as `\/`, .NET `+` as `\u002B`), so
+// the agent's parser would rebuild it, and the text is withheld.
+func holdsShape(b []byte) bool {
+	for i := range b {
+		if shapeByFirst[b[i]] != nil && shapeAt(b[i:]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func holdsPrivateKey(b []byte) bool {
+	if bytes.Contains(b, []byte("PRIVATE KEY-----")) && privateKey.Match(b) {
+		return true
+	}
+	for _, e := range keyB64 {
+		if bytes.Contains(b, e) {
+			return true
+		}
+	}
+	return false
+}
+
+type Scrubber struct {
+	forms   []form
+	byFirst [256][]int
+	maxLen  int
+	values  [][]byte
+	names   []string
+	lower   *Scrubber // every form and value lowercased, for header names
+	fold    bool      // this is the lowercase set: compare in any case
+}
+
+func jsEscBody(s string) string { q := jsString(s); return q[1 : len(q)-1] }
+
+func uEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x80 {
+			b.WriteRune(r)
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&b, `\u%04x`, u)
+		}
+	}
+	return b.String()
+}
+
+func pctEncode(v []byte, keep string, upper, plus bool) string {
+	var b strings.Builder
+	for _, c := range v {
+		switch {
+		case isAlnum(c) || strings.IndexByte(keep, c) >= 0:
+			b.WriteByte(c)
+		case plus && c == ' ':
+			b.WriteByte('+')
+		default:
+			h := hex.EncodeToString([]byte{c})
+			if upper {
+				h = strings.ToUpper(h)
+			}
+			b.WriteString("%" + h)
+		}
+	}
+	return b.String()
+}
+
+func htmlSpecial(s, quote string) string {
+	r := strings.NewReplacer("&", "&amp;", `"`, "&quot;", "'", quote, "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
+}
+
+func entityAll(s string, fmtS string) string {
+	var b strings.Builder
+	for _, r := range s {
+		fmt.Fprintf(&b, fmtS, r)
+	}
+	return b.String()
+}
+
+func b64Aligned(enc *base64.Encoding, v []byte, k int) string {
+	buf := append(make([]byte, k), v...)
+	e := enc.EncodeToString(buf)
+	start := (8*k + 5) / 6
+	end := (8*k + 8*len(v)) / 6
+	if end > len(e) {
+		end = len(e)
+	}
+	if start >= end {
+		return ""
+	}
+	return e[start:end]
+}
+
+// formsOf lists the forms of a value that the scrub replaces (section 7.5).
+func formsOf(v []byte) []string {
+	s := string(v)
+	var out []string
+	add := func(x string) { out = append(out, x) }
+	add(s)
+	escs := []func(string) string{
+		jsEscBody,
+		func(x string) string { return strings.ReplaceAll(jsEscBody(x), "/", `\/`) },
+		func(x string) string { return uEscape(jsEscBody(x)) },
+		func(x string) string { return strings.ReplaceAll(uEscape(jsEscBody(x)), "/", `\/`) },
+	}
+	for _, e := range escs {
+		add(e(s))
+		add(e(e(s)))
+	}
+	for _, keep := range []string{"-._~", "-_.!~*'()"} {
+		for _, up := range []bool{true, false} {
+			for _, plus := range []bool{false, true} {
+				add(pctEncode(v, keep, up, plus))
+			}
+		}
+	}
+	for _, q := range []string{"&#039;", "&#39;", "&#x27;", "&apos;"} {
+		add(htmlSpecial(s, q))
+	}
+	for _, f := range []string{"&#%d;", "&#x%x;", "&#x%X;", "&#X%x;", "&#X%X;"} {
+		add(entityAll(s, f))
+	}
+	add(hex.EncodeToString(v))
+	add(strings.ToUpper(hex.EncodeToString(v)))
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+		add(enc.EncodeToString(v))
+		raw := enc.WithPadding(base64.NoPadding)
+		add(raw.EncodeToString(v))
+		for k := 0; k < 3; k++ {
+			add(b64Aligned(raw, v, k))
+		}
+	}
+	if utf8.Valid(v) {
+		u := utf16.Encode([]rune(s))
+		le := make([]byte, 0, 2*len(u))
+		be := make([]byte, 0, 2*len(u))
+		for _, c := range u {
+			le = append(le, byte(c), byte(c>>8))
+			be = append(be, byte(c>>8), byte(c))
+		}
+		add(string(le))
+		add(string(be))
+	}
+	return out
+}
+
+func newScrubber(keys []*Key) *Scrubber {
+	var forms []form
+	var values [][]byte
+	var names []string
+	for _, k := range keys {
+		rep := []byte("[secret " + k.Name + "]")
+		// A minted site's tokens and rotated-out values are scrubbed like
+		// the value (section 7.5).
+		for _, v := range append([]secret{k.value}, k.retired...) {
+			values = append(values, []byte(v))
+			names = append(names, k.Name)
+			for _, f := range formsOf(v) {
+				forms = append(forms, form{b: []byte(f), rep: rep})
+			}
+		}
+	}
+	sc := buildScrubber(forms, values, names)
+	lf := make([]form, len(forms))
+	for i, f := range forms {
+		lf[i] = form{b: lowerASCII(f.b), rep: f.rep}
+	}
+	lv := make([][]byte, len(values))
+	for i, v := range values {
+		lv[i] = lowerASCII(v)
+	}
+	sc.lower = buildScrubber(lf, lv, names)
+	sc.lower.fold = true
+	return sc
+}
+
+func buildScrubber(all []form, values [][]byte, names []string) *Scrubber {
+	sc := &Scrubber{values: values, names: names}
+	seen := map[string]bool{}
+	for _, f := range all {
+		if utf8.RuneCount(f.b) < 8 && len(f.b) < 8 || seen[string(f.b)] {
+			continue
+		}
+		seen[string(f.b)] = true
+		sc.forms = append(sc.forms, f)
+	}
+	sort.SliceStable(sc.forms, func(i, j int) bool { return len(sc.forms[i].b) > len(sc.forms[j].b) })
+	for i, f := range sc.forms {
+		sc.byFirst[f.b[0]] = append(sc.byFirst[f.b[0]], i)
+		sc.maxLen = max(sc.maxLen, len(f.b))
+	}
+	sc.maxLen = max(sc.maxLen, shapeMax)
+	return sc
+}
+
+// replace scrubs data. Unless final, it stops before the last maxLen-1 bytes,
+// whose fate is not yet known. It returns the scrubbed output and how many
+// input bytes it used.
+func (sc *Scrubber) replace(data []byte, final bool, fd *found) ([]byte, int) {
+	limit := len(data)
+	if !final {
+		limit = max(len(data)-(sc.maxLen-1), 0)
+	}
+	return sc.replaceTo(data, limit, fd)
+}
+
+// replaceTo scrubs the forms, and then the credential shapes, that start before
+// limit. At a place where both start, the form wins. fd, when not nil, records
+// what was replaced.
+func (sc *Scrubber) replaceTo(data []byte, limit int, fd *found) ([]byte, int) {
+	out := make([]byte, 0, limit)
+	i, from := 0, 0
+	for i < limit {
+		var f *form
+		for _, fi := range sc.byFirst[data[i]] {
+			if bytes.HasPrefix(data[i:], sc.forms[fi].b) {
+				f = &sc.forms[fi]
+				break
+			}
+		}
+		if f != nil {
+			out = append(append(out, data[from:i]...), f.rep...)
+			i += len(f.b)
+			from = i
+			if fd != nil {
+				fd.value = true
+			}
+			continue
+		}
+		if n := shapeAt(data[i:]); n > 0 && !sc.fold {
+			out = append(append(out, data[from:i]...), credentialMark...)
+			i += n
+			from = i
+			if fd != nil {
+				fd.credential = true
+			}
+			continue
+		}
+		i++
+	}
+	return append(out, data[from:i]...), i
+}
+
+func (sc *Scrubber) scrubAll(data []byte) []byte {
+	out, _ := sc.replace(data, true, nil)
+	return out
+}
+
+// namedEntities: every HTML named reference of at most 8 letters that stands
+// for one ASCII character, in lowercase (&lowbar; and &period; are how
+// he.encode's encodeEverything writes _ and .), and nbsp as a space.
+var namedEntities = map[string]string{
+	"tab": "\t", "newline": "\n", "nbsp": " ", "excl": "!", "quot": `"`, "num": "#", "dollar": "$", "percnt": "%", "amp": "&", "apos": "'",
+	"lpar": "(", "rpar": ")", "ast": "*", "midast": "*", "plus": "+", "comma": ",", "period": ".", "sol": "/", "colon": ":", "semi": ";",
+	"lt": "<", "equals": "=", "gt": ">", "quest": "?", "commat": "@", "lsqb": "[", "lbrack": "[", "bsol": `\`, "rsqb": "]", "rbrack": "]",
+	"hat": "^", "lowbar": "_", "underbar": "_", "grave": "`", "lcub": "{", "lbrace": "{", "verbar": "|", "vert": "|", "rcub": "}", "rbrace": "}",
+}
+
+func decodeHTML(b []byte) []byte {
+	if bytes.IndexByte(b, '&') < 0 {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, '&')
+		if i < 0 {
+			return append(out, b...)
+		}
+		out = append(out, b[:i]...)
+		b = b[i:]
+		n, used := decodeEntity(b)
+		if used == 0 {
+			out = append(out, '&')
+			b = b[1:]
+			continue
+		}
+		out = append(out, n...)
+		b = b[used:]
+	}
+	return out
+}
+
+// decodeEntity reads one entity at the start of b ('&' first). used is 0
+// when there is none.
+func decodeEntity(b []byte) (string, int) {
+	j := 1
+	if j < len(b) && b[j] == '#' {
+		j++
+		hexMode := false
+		if j < len(b) && (b[j] == 'x' || b[j] == 'X') {
+			hexMode = true
+			j++
+		}
+		st := j
+		for j < len(b) {
+			c := b[j]
+			if c >= '0' && c <= '9' || hexMode && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+				j++
+				continue
+			}
+			break
+		}
+		if j == st {
+			return "", 0
+		}
+		base := 10
+		if hexMode {
+			base = 16
+		}
+		digits := strings.TrimLeft(string(b[st:j]), "0") // any number of leading zeros
+		if digits == "" {
+			digits = "0"
+		}
+		if len(digits) > 8 {
+			return "", 0 // out of range; left as it is
+		}
+		n, err := strconv.ParseInt(digits, base, 64)
+		if err != nil || n < 0 || n > 0x10ffff {
+			return "", 0
+		}
+		if j < len(b) && b[j] == ';' {
+			j++
+		}
+		return string(rune(n)), j
+	}
+	st := j
+	for j < len(b) && j-st < 8 && (b[j] >= 'a' && b[j] <= 'z' || b[j] >= 'A' && b[j] <= 'Z') {
+		j++
+	}
+	if j < len(b) && b[j] == ';' {
+		if r, ok := namedEntities[strings.ToLower(string(b[st:j]))]; ok {
+			return r, j + 1
+		}
+	}
+	return "", 0
+}
+
+func decodeBackslash(b []byte) []byte {
+	if bytes.IndexByte(b, '\\') < 0 {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, '\\')
+		if i < 0 || i+1 >= len(b) {
+			return append(out, b...)
+		}
+		out = append(out, b[:i]...)
+		b = b[i:]
+		c := b[1]
+		switch c {
+		case 'u':
+			if len(b) >= 6 {
+				if n, err := strconv.ParseUint(string(b[2:6]), 16, 16); err == nil {
+					r := rune(n)
+					adv := 6
+					if utf16.IsSurrogate(r) && len(b) >= 12 && b[6] == '\\' && b[7] == 'u' {
+						if n2, err := strconv.ParseUint(string(b[8:12]), 16, 16); err == nil {
+							if d := utf16.DecodeRune(r, rune(n2)); d != utf8.RuneError {
+								r, adv = d, 12
+							}
+						}
+					}
+					out = utf8.AppendRune(out, r)
+					b = b[adv:]
+					continue
+				}
+			}
+		case 'x':
+			if len(b) >= 4 {
+				if n, err := strconv.ParseUint(string(b[2:4]), 16, 8); err == nil {
+					out = utf8.AppendRune(out, rune(n))
+					b = b[4:]
+					continue
+				}
+			}
+		}
+		if e, ok := backslashChar[c]; ok {
+			c = e
+		}
+		out = append(out, c)
+		b = b[2:]
+	}
+	return out
+}
+
+var backslashChar = map[byte]byte{'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f': '\f', '0': 0}
+
+// decodeRound is one round of the decoded view: NULs dropped, then entities,
+// backslash escapes and percent escapes undone.
+func decodeRound(b []byte) []byte { return pctDecode(decodeBackslash(decodeHTML(stripNUL(b))), false) }
+
+func decodedView(b []byte) []byte { return stripNUL(decodeRound(decodeRound(b))) }
+
+// paddedEntity finds a numeric entity padded with 32 or more zeros
+// (/&#x?0{32}/i). Spread one character per 60 KB of zeros, a value would fill
+// more text than any window holds, so such an entity counts as a leak (7.5).
+func paddedEntity(b []byte) bool {
+	for {
+		i := bytes.Index(b, []byte("&#"))
+		if i < 0 {
+			return false
+		}
+		b = b[i+2:]
+		if len(b) > 0 && b[0]|0x20 == 'x' {
+			b = b[1:]
+		}
+		z := 0
+		for z < len(b) && z < 32 && b[z] == '0' {
+			z++
+		}
+		if z == 32 {
+			return true
+		}
+	}
+}
+
+// leaks says whether any value is readable in text or in its decoded view, or
+// the text or its first decoding round holds a zero-padded entity.
+func (sc *Scrubber) leaks(text []byte) bool {
+	for _, v := range sc.values {
+		if bytes.Contains(text, v) {
+			return true
+		}
+	}
+	if !sc.fold && holdsPrivateKey(text) {
+		return true
+	}
+	if bytes.IndexByte(text, 0) >= 0 || bytes.ContainsAny(text, "&\\%") {
+		r1 := decodeRound(text)
+		if paddedEntity(stripNUL(text)) || paddedEntity(r1) {
+			return true
+		}
+		dv := stripNUL(decodeRound(r1))
+		if !sc.fold && (holdsPrivateKey(dv) || holdsShape(dv)) {
+			return true
+		}
+		if sc.fold {
+			dv = lowerASCII(dv)
+		}
+		for _, v := range sc.values {
+			if bytes.Contains(dv, v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// scrubHeader scrubs one header value. ok is false when it must be withheld.
+func (sc *Scrubber) scrubHeader(v string) (string, bool) { return sc.scrubHeaderFound(v, nil) }
+
+// scrubHeaderFound is scrubHeader, recording in fd what it met: a header that
+// must be withheld counts as a reflected value.
+func (sc *Scrubber) scrubHeaderFound(v string, fd *found) (string, bool) {
+	out, _ := sc.replace([]byte(v), true, fd)
+	if sc.leaks(out) {
+		if fd != nil {
+			fd.value = true
+		}
+		return "", false
+	}
+	return string(out), true
+}
+
+// nameClean says whether a header name may go out: no form and no value in
+// it, in any letter case, plainly or in its decoded view (section 7.5). A name
+// cannot carry a mark, so a header whose name fails is dropped whole.
+func (sc *Scrubber) nameClean(n string) bool {
+	ln := lowerASCII([]byte(n))
+	if out := sc.lower.scrubAll(ln); !bytes.Equal(out, ln) {
+		return false
+	}
+	return !sc.lower.leaks(ln)
+}
+
+// stream scrubs a body as it arrives (section 7.5).
+type stream struct {
+	sc      *Scrubber
+	pending []byte
+	window  []byte // the end of what went out, NUL bytes dropped
+	need    int    // decoded characters the window must hold
+	longest int    // characters in the longest value
+	held    int    // len(pending) after the last release
+	capped  bool   // the last hold let text go before a value's worth was held back
+	runs    [][]byte
+	found   found // what the stream met so far
+}
+
+func (sc *Scrubber) newStream() *stream {
+	longest := 0
+	var runs [][]byte // any 8 bytes in a row of a value (the whole of a shorter one)
+	for _, v := range sc.values {
+		longest = max(longest, utf8.RuneCount(v))
+		w := min(8, len(v))
+		for i := 0; i+w <= len(v); i++ {
+			runs = append(runs, v[i:i+w])
+		}
+	}
+	return &stream{sc: sc, need: 2*longest + 8, longest: longest, runs: runs}
+}
+
+const maxWindow = 1 << 20
+
+// feed takes more input and returns what may be released. cut is true when the
+// decoded view found a value: the stream must stop where it stands.
+func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
+	st.pending = append(st.pending, chunk...)
+	// A large held tail (a body of mostly NUL) is looked at again only once
+	// the pending bytes have grown by an eighth: a body that arrives a byte at
+	// a time costs a few passes over the tail, not one per byte.
+	if !final && st.held >= 4096 && len(st.pending)-st.held < st.held>>3 {
+		return nil, false
+	}
+	limit := len(st.pending)
+	if !final {
+		limit -= st.hold(st.pending)
+	}
+	out, used := st.sc.replaceTo(st.pending, limit, &st.found)
+	st.pending = st.pending[:copy(st.pending, st.pending[used:])]
+	st.held = len(st.pending)
+	if len(out) == 0 {
+		return nil, false
+	}
+	// The held-back bytes are read too, their forms marked as they will be: a
+	// value that has arrived whole is found before any of it goes out.
+	view := append(st.window, out...)
+	all := append(view[:len(view):len(view)], st.sc.scrubAll(st.pending)...)
+	if st.sc.leaks(all) {
+		st.found.withheld = true
+		return nil, true
+	}
+	// A tail that reached 1 MiB before it held a value's worth of characters
+	// went out anyway; then 8 characters of a value in a row are enough to
+	// cut, so no more than that goes out however thinly a value is spread.
+	if !final && st.capped && st.hasRun(decodedView(all)) {
+		st.found.withheld = true
+		return nil, true
+	}
+	st.window = st.tail(view)
+	return out, false
+}
+
+// hold says how many bytes at the end of p stay back: at least one less than
+// the longest form, and enough that their decoded view holds the longest value
+// less one character. An encoding the forms do not list but the decoded view
+// reads (zero-padded entities, every other character escaped, characters
+// spread over runs of NUL) is longer than any form; a tail measured in bytes
+// alone would let all but the end of such a value out before the cut.
+// Measured in what the decoded view reads, so NULs do not count, and without
+// what is left of an escape the cut went through: an entity name's end, then
+// digits (16.15). When p holds fewer
+// characters than that, the NULs before its first character go out and the
+// rest waits, so a body of NULs is not held a megabyte at a time.
+func (st *stream) hold(p []byte) int {
+	need := st.longest - 1
+	reads := func(n int) int {
+		t := p[len(p)-n:]
+		k := 0
+		// The end of an entity name first (`mp;` of `&amp;#112;`), then digits.
+		for k < len(t) && k < 8 && (t[k]|0x20 >= 'a' && t[k]|0x20 <= 'z') {
+			k++
+		}
+		if k < len(t) && t[k] == ';' {
+			k++
+		} else {
+			k = 0
+		}
+		for k < len(t) && (t[k] == '#' || t[k]|0x20 == 'x' || isHex(t[k])) {
+			k++
+		}
+		if k < len(t) && t[k] == ';' {
+			k++
+		}
+		return utf8.RuneCount(decodedView(t[k:]))
+	}
+	n := st.sc.maxLen - 1
+	for n < len(p) && n < maxWindow && reads(n) < need {
+		n = min(2*n, len(p))
+	}
+	n = max(0, min(n, len(p)))
+	short, lead := reads(n) < need, nulLead(p)
+	st.capped = short && len(p)-n > lead
+	if short {
+		return min(n, len(p)-lead)
+	}
+	return n
+}
+
+// nulLead is how many bytes at the start of p are NULs as the decoded view
+// reads them: raw, or %00, %2500, &#0;, &#x0; (any number of zeros), \u0000
+// or \x00. They decode to nothing, so they may go out ahead of a hold.
+func nulLead(p []byte) int {
+	i := 0
+	for i < len(p) {
+		t := p[i:]
+		switch {
+		case t[0] == 0:
+			i++
+		case bytes.HasPrefix(t, []byte("%00")):
+			i += 3
+		case bytes.HasPrefix(t, []byte("%2500")):
+			i += 5
+		case bytes.HasPrefix(t, []byte(`\u0000`)):
+			i += 6
+		case bytes.HasPrefix(t, []byte(`\x00`)):
+			i += 4
+		case bytes.HasPrefix(t, []byte("&#")):
+			j := 2
+			if j < len(t) && t[j]|0x20 == 'x' {
+				j++
+			}
+			k := j
+			for k < len(t) && t[k] == '0' {
+				k++
+			}
+			if k == j || k >= len(t) || t[k] != ';' {
+				return i
+			}
+			i += k + 1
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func (st *stream) hasRun(d []byte) bool {
+	for _, r := range st.runs {
+		if bytes.Contains(d, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// tail keeps the end of what went out: enough that its decoded view holds at
+// least twice the longest value plus 8 characters, up to 1 MiB. NUL bytes are
+// dropped first; the decoded view drops them before anything else, so the
+// window means the same without them, and a run of NULs keeps it small.
+func (st *stream) tail(view []byte) []byte {
+	v := view[:0]
+	for len(view) > 0 { // drop NULs in place
+		i := bytes.IndexByte(view, 0)
+		if i < 0 {
+			v = append(v, view...)
+			break
+		}
+		v = append(v, view[:i]...)
+		view = view[i+1:]
+	}
+	enough := func(t []byte) bool { return utf8.RuneCount(decodedView(t)) >= st.need+8 }
+	w := len(v)
+	if w > 4*st.need {
+		if !enough(v[max(0, len(v)-maxWindow):]) {
+			w = maxWindow // even the most it may keep is not enough: keep the most
+		} else {
+			for w = 4 * st.need; w < len(v) && !enough(v[len(v)-w:]); w *= 2 {
+			}
+		}
+	}
+	w = min(w, len(v), maxWindow)
+	keep := v[len(v)-w:]
+	if cap(st.window) >= w {
+		return append(st.window[:0], keep...) // copy is a memmove: overlap is fine
+	}
+	return append(make([]byte, 0, 2*w+40<<10), keep...) // room for the next 32 KiB read
+}
+
+func isHex(c byte) bool { return c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'f' }

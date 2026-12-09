@@ -333,7 +333,7 @@ test('D8 a relay syncs every receipt to disk before the request leaves; a local 
   const d = mkdtempSync(join(tmpdir(), 'sti-cfg-')), p = join(d, 'c.json')
   for (const relay of [false, true]) {
     writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://r.example', relay, receipts: { path: join(d, `r-${relay}.jsonl`) }, keys: [] }))
-    assert.equal(fromConfig(p).receipts.sync, relay)
+    assert.equal(fromConfig(p, {}).receipts.sync, relay)   // no upstream: an environment with no TLS settings (7.7)
   }
 })
 
@@ -407,4 +407,13 @@ test('D14 a header that rewrites the path upstream (X-Original-URL, X-Rewrite-UR
   const { rewritesPath } = await import('../gate.mjs')
   for (const n of ['X-Original-URL', 'x-rewrite-url', 'X_Original_URL', 'X-Original-URI', 'X-Forwarded-Uri', 'X-Envoy-Original-Path', 'URL', 'path']) assert.ok(rewritesPath([[n, '/x']]), `${n} passed`)
   for (const n of ['X-Urls', 'X-Pathway', 'X-Request-Id', 'Content-Type', 'Authorization']) assert.ok(!rewritesPath([[n, '/x']]), `${n} refused`)
+})
+
+test('D15 a GitHub token\'s expires_at is RFC 3339 or the answer gives no token (the Go fuzz found T0:00:00Z read two ways)', async () => {
+  const { tokenOf } = await import('../mint.mjs')
+  const m = { kind: 'github_app' }, now = 1793275200 - 600
+  truthy(tokenOf(m, { token: 'ghs_1', expires_at: '2026-10-29T12:00:00Z' }, now)?.life === 600, 'RFC 3339 read')
+  truthy(tokenOf(m, { token: 'ghs_1', expires_at: '2026-10-29T12:00:00.5+02:00' }, now)?.token === 'ghs_1', 'an offset and a fraction read')
+  for (const at of ['2026-10-29', '2026-10-29T0:00:00Z', '2026-10-29 12:00:00Z', 'Oct 29 2026', '2026-10-29T12:00Z', '2026-10-29t12:00:00z', '+002026-10-29T12:00:00Z'])
+    truthy(tokenOf(m, { token: 'ghs_1', expires_at: at }, now) === null, `read ${at}`)
 })

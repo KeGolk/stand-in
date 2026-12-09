@@ -15,10 +15,11 @@ is next and what waits for Ivan.
 - `poc/`: the reference swap point, plain Node 22, no dependencies. HTTP binding `standin-gate.mjs`, MCP `mcp.mjs`,
   run binding `standin-run.mjs`; tests in `poc/test`, `bench.mjs`, `leakcheck.sh`.
 - `impl-go/`: a second swap point, clean-room Go from the spec alone, standard library only. `REPORT.md` has every
-  round. Builds for Linux, macOS and Windows.
+  round. Builds for Linux, macOS and Windows. The code is the package `impl-go/swappoint` (tests and fuzz targets too);
+  `impl-go/main.go` only starts it, so a product can build on the package.
 - `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
   HTTP (59 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
-  fuzz targets, `selftest.sh` mutants (126).
+  fuzz targets, `selftest.sh` mutants (127).
 - `check.sh`: every check the status table rests on, one run, one log.
 
 ## Commands
@@ -28,11 +29,11 @@ Needs Node 22, Go 1.24 or newer, and bash 5 (macOS ships bash 3.2: `brew install
 ```
 ./check.sh                                   # everything (about an hour on a 4-core VM; faster on an M-series Mac)
 ./check.sh --quick                           # without the mutant selftest
-(cd poc && npm test)                         # 114 reference tests
+(cd poc && npm test)                         # 118 reference tests
 (cd impl-go && go test ./...)                # Go tests
 (cd conformance && node run.mjs --only C38,C40 -- node ../poc/standin-gate.mjs --config {config})
 (cd conformance && node run.mjs --only C38 -- ../impl-go/standin-go --http --config {config})
-(cd poc && node bench.mjs); (cd impl-go && go test -run '^$' -bench .)
+(cd poc && node bench.mjs); (cd impl-go && go test -run '^$' -bench . ./swappoint)
 ```
 
 The check writes its log to `$STI_CHECK_DIR` (default `~/.cache/hushporter-repo`). Run one check at a time: the

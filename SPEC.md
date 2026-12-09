@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 59/59, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 59/59, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 126 of 126 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 127 of 127 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-12-08 before PR 65 (`79d9819`) by installed 0.5.0-rc.3 (`df66d36`, installed 2026-12-08): HTTP 59/59, MCP 8/8, run binding 10/10. The C38 and C40 assertion checks of PR 65 are queued for 0.5.0-rc.4 (section 12) |
@@ -258,7 +258,8 @@ least 60 more seconds by its clock; one mint serves every request until then, an
 under way wait for it, so concurrent requests make one mint. Before the token request goes out the swap point writes a
 receipt line `{"decision": "mint", "of": M, "name": NAME, "host": TOKEN_HOST}` (`of` the forward it is minting for). An
 answer that is not 2xx, not JSON in valid UTF-8, or without a token of 1 to 4096 printable ASCII characters (`expires_in` a
-positive integer, `expires_at` a date, when present) fails the mint: the request gets 502 `upstream` and nothing
+positive integer, `expires_at` an RFC 3339 date and time such as `2026-10-29T12:00:00Z`, when present: a date alone or a one-digit
+hour is not one) fails the mint: the request gets 502 `upstream` and nothing
 reaches the upstream. The minted token, and a refresh token the endpoint rotates in, are held in memory only, are
 secrets like the value from then on (the scrub of 7.5 covers each, under the key's name, as do receipts and logs), and
 the swap point SHOULD keep the last eight of each in its scrub after they are replaced. A rotated refresh token
@@ -811,7 +812,20 @@ certificate or a TLS setting from its environment or from any file the agent can
 point's connection at a proxy it controls, or make it trust a CA it made, reads the value off the wire. A system-wide
 proxy setting the user made is the user's choice; one the agent could have made is not. The harness's plain-HTTP
 upstream (section 11.1) is the only exception, under `test_control`. The suite cannot test this clause over HTTP;
-a swap point states how it meets it (Hushporter: section 12).
+a swap point states how it meets it (Hushporter: section 12; the Go swap point and the reference: below).
+
+With no `upstream` in its config, the Go swap point and the reference reach the real hosts. Both stop their start
+while the environment sets a variable their runtime reads a trust root, a proxy or a TLS setting from: the Go swap
+point `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; the reference those two and `NODE_OPTIONS`,
+`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_ENV_PROXY`, `NODE_USE_SYSTEM_CA` and
+`OPENSSL_CONF`. Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
+certificate) and checks the certificate for that host against the first system bundle that only root can change:
+the file, every directory above it and any link on the way belong to root and are not writable by group or others.
+On macOS and Windows, whose verifiers also trust roots a user-level process can add, it offers only the harness
+upstream so far. The reference uses fetch with Node's built-in roots. A launcher (systemd, a LaunchAgent) gives the
+swap point a clean environment. The case is not far-fetched: the cloud container these tests ran in sets
+`NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS` and `SSL_CERT_FILE` for its own TLS-reading proxy, and a swap point started
+there and taking them would have trusted that proxy with every value.
 
 ### 7.8 Run binding (exposure E2)
 
@@ -1126,8 +1140,9 @@ kind and a JWT one naming its audience and subject: the token request each kind 
 checked with the public key and its claims, `sub` and a fresh `jti` among them, the Cloudflare body), the minted token in the site, one mint for two requests, a mint receipt line before its token
 request, the manifest showing only the kind, and neither value nor token reaching the agent; C39 a token minted again
 after its life, a rotated refresh token used for the next mint and scrubbed, a token under a minute from expiry
-minted again per request, and five requests at once sharing one mint; C40 six bad token answers (401, not JSON, no
-token, a token with a line break or a space, a redirect) each 502 `upstream` with nothing at the API or the redirect
+minted again per request, and five requests at once sharing one mint; C40 eight bad token answers (401, not JSON, no
+token, a token with a line break or a space, a redirect, a GitHub `expires_at` that is a date alone or has a
+one-digit hour) each 502 `upstream` with nothing at the API or the redirect
 target, and twenty-one bad mint policies that stop the start (an audience or subject on a kind with no assertion, an audience
 that is `http`, has a query, fragment or userinfo, a subject that is empty or holds a space among them); C41 a key with `body_handles` `"pass"`: a body holding
 its own handle and another key's goes out byte for byte with the value only in the site and `"body_handles": 2` on
@@ -1283,7 +1298,7 @@ combined pattern under V8's 20 KB limit keep it flat in the number of keys.
 us). The Go swap point had not: since round 3 its stream scrub tried all 42 shapes at every byte a shape could start
 with, so 1 MB of plain words took 140 ms instead of 4 to 5. Its shapes are now indexed by first byte with the second
 byte checked inline, as the reference groups its pattern by first character: 11.8 ms with 1 key, 33.9 ms with 50,
-65.8 ms on escape-dense JSON with 50 (`go test -bench Stream1MB` in `impl-go`).
+65.8 ms on escape-dense JSON with 50 (`go test -bench Stream1MB ./swappoint` in `impl-go`).
 
 ## 16. Review log
 
@@ -1862,6 +1877,22 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   it should be (section 15), now fixed, with `TestShapeScanCost` failing first and `TestShapeIndexSameAsLinear`
   proving the index finds what the old scan found. HTTP 59 of 59, MCP 8 of 8, run binding 10
   of 10 and 126 of 126 mutants on both.
+- 2026-12-09: the first step of the Linux plan. The Go swap point is now the package `impl-go/swappoint`, with
+  `impl-go/main.go` only starting it, so a product can build on it (no behaviour change; the full check passed on
+  the split alone). Real egress (7.7) in both implementations: with no `upstream`, the Go swap point dials the named
+  host over TLS against root-owned system roots, and both refuse to start while their runtime's trust, proxy or TLS
+  variables are set (list in 7.7). The Go tests (`realegress_test.go`: the named host gets the request and the value;
+  a certificate for another host, an untrusted CA and a host answering in the clear get nothing; a proxy in the
+  environment gets nothing; each variable stops the start) failed first on `3594d5f`, which refused any config
+  without `upstream`; removing the certificate check, pinning the name or dropping TLS each makes them fail. The
+  reference's `test/realegress.mjs` failed first too: with no `upstream` its HTTP binding crashed, and its MCP
+  binding and token requests went out with fetch taking `NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED`
+  from the environment. The suite cannot reach a start-up refusal over HTTP, so there is no new case or mutant.
+  The check on the package split found a gap with the Go fuzz target `FuzzTokenOf`: a GitHub token answer with
+  `expires_at` `0000-10-01T0:00:00Z` (a one-digit hour) was a token to Go's `time.Parse` and none to `Date.parse`,
+  which in turn read a date alone (`2099-01-01`) and other layouts Go refuses. Both now take RFC 3339 and nothing
+  else (5.2). C40 gained both answers and failed first on both implementations, one each; the reference's D15 and the
+  saved fuzz input failed first too; mutant `mint-rfc3339` (127) takes the check out of the reference.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes

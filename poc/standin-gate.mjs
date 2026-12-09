@@ -10,7 +10,9 @@ import { serve } from './server.mjs'
 const at = process.argv.indexOf('--config')
 if (at < 0) { console.error('usage: standin-gate.mjs --config FILE'); process.exit(2) }
 
-const { cfg, gate, receipts, setNow, clock } = fromConfig(process.argv[at + 1])
+let built
+try { built = fromConfig(process.argv[at + 1]) } catch (e) { console.error(`stand-in: refusing to start: ${e.message}`); process.exit(2) }
+const { cfg, gate, receipts, setNow, clock } = built
 
 const json = (send, status, o) => send(status, { 'content-type': 'application/json' }, JSON.stringify(o))
 function control(req, body, send) {
@@ -28,6 +30,7 @@ function control(req, body, send) {
   }
 }
 
-const upstream = cfg.upstream.replace(/\/$/, '')
-const server = await serve(gate, { dial: origin => `${upstream}/${new URL(origin).host}`, relay: !!cfg.relay, control: cfg.test_control ? control : null, port: cfg.listen?.port ?? 0 })
+// No upstream: the real hosts (section 7.7).
+const upstream = cfg.upstream?.replace(/\/$/, '')
+const server = await serve(gate, { dial: upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o, relay: !!cfg.relay, control: cfg.test_control ? control : null, port: cfg.listen?.port ?? 0 })
 console.log(`listening http://127.0.0.1:${server.address().port}`)
