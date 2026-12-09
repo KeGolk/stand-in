@@ -1001,8 +1001,8 @@ section says what one may cover and what the swap point does with its answers.
   `always_ask: true` (`approval-denied`). The receipt carries the id (section 9). It MUST NOT remember any answer
   for a key with `always_ask: true`, a person's own included.
 
-A wider local mode that also changes the vault without a card is outside this protocol: an implementation that has
-one MUST NOT call it a pass, and MUST show the user that it is outside Stand-in.
+Vault changes without a card are outside this protocol; an implementation that offers them MUST label them as
+outside Stand-in. The cards such a mode answers at the swap point still follow this section exactly.
 
 ## 9. Receipts
 
@@ -1962,7 +1962,8 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   `approval` `writes` or `each` (with `none` there is no card, so the mark promised nothing) and no answer for such
   a key is remembered, a person's included; 8.2 also says that every local agent is the consumer `local`, so a local
   pass is bound to one swap point session, and that the approver counts receipt lines with a `code` for the bound
-  consumer. C47 gained both checks and failed first on both implementations; mutants `always-remembered` and
+  consumer, and that vault changes without a card (Hushporter's "full pass") are outside Stand-in and labelled so.
+  C47 gained both checks and failed first on both implementations; mutants `always-remembered` and
   `always-none`. 132 of 132 mutants caught; HTTP 60 of 60 on both.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
