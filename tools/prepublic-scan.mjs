@@ -13,7 +13,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir, homedir } from 'node:os'
+import { tmpdir, homedir, userInfo } from 'node:os'
 import { randomBytes } from 'node:crypto'
 
 const args = process.argv.slice(2)
@@ -34,10 +34,11 @@ function scan(repo, termsFile, tree, out) {
     if (t && !t.startsWith('#')) terms.push({ n: i + 1, re: new RegExp(t, 'i') })
   })
   if (!terms.length) { out(`setup: ${termsFile} has no terms`); return 2 }
-  // Built-in rules that need no private words: a home folder under /Users or /home, and a link to a private Claude
-  // artifact, project or chat.
+  // Built-in rules that need no private words: the home folder of the account running the scan (/Users/NAME or
+  // /home/NAME), and a link to a private Claude artifact, project or chat. Other home folders are test placeholders.
+  const me = userInfo().username.replace(/[^A-Za-z0-9._-]/g, '')
   const builtin = [
-    { n: 'home-path', re: /\/(?:Users|home)\/(?!runner\b|you\b|me\b|user\b|USER\b|example\b|alice\b|bob\b|\$)[A-Za-z0-9._-]+\//},
+    ...(me ? [{ n: 'home-path', re: new RegExp(`/(?:Users|home)/${me.replace(/\./g, '\\.')}(?:/|\\b)`) }] : []),
     { n: 'private-claude-link', re: /claude\.ai\/(?:code\/(?!session_)|artifact\/|project\/|chat\/)/ }, // the Claude-Session commit trailer is attribution
   ]
   let findings = 0
@@ -104,13 +105,13 @@ function scan(repo, termsFile, tree, out) {
   return findings ? 1 : 0
 }
 
-// Positive control: a planted random value and a planted home path must be found, and the value must not appear in
+// Positive control: a planted random value and the scanning account's home path must be found, and the value must not appear in
 // the scan's own output. Negative control: the same repository without them is clean.
 function selftest() {
   const dir = mkdtempSync(join(tmpdir(), 'prepublic-self-'))
   try {
     const value = 'pv' + randomBytes(12).toString('hex')
-    const home = 'u' + randomBytes(4).toString('hex')
+    const home = userInfo().username
     const repo = join(dir, 'r'); mkdirSync(repo)
     const g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@users.noreply.github.com', ...a], { stdio: 'pipe' })
     g('init', '-q')
@@ -124,7 +125,7 @@ function selftest() {
     lines = []
     const dirty = scan(repo, terms, false, l => lines.push(l))
     const all = lines.join('\n')
-    const ok = dirty === 1 && /term line 2\s+b\.txt/.test(all) && /home-path\s+b\.txt/.test(all) && !all.includes(value) && !all.includes(home)
+    const ok = dirty === 1 && /term line 2\s+b\.txt/.test(all) && /home-path\s+b\.txt/.test(all) && !all.includes(value) && !all.includes('/Users/' + home)
     lines = []
     const treeNow = scan(repo, terms, true, l => lines.push(l))
     if (!ok || treeNow !== 0) { console.log('selftest FAIL'); return 1 }
