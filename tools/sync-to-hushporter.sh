@@ -2,7 +2,7 @@
 # Copy this repository's protocol files into a Hushporter checkout's protocol/ folder, so its daily review and
 # GateCore run the same suite. Keeps Hushporter's own protocol/README.md. Commit there with only those paths.
 #
-#   tools/sync-to-hushporter.sh ~/Projects/personal/hushporter
+#   tools/sync-to-hushporter.sh ../hushporter
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 dest=${1:?usage: tools/sync-to-hushporter.sh HUSHPORTER_CHECKOUT}

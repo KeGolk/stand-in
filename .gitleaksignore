@@ -1,0 +1,6 @@
+# Each line pins one commit, file, rule and line, so nothing else is exempt. Checked 2026-12-09; no value is real.
+# Case C33: the RFC 6455 sample Sec-WebSocket-Key nonce, not a credential.
+1f0ae40562e29727f0c70e0f65093741ac0896c2:conformance/cases.mjs:generic-api-key:647
+# The same nonce in the files of HEAD (gitleaks dir, used by tools/prepublic-scan.mjs --tree). Move the line number
+# with the case if cases.mjs changes above it.
+conformance/cases.mjs:generic-api-key:747
