@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 130 of 130 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 132 of 132 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-12-08 before PR 65 (`79d9819`) by installed 0.5.0-rc.3 (`df66d36`, installed 2026-12-08): HTTP 59/59, MCP 8/8, run binding 10/10. The C38 and C40 assertion checks of PR 65 are queued for 0.5.0-rc.4 (section 12) |
@@ -984,17 +984,22 @@ section says what one may cover and what the swap point does with its answers.
 
 - A pass covers only what the key's policy already allows; it never widens a key, a site or a limit (G10).
 - It belongs to one swap point session and one consumer: the first it answers for. Another consumer, or the same
-  consumer through a new swap point, gets the card.
+  consumer through a new swap point, gets the card. Every local agent is the consumer `local` (section 9), so for
+  local requests a pass is bound to one swap point session in effect; a per-session consumer id (1.1) would narrow it.
 - It never covers a key whose policy has `always_ask: true`. The user sets that mark, with verification both ways,
-  and not while a pass runs.
+  and not while a pass runs. The mark needs `approval` `writes` or `each`; with `none` (or none given) there is no
+  card to ask on, and the key stops the start. With `writes` it applies to the write cards only.
 - Reads (GET and HEAD) for at most 4 hours. Writes only when the user chose them at the start, and for at most the
   first hour.
 - It ends on the first of: the user ending it, lock or sleep, its end time, its budget, and the third refusal of a
-  request from the consumer it is bound to. When the swap point ends, the pass ends.
+  request from the consumer it is bound to: the approver counts receipt lines with a `code` for the bound consumer
+  since the pass began. A target outside the route (404, no receipt) and an upstream's own answer are not refusals.
+  When the swap point ends, the pass ends.
 - An answer from a pass carries `pass`, the pass id: 16 lowercase hex characters, in an unsigned answer only. The
   swap point MUST treat an answer with any other `pass` as having none, MUST NOT remember an answer that carries one
   (whatever `remember` says), so a pass that has ended stops the next request, and MUST refuse one for a key with
-  `always_ask: true` (`approval-denied`). The receipt carries the id (section 9).
+  `always_ask: true` (`approval-denied`). The receipt carries the id (section 9). It MUST NOT remember any answer
+  for a key with `always_ask: true`, a person's own included.
 
 A wider local mode that also changes the vault without a card is outside this protocol: an implementation that has
 one MUST NOT call it a pass, and MUST show the user that it is outside Stand-in.
@@ -1190,7 +1195,9 @@ header `Connection` names, a second handle in one, and the site's own header nam
 `deflate` decoded and scrubbed, and in `zstd`, `br`, `x-br`, `gzip` and a no-break space, `gzip, gzip`, `gzip,
 identity` and two headers (`identity`, then `zstd`) withheld, the value readable after no decompression; C47 a pass
 answer: its id in the receipt, never remembered, so the next request asks again, a malformed id not written, and
-refused `approval-denied` for an `always_ask` key that a person's answer approves; R4 targets
+refused `approval-denied` for an `always_ask` key that a person's answer approves; a person's answer for that key
+with `remember` not remembered; `always_ask` with no `approval` or `none` stopping the start, with `writes` or
+`each` starting; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1951,7 +1958,12 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   the receipt, any other is ignored, such an answer is never remembered (so a pass ended at the approver stops the
   next request), and one for an `always_ask` key is refused `approval-denied`. C47 failed first on both
   implementations (each refused to start on the unknown `always_ask`); mutants `pass-remembered`, `pass-always` and
-  `pass-format` take each check out of the reference. 130 of 130 mutants caught; HTTP 60 of 60 on both.
+  `pass-format` take each check out of the reference. Then, agreed with the hardening thread: `always_ask` needs
+  `approval` `writes` or `each` (with `none` there is no card, so the mark promised nothing) and no answer for such
+  a key is remembered, a person's included; 8.2 also says that every local agent is the consumer `local`, so a local
+  pass is bound to one swap point session, and that the approver counts receipt lines with a `code` for the bound
+  consumer. C47 gained both checks and failed first on both implementations; mutants `always-remembered` and
+  `always-none`. 132 of 132 mutants caught; HTTP 60 of 60 on both.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes

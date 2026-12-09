@@ -159,9 +159,11 @@ mutate run-git-global    runner.mjs 's/      GIT_CONFIG_GLOBAL: \x27\/dev\/null\
 mutate run-git-prefix    runner.mjs 's/names\.some\(n => n\.startsWith\(m\[1\]\)\)/names.includes(m[1])/'
 mutate run-git-cluster   runner.mjs 's/ \|\| \/\^-\[\^-\]\*\[cu\]\/\.test\(a\)//'
 suite=mcp
-mutate pass-remembered   gate.mjs   's/ && answer\.remember > 0 && !pass\)/ \&\& answer.remember > 0)/'
+mutate pass-remembered   gate.mjs   's/ && answer\.remember > 0 && !pass && !alwaysAsk\)/ \&\& answer.remember > 0 \&\& !alwaysAsk)/'
 mutate pass-always       gate.mjs   's/    if \(pass && alwaysAsk\) return [^\n]*\n//'
 mutate pass-format       gate.mjs   's/\/\^\[0-9a-f\]\{16\}\$\/\.test\(answer\.pass\)/true/'
+mutate always-remembered gate.mjs   's/ && !pass && !alwaysAsk\)/ \&\& !pass)/'
+mutate always-none       gate.mjs   's/  if \(k\.always_ask === true && \(k\.approval \?\? \x27none\x27\) === \x27none\x27\) throw [^\n]*\n//'
 mutate mcp-hop           mcp.mjs    's/headers: hop\.headers, /headers, /; s/, upgrade: hop\.upgrade \}/ }/'
 wait
 cat "$work"/r* 

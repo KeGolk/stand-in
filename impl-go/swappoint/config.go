@@ -672,6 +672,11 @@ func parseKey(m map[string]any) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
+	// With no card to show (approval none) "always ask" would promise what it
+	// cannot keep (section 8.2).
+	if k.AlwaysAsk && d.Approval == 0 {
+		return nil, errors.New("always_ask needs approval writes or each")
+	}
 	d.Identifier = name
 	k.Policy = d
 	return k, nil

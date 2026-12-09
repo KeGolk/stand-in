@@ -168,6 +168,8 @@ function keyPolicy(k) {
   if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
   // `always_ask` (section 8.2): the user marked the key so that no pass answer approves it.
   if (k.always_ask !== undefined && typeof k.always_ask !== 'boolean') throw new Error(`${k.name}: always_ask is true or false`)
+  // With no card to show (approval none) the mark would promise what it cannot keep.
+  if (k.always_ask === true && (k.approval ?? 'none') === 'none') throw new Error(`${k.name}: always_ask needs approval writes or each`)
   // `withhold_fields` (section 7.5) is the key's own: names of JSON fields whose values its responses never show.
   if (k.withhold_fields !== undefined && !(Array.isArray(k.withhold_fields) && k.withhold_fields.length >= 1 && k.withhold_fields.length <= 64 && k.withhold_fields.every(f => typeof f === 'string' && FIELD_NAME.test(f)))) throw new Error(`${k.name}: withhold_fields is 1 to 64 field names`)
   // `body_handles` (section 7.4) is the key's own too: whether a request using it may carry handles in its body.
@@ -420,12 +422,13 @@ export class Gate {
     if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
     // Section 8.2: an unsigned answer may name the pass (16 lowercase hex digits) that gave it. A pass never approves
     // an "always ask" key, and its answer is never remembered, so a pass revoked at the approver stops the next request.
+    // No answer for an "always ask" key is remembered either.
     const pass = !answer.jws && typeof answer.pass === 'string' && /^[0-9a-f]{16}$/.test(answer.pass) ? answer.pass : undefined
     if (pass && alwaysAsk) return this.#refuse('approval-denied', 'a pass cannot approve a key marked always ask', ctx)
     if (pass) ctx.pass = pass
     // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
     if (answer.jws) ctx.approval = answer.jws
-    if (SAFE.has(method) && answer.remember > 0 && !pass) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+    if (SAFE.has(method) && answer.remember > 0 && !pass && !alwaysAsk) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
     return null
   }
 

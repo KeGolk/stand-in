@@ -167,13 +167,14 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 		return refuse("approval-denied", "the approver said no")
 	}
 	// A pass never approves an "always ask" key, and its answer is never
-	// remembered: a pass revoked at the approver stops the next request.
+	// remembered: a pass revoked at the approver stops the next request. No
+	// answer for an "always ask" key is remembered either.
 	if pass != "" && d.key.AlwaysAsk {
 		return refuse("approval-denied", "a pass cannot approve a key marked always ask")
 	}
 	d.approved = digest
 	d.pass = pass
-	if read && hasRemember && remember > 0 && pass == "" {
+	if read && hasRemember && remember > 0 && pass == "" && !d.key.AlwaysAsk {
 		if remember > 3600 {
 			remember = 3600
 		}

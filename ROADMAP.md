@@ -6,7 +6,7 @@ rest can go ahead, each through the usual loop (fails first, both implementation
 ## Where it stands
 
 - 1.0 release candidate. Every condition in SPEC section 0 is met: both implementations conform (HTTP 60/60, MCP 8/8,
-  run binding 10/10), 0 differences in differential fuzzing, 130 of 130 mutants caught, leak check clean with its
+  run binding 10/10), 0 differences in differential fuzzing, 132 of 132 mutants caught, leak check clean with its
   positive control, Hushporter's installed gate passes.
 - Own private repository since 2026-12-08, Apache-2.0, full history from Hushporter's `protocol/`.
 - Research up to 2026-12-08 (SPEC section 2, review doc [redacted-draft-note]): nothing

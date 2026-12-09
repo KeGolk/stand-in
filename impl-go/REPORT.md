@@ -458,3 +458,5 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   detail with it is refused). `approve` takes an unsigned answer's `pass` when it is 16 lowercase hex digits
   (`passIDRe`), refuses it for an `always_ask` key (`approval-denied`), never remembers such an answer, and the
   receipt carries it (`rcpt.pass`). C47 failed first here: the config with `always_ask` was refused at start.
+- Then: `parseKey` refuses `always_ask` with approval none, and `approve` never remembers an answer for an
+  `always_ask` key. C47's two new checks failed first here too.
