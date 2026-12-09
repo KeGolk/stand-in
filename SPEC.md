@@ -1300,6 +1300,11 @@ with, so 1 MB of plain words took 140 ms instead of 4 to 5. Its shapes are now i
 byte checked inline, as the reference groups its pattern by first character: 11.8 ms with 1 key, 33.9 ms with 50,
 65.8 ms on escape-dense JSON with 50 (`go test -bench Stream1MB ./swappoint` in `impl-go`).
 
+2026-12-09, same machine, medians of four alternating runs of the old and new test binaries (the VM was noisy, so
+single runs move by a third): the Go stream scrub no longer grows with keys. 1 key 14.3 ms before and 14.4 after, 10
+keys 22 and 18.4, 50 keys 44 and 21.7, escape-dense JSON with 50 keys 96 and 27.6. A bit set over the hash of each
+form's first four bytes skips most places, and the values are searched in one pass instead of one per value.
+
 ## 16. Review log
 
 ### 16.1 First review (0.1, commit ddeac59)
@@ -1897,6 +1902,23 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   harness config's shape with nothing secret in it, values and the receipt key from the product's vault, every
   receipt synced (section 9 allows a local swap point not to; a product does anyway), harness members refused. It is
   product API, like Hushporter's own configuration, outside the suites.
+- 2026-12-09, daily review: full check green on main `72b4f4e` before the change. Advisories: Go 1.27.4 and 1.26.11
+  (10 November, net/http among others) are the newest; nothing since. The products build with 1.27.4; the cloud
+  check still runs Go 1.24, past support (ROADMAP item 6). Node announced releases for 22.x, 24.x and 26.x on or
+  after 9 December, highest severity HIGH, details not out when this was read; the next review reads them. Two
+  agent tools leaked credentials this month: mcp-proxy before 0.13.3 (CVE-2026-144950) wrote upstream headers, URL
+  userinfo and query strings to its INFO log, and pydantic-ai 2.57 to 2.59 (CVE-2026-142788) sent a credential in
+  the last path segment of an MCP server URL to the chat frontend. Neither is a new class here: a value only ever
+  sits in a forwarded request (never in a URL the consumer sees, a log, a receipt or an error), and the leak check
+  plants values in query sites and Basic userinfo and reads every log, receipt and answer. Changed: ROADMAP item 5,
+  the Go scrub with many keys. Each place in a body was compared with every form that starts with its byte (about
+  40 forms a key), and the decoded view was searched once per value, so 50 keys cost about three times one. Now a
+  bit set over a hash of the first four bytes (every form is 8 bytes or more) passes over most places without a
+  comparison, and the values are found in one pass the same way (`valueIndex`; four values or fewer are still
+  looked for one by one, which is faster). `TestScrubKeyCost` (50 keys no more than 1.6 times one key) failed first
+  at 2.7; `TestFormFilterSameAsLinear` and `TestValueIndexSameAsContains` check the result against the old search.
+  No behaviour change, so no case or mutant; the differential fuzz and the Go fuzz targets against the reference
+  cover the scrub. Section 15 has the numbers.
 - 2026-12-08, last: Hushporter 0.5.0-rc.3 installed on the Mac at `df66d36`; it passes the suite as it stood before
   PR 65 (59, 8, 10). C38 and C40 wait for 0.5.0-rc.4. Sections 0 and 12 say so.
 - 2026-12-01, later: Hushporter 0.5.0-rc.2 installed on the Mac at `9166a53`, with this day's C32 port; it passes

@@ -432,3 +432,22 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   and `Close` run it. `product_test.go` covers each refusal, the vault's value reaching the host, and a log that
   cannot sync (`/dev/null`) stopping the request; each fails with its check taken out.
 
+
+## Twenty-seventh round (2026-12-09, daily review, SPEC 15 and 16.15)
+
+- The stream scrub compared each place in a body with every form that starts with its byte, and `leaks` searched
+  the decoded view once per value, so 50 keys cost about three times one key. `replaceTo` now checks a bit set over
+  `quadHash` (the first four bytes; every form is 8 bytes or more) before comparing, when more than two forms
+  start with the byte, and `valueIndex` finds any value in one pass the same way (four values or fewer are still
+  searched one by one). No behaviour change.
+- `TestScrubKeyCost` (50 keys at most 1.6 times 1 key, best of three) failed first at 2.7.
+  `TestFormFilterSameAsLinear` compares the scrub with the old search on text with every form planted, whole and
+  one byte short, cased and lowercased; `TestValueIndexSameAsContains` compares `valueIndex` with `bytes.Contains`
+  for many values, a few, and short ones.
+
+| Benchmark (median of four, noisy VM) | Before | After |
+| --- | --- | --- |
+| Stream scrub 1 MB, 1 key | 14.3 ms | 14.4 ms |
+| Stream scrub 1 MB, 10 keys | 22 ms | 18.4 ms |
+| Stream scrub 1 MB, 50 keys | 44 ms | 21.7 ms |
+| Stream scrub 1 MB escape-dense JSON, 50 keys | 96 ms | 27.6 ms |
