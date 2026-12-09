@@ -27,8 +27,7 @@ rest can go ahead, each through the usual loop (fails first, both implementation
      two agents on one machine are told apart.
    - HMAC request signing profiles, one per real provider, added when a real key needs one.
    - A receipt export for the IETF AUDIT work (SCITT), once that group fixes its record shape.
-5. Go scrub with many keys: 33.9 ms per MB with 50 keys against the reference's 13.9 (one combined pattern there).
-   Match all keys and forms in one pass in Go as well; failing first with a timing test like `TestShapeScanCost`.
+5. Done 2026-12-09: the Go scrub no longer grows with keys (50 keys 21.7 ms per MB, 1 key 14.4; SPEC section 15).
 6. Build anything that ships with a supported Go (1.26 or 1.27 as of December 2026; the cloud containers have 1.24,
    which is past support). `go.mod` stays at the minimum the code needs.
 7. A deployable swap point (2 to 4 weeks of agent work, worth it only if people outside the Mac want it): turn

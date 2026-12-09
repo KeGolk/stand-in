@@ -189,8 +189,10 @@ func holdsPrivateKey(b []byte) bool {
 type Scrubber struct {
 	forms   []form
 	byFirst [256][]int
+	quad    [1 << 16 / 64]uint64 // a bit for the hash of each form's first four bytes
 	maxLen  int
 	values  [][]byte
+	vals    valueIndex
 	names   []string
 	lower   *Scrubber // every form and value lowercased, for header names
 	fold    bool      // this is the lowercase set: compare in any case
@@ -354,10 +356,78 @@ func buildScrubber(all []form, values [][]byte, names []string) *Scrubber {
 	sort.SliceStable(sc.forms, func(i, j int) bool { return len(sc.forms[i].b) > len(sc.forms[j].b) })
 	for i, f := range sc.forms {
 		sc.byFirst[f.b[0]] = append(sc.byFirst[f.b[0]], i)
+		h := quadHash(f.b)
+		sc.quad[h>>6] |= 1 << (h & 63)
 		sc.maxLen = max(sc.maxLen, len(f.b))
 	}
 	sc.maxLen = max(sc.maxLen, shapeMax)
+	sc.vals = newValueIndex(values)
 	return sc
+}
+
+// valueIndex finds any of a set of values in text in one pass, as the forms
+// are found: a value of four bytes or more is compared only where the hash of
+// the next four bytes is one a value starts with. Shorter ones, and all of them
+// when there are only a few, are looked for one by one, which is faster then.
+type valueIndex struct {
+	quad    [1 << 16 / 64]uint64
+	byFirst [256][][]byte
+	short   [][]byte
+	long    int
+}
+
+func newValueIndex(values [][]byte) valueIndex {
+	var vi valueIndex
+	for _, v := range values {
+		if len(v) < 4 {
+			vi.short = append(vi.short, v)
+			continue
+		}
+		h := quadHash(v)
+		vi.quad[h>>6] |= 1 << (h & 63)
+		vi.byFirst[v[0]] = append(vi.byFirst[v[0]], v)
+		vi.long++
+	}
+	if vi.long <= fewValues {
+		for _, v := range values {
+			if len(v) >= 4 {
+				vi.short = append(vi.short, v)
+			}
+		}
+		vi.long = 0
+	}
+	return vi
+}
+
+const fewValues = 4
+
+func (vi *valueIndex) in(text []byte) bool {
+	for _, v := range vi.short {
+		if bytes.Contains(text, v) {
+			return true
+		}
+	}
+	if vi.long == 0 {
+		return false
+	}
+	for i := 0; i+4 <= len(text); i++ {
+		if len(vi.byFirst[text[i]]) == 0 {
+			continue
+		}
+		if h := quadHash(text[i:]); vi.quad[h>>6]&(1<<(h&63)) != 0 {
+			for _, v := range vi.byFirst[text[i]] {
+				if bytes.HasPrefix(text[i:], v) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// quadHash folds the first four bytes of b into 16 bits.
+func quadHash(b []byte) uint32 {
+	return (uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24) * 2654435761 >> 16
 }
 
 // replace scrubs data. Unless final, it stops before the last maxLen-1 bytes,
@@ -379,10 +449,18 @@ func (sc *Scrubber) replaceTo(data []byte, limit int, fd *found) ([]byte, int) {
 	i, from := 0, 0
 	for i < limit {
 		var f *form
-		for _, fi := range sc.byFirst[data[i]] {
-			if bytes.HasPrefix(data[i:], sc.forms[fi].b) {
-				f = &sc.forms[fi]
-				break
+		// Every form is 8 bytes or more, so where several start with this
+		// byte, one can start here only when the hash of the next four bytes
+		// is one a form has: most places are passed over without comparing a
+		// form, however many keys there are.
+		if bucket := sc.byFirst[data[i]]; len(bucket) > 0 && i+4 <= len(data) {
+			if h := quadHash(data[i:]); len(bucket) < 3 || sc.quad[h>>6]&(1<<(h&63)) != 0 {
+				for _, fi := range bucket {
+					if bytes.HasPrefix(data[i:], sc.forms[fi].b) {
+						f = &sc.forms[fi]
+						break
+					}
+				}
 			}
 		}
 		if f != nil {
@@ -585,10 +663,8 @@ func paddedEntity(b []byte) bool {
 // leaks says whether any value is readable in text or in its decoded view, or
 // the text or its first decoding round holds a zero-padded entity.
 func (sc *Scrubber) leaks(text []byte) bool {
-	for _, v := range sc.values {
-		if bytes.Contains(text, v) {
-			return true
-		}
+	if sc.vals.in(text) {
+		return true
 	}
 	if !sc.fold && holdsPrivateKey(text) {
 		return true
@@ -605,10 +681,8 @@ func (sc *Scrubber) leaks(text []byte) bool {
 		if sc.fold {
 			dv = lowerASCII(dv)
 		}
-		for _, v := range sc.values {
-			if bytes.Contains(dv, v) {
-				return true
-			}
+		if sc.vals.in(dv) {
+			return true
 		}
 	}
 	return false
