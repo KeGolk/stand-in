@@ -539,7 +539,12 @@ with `isError: true` whose `structuredContent` is the section 7.6 problem object
 own (`unknown-key`) with the same type prefix. A URL that does not parse, is not `https`,
 or has userinfo or a fragment is `bad-host`; a URL that already holds the key's query parameter is `site-shape`.
 The consumer is `local`; `reason` is the agent's reason, cleaned as section 8 says. The reference speaks protocol
-version 2026-07-28 over stdio.
+version 2026-07-28 over stdio. Each modern request carries its version and client capabilities in `params._meta`.
+`server/discover` returns the supported revisions, server capabilities and, when supplied, the server identity.
+A client can send a tool request directly. A version mismatch is JSON-RPC `-32022` with the requested revision and
+the supported revisions. A legacy client can still negotiate its handshake revision with `initialize`. See the
+[MCP version rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) and
+[discovery result](https://modelcontextprotocol.io/specification/2026-07-28/server/discover).
 
 ### 7.4 Decision order
 

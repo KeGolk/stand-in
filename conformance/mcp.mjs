@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { Upstream, scratch, leaks, plant, sha, track } from './harness.mjs'
 import { signV4 } from '../poc/sigv4.mjs'
+import { checkDiscovery } from './mcp-discovery.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dash = process.argv.indexOf('--')
@@ -70,9 +71,11 @@ const call = (name, args) => rpc('tools/call', { name, arguments: args }).then(m
 class Failed extends Error {}
 const check = (c, msg) => { if (!c) throw new Failed(msg) }
 const cases = [
-  ['M1', 'initialize and tools/list name list_keys and http_request, with input schemas; JSON-RPC errors leave it answering', async () => {
-    const init = await rpc('initialize', { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'stand-in-conformance', version: '1' } })
+  ['M1', 'per-request discovery, legacy initialize and tools/list name list_keys and http_request, with input schemas; JSON-RPC errors leave it answering', async () => {
+    const supported = await checkDiscovery(rpc, check)
+    const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stand-in-conformance', version: '1' } })
     check(init.result?.capabilities?.tools, 'no tools capability')
+    check(supported.includes(init.result.protocolVersion) && init.result.protocolVersion <= '2025-11-25', 'initialize must negotiate a handshake-era revision')
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
     const tools = (await rpc('tools/list', {})).result?.tools ?? []
     for (const n of ['list_keys', 'http_request']) check(tools.some(t => t.name === n && t.inputSchema?.type === 'object'), `${n} missing or without a schema`)
