@@ -1339,6 +1339,25 @@ single runs move by a third): the Go stream scrub no longer grows with keys. 1 k
 keys 22 and 18.4, 50 keys 44 and 21.7, escape-dense JSON with 50 keys 96 and 27.6. A bit set over the hash of each
 form's first four bytes skips most places, and the values are searched in one pass instead of one per value.
 
+### macOS conformance, 2026-12-10
+
+On macOS 27.2.1 (arm64), the unmodified protocol implementations at `081f749` produced the following full-suite
+results on loopback, using Node 22.23.4 and Go 1.27.5.
+
+| Implementation | HTTP | MCP | CLI |
+| --- | ---: | ---: | ---: |
+| Node reference | 60/60 | 8/8 | 10/10 |
+| Go | 60/60 | 8/8 | 10/10 |
+
+All six transport runs reported zero leak hits and found their positive controls. The reference unit suite passed
+118/118. Go vet, Go package tests, the native build and all seven child-process cleanup checks passed. The separate
+planted-value check found zero hits in six agent files and found the value in the upstream control.
+
+Two test assumptions surfaced on this Mac. Syncing `/dev/null` succeeds here, so the receipt test now supplies a
+sync error directly and verifies that only the relay log requests a sync. C38 sampled the clock once before the
+first mint request. One GitHub App request arrived 88 seconds later, making a valid assertion appear to be issued
+in the future. C38 now checks each assertion at the time its mock token endpoint received the request.
+
 ## 16. Review log
 
 ### 16.1 First review (0.1, commit ddeac59)

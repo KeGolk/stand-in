@@ -39,6 +39,7 @@ export class Upstream {
   issued = []
   validRefresh = new Map()
   async #token(rec, q, s) {
+    rec.receivedAt = Date.now() / 1000
     const custom = this.answer?.(rec)
     if (custom?.delay) await new Promise(r => setTimeout(r, custom.delay))
     if (custom) { s.writeHead(custom.status ?? 200, { 'content-type': 'application/json', ...(custom.headers ?? {}) }); return s.end(custom.body ?? '') }

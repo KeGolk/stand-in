@@ -19,8 +19,10 @@ rest can go ahead, each through the usual loop (fails first, both implementation
    headers, refusal codes, receipt lines) only changes in a 2.0.
 2. Done 2026-12-08: the daily review runs on this repository (Ivan's choice), and Hushporter's `protocol/` is a
    copy kept by `tools/sync-to-hushporter.sh`.
-3. **Test on macOS.** The suites and `check.sh` were run on Linux. Run `./check.sh` once on the Mac, fix what differs
-   (shell tools, ports, paths), and note the Mac numbers next to SPEC section 15.
+3. **Finish the macOS check.** The first Mac run covered the reference and Go unit tests, all three transports,
+   child-process cleanup and the normal leak check. See [SPEC section 15](SPEC.md#macos-conformance-2026-12-10)
+   for the per-transport counts. The complete `check.sh` run remains open, including differential and Go fuzzing
+   and mutation checks. The mutation selftest requires Bash 5. This Mac has Bash 3.2.
 4. Proposals for 1.1, each small, failing first, both implementations:
    - A `resource` member (RFC 8707) for minted sites; the Workload Authorization Grant recommends it.
    - An optional per-session consumer id on local requests, shown on the approval card and kept in the receipt, so
