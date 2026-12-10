@@ -42,6 +42,9 @@ cd conformance
 node run.mjs -- ./your-swap-point --config {config}   # test your own implementation
 ```
 
+For a worked API request, the test adapter contract and one-command checks for each binding, see the
+[implementer guide](IMPLEMENTING.md).
+
 ## Proof, not promises
 
 - Two independent implementations, each judged `CONFORMS` by every suite.
