@@ -22,6 +22,11 @@ export function tokenURLOK(s) {
   try { u = new URL(s) } catch { return false }
   // A dot segment is refused even where the parser keeps one ("https://a//.0/.."): another reader may not.
   if (u.pathname.split('/').some(x => /^(?:\.|%2e){1,2}$/i.test(x))) return false
+  // The host is letters, digits, dots and dashes as the Go swap point has it: no IPv6 literal (Node before 22.24
+  // checked a bracketed one as a DNS name, CVE-2026-143943), no _, no punycode label, no last label
+  // starting 0x (read as a number by some parsers), and no port 0.
+  const h = u.hostname
+  if (!/^[a-z0-9.-]+$/.test(h) || h.startsWith('.') || h.endsWith('.') || h.includes('..') || h.split('.').some(l => l.startsWith('xn--')) || h.split('.').at(-1).startsWith('0x') || u.port === '0') return false
   return u.protocol === 'https:' && !u.username && !u.password && !s.includes('#') && u.href === s
 }
 

@@ -460,3 +460,10 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   receipt carries it (`rcpt.pass`). C47 failed first here: the config with `always_ask` was refused at start.
 - Then: `parseKey` refuses `always_ask` with approval none, and `approve` never remembers an answer for an
   `always_ask` key. C47's two new checks failed first here too.
+
+## Twenty-ninth round (2026-12-10, daily review, SPEC 5.2)
+
+- No change to the Go code. `FuzzTokenURL` let the reference take a token URL that Go refused for its host alone;
+  it now requires the same answer both ways, and the reference refuses the hosts Go does (an IPv6 literal, `_`,
+  punycode, port 0, a last label starting `0x`). The fuzzer found port 0 and `https://0xx/` once the exception
+  went; both inputs are kept in `testdata/fuzz/FuzzTokenURL`.

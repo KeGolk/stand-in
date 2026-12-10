@@ -129,6 +129,7 @@ mutate pass-always       gate.mjs   's/    if \(pass && alwaysAsk\) return [^\n]
 mutate pass-format       gate.mjs   's/\/\^\[0-9a-f\]\{16\}\$\/\.test\(answer\.pass\)/true/'
 mutate always-remembered gate.mjs   's/ && !pass && !alwaysAsk\)/ \&\& !pass)/'
 mutate always-none       gate.mjs   's/  if \(k\.always_ask === true && \(k\.approval \?\? \x27none\x27\) === \x27none\x27\) throw [^\n]*\n//'
+mutate mint-host         mint.mjs   's/  if \(!\/\^\[a-z0-9\.-\]\+\$\/\.test\(h\)[^\n]*\n//'
 suite=cli
 mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'
 mutate run-path          runner.mjs 's/k\.programs\.find\(x => x\.path === p\.real\)/k.programs.find(x => basename(x.path) === basename(p.real))/'

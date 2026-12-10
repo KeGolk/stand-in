@@ -19,7 +19,7 @@ func FuzzTokenURL(f *testing.F) {
 	for _, s := range []string{"https://token.example/oauth/token", "https://t.example", "https://T.example/", "https://t.example:443/", "https://t.example:0443/",
 		"https://t.example:8443/x?y=1", "https://t.example./", "https://127.1/", "https://127.0.0.1/", "https://u:p@t.example/", "https://t.example/a#b",
 		"https://t.example/a/./b", "https://t.example/a/%2E%2e/b", "https://t.example/a?'", "https://t.example/a'", "https://t.example/a{", "https://t.example/a?{",
-		"http://t.example/", "https://t_e.example/", "https://xn--nxasmq6b.example/", "https://xn--0/"} {
+		"http://t.example/", "https://t_e.example/", "https://xn--nxasmq6b.example/", "https://xn--0/", "https://[::1]/token", "https://[::ffff:7f00:1]/"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, u string) {
@@ -29,12 +29,10 @@ func FuzzTokenURL(f *testing.F) {
 		if got && (!want || "https://"+host+target != u) {
 			t.Fatalf("tokenURL(%q): this takes it as %q %q, the reference %v", u, host, target, want)
 		}
+		// The same both ways, hosts included: an IPv6 literal, _ or punycode
+		// is refused by both (16.15, 2026-12-10).
 		if want && !got {
-			rest := strings.TrimPrefix(u, "https://")
-			i := strings.IndexByte(rest, '/')
-			if _, _, ok := tokenURL("https://t.example" + rest[i:]); !ok {
-				t.Fatalf("tokenURL(%q): the reference takes it, this refuses more than the host", u)
-			}
+			t.Fatalf("tokenURL(%q): the reference takes it, this refuses it", u)
 		}
 	})
 }
