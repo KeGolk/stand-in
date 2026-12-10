@@ -979,6 +979,8 @@ export function cases(ctx) {
       for (const [what, site, value] of [['an unknown kind', { mint: { ...m, kind: 'oauth_magic' } }], ['an http token_url', { mint: { ...m, token_url: 'http://token.example/oauth/client' } }],
         ['a token_url with userinfo', { mint: { ...m, token_url: 'https://u:p@token.example/x' } }], ['a token_url with a fragment', { mint: { ...m, token_url: 'https://token.example/x#y' } }],
         ['a token_url with an empty fragment', { mint: { ...m, token_url: 'https://token.example/oauth/client#' } }], ['a token_url with a dot segment the parser keeps', { mint: { ...m, token_url: 'https://token.example//.0/..' } }],
+        ['a token_url with an IPv6 literal host', { mint: { ...m, token_url: 'https://[::1]/oauth/client' } }], ['a token_url with _ in its host', { mint: { ...m, token_url: 'https://to_ken.example/oauth/client' } }],
+        ['a token_url with a punycode label', { mint: { ...m, token_url: 'https://xn--nxasmq6b.example/oauth/client' } }], ['a token_url with port 0', { mint: { ...m, token_url: 'https://token.example:0/oauth/client' } }],
         ['an unknown member', { mint: { ...m, scope: 'x' } }], ['no client_id', { mint: { kind: m.kind, token_url: m.token_url } }],
         ['a GitHub App value that is no private key', { mint: gh }, plant()], ['a 1024-bit key', { mint: gh }, generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey.export({ type: 'pkcs1', format: 'pem' })],
         ['a GitHub App body that is not an object', { mint: { ...gh, body: '[1]' } }, mintKeys()[3].value],

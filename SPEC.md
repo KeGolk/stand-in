@@ -12,7 +12,7 @@ This is the 1.0 release candidate (2026-10-28). It freezes when all of these hol
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 132 of 132 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 133 of 133 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for the suite of 2026-12-08 before PR 65 (`79d9819`) by installed 0.5.0-rc.3 (`df66d36`, installed 2026-12-08): HTTP 59/59, MCP 8/8, run binding 10/10. The C38 and C40 assertion checks of PR 65 are queued for 0.5.0-rc.4 (section 12) |
@@ -228,7 +228,9 @@ goes to the upstream the key is for; what does is a short-lived token the swap p
 value's place in the template. The consumer sends the handle exactly as for a header site, and every header-site
 rule holds (one header, the exact template, `site-shape` otherwise). `mint` is closed world: `kind` (below),
 `token_url` (an `https` URL of at most 2048 printable ASCII characters, written as the WHATWG parser writes it, with
-no userinfo, no fragment (not even an empty one) and no dot segment; its host need not be in `locations`), `client_id` (1 to 256 printable ASCII characters),
+no userinfo, no fragment (not even an empty one) and no dot segment; its host is lowercase letters, digits, dots
+and dashes, with no punycode label, no last label starting `0x`, no trailing dot and no port 0, so never an IPv6
+literal; its host need not be in `locations`), `client_id` (1 to 256 printable ASCII characters),
 `body` (1 to 4096 characters), and for `oauth_jwt_bearer` only, `audience` (the server's issuer identifier, as RFC
 8414 writes one: `https`, no userinfo, query or fragment, at most 2048 printable ASCII characters, sent exactly as
 given since the server compares it as a plain string) and `subject` (1 to 256 printable ASCII characters). The manifest shows `"mint": {"kind": ...}` and nothing else of it. The kinds, and
@@ -1951,6 +1953,23 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   at 2.7; `TestFormFilterSameAsLinear` and `TestValueIndexSameAsContains` check the result against the old search.
   No behaviour change, so no case or mutant; the differential fuzz and the Go fuzz targets against the reference
   cover the scrub. Section 15 has the numbers.
+- 2026-12-10, daily review: full check green on main `4cfb863` before the change. Advisories: Node's 9 December
+  release (22.24.0, 24.24.0, 26.15.0) fixes 17 CVEs, mostly in TLS servers (renegotiation, SNI contexts, session
+  resumption across hosts or PSK rules) and HTTP/2 serving, none in HTTP/1 parsing, fetch, zlib or URL parsing. Two
+  touch an outbound check the reference makes: `checkServerIdentity` read a bracketed IPv6 host as a DNS name
+  (CVE-2026-143943), and a session saved from a connection that failed the name check could resume a checked one
+  (CVE-2026-144277, which needs `rejectUnauthorized: false`; the reference never sets it). The cloud check runs
+  Node 22.23.5; the reference is a test implementation, and the products do not use Node. No Go release since
+  1.27.4. Kong's MCP server (CVE-2026-13341, Noma Labs, 9 December) handed gateway logs with attacker text in
+  `User-Agent` to the model, which then read a real credential from the gateway's config and sent it out in a
+  markdown image link: indirect prompt injection against an agent that can read the value, the class G1 rules out
+  (the agent only ever holds handles, which work at one swap point, only for the key's sites). Probing the IPv6
+  case found a gap: the reference took `token_url` hosts Go refuses (an IPv6 literal, `_`, a punycode label, port
+  0, a last label starting `0x`), and `FuzzTokenURL` allowed the reference to take more on the host alone. On
+  Node before 22.24 an IPv6 literal token host was checked as a DNS name. Now both refuse the same set (5.2), and
+  `FuzzTokenURL` requires the same answer both ways (it found port 0 and `0xx` once the exception went; both
+  inputs kept in `testdata`). C40 gained four bad hosts and failed first on the reference; mutant `mint-host` takes
+  the check out. 133 of 133 mutants caught; HTTP 60 of 60 on both.
 - 2026-12-09, later: section 8.2 (named standing approvals, passes), the `pass` member of an approver's answer and
   of a receipt (8, 9), the `always_ask` key member (5.3, refused in a grant detail), and C47, ported from
   Hushporter's 0.5.0-rc.5 branch (its commits `fbf9015` and `00cbb56`, written in Hushporter's copy first). A pass is
