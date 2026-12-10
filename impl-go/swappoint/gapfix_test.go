@@ -472,34 +472,68 @@ func TestSlowHeadIsDropped(t *testing.T) {
 	}
 }
 
-// Many requests at once, with the test clock moving, under -race.
+// Concurrent charges and clock writes stay in one rolling rate window.
 func TestParallelLimits(t *testing.T) {
 	e := newEnv(t, okUp(t), []keyCfg{
 		{"name": "QUOTA_KEY", "locations": []string{"https://quota.example.com"}, "limits": map[string]any{"quota": 50}},
 		{"name": "RATE_KEY", "locations": []string{"https://rate.example.com"}, "limits": map[string]any{"per_minute": 40}},
 	}, nil)
+	const requests, workers = 200, 64 // more simultaneous callers than either limit, within the loopback listen backlog
+	const fixtureTime = 1_800_000_000
 	for _, c := range []struct {
-		name, host string
-		want       int64
-	}{{"QUOTA_KEY", "quota.example.com", 50}, {"RATE_KEY", "rate.example.com", 40}} {
-		var ok atomic.Int64
+		name, host, refusal string
+		want                int64
+	}{{"QUOTA_KEY", "quota.example.com", "quota", 50}, {"RATE_KEY", "rate.example.com", "rate-limited", 40}} {
+		var forwarded, refused atomic.Int64
 		var wg sync.WaitGroup
-		h := e.handle(c.name)
-		for i := 0; i < 200; i++ {
+		// Workers report errors to the test without calling FailNow from another goroutine.
+		send := func(method, path string, headers map[string]string, body io.Reader) *http.Response {
+			resp, err := e.request(method, path, headers, body)
+			if err != nil {
+				t.Errorf("%s transport: %v", c.name, err)
+				return nil
+			}
+			_, err = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				t.Errorf("%s reading response: %v", c.name, err)
+				return nil
+			}
+			return resp
+		}
+		clock := func(now int) {
+			if r := send("POST", "/.sti-test/clock", nil, strings.NewReader(fmt.Sprintf(`{"now":%d}`, now))); r != nil && r.StatusCode != 200 {
+				t.Errorf("clock update status %d", r.StatusCode)
+			}
+		}
+		clock(fixtureTime)
+		h := bearer(e.handle(c.name))
+		for worker := range workers {
 			wg.Add(1)
-			go func(i int) {
+			go func() {
 				defer wg.Done()
-				if i%50 == 0 {
-					e.do(t, "POST", "/.sti-test/clock", nil, strings.NewReader(fmt.Sprintf(`{"now":%d}`, time.Now().Unix())))
+				for i := worker; i < requests; i += workers {
+					if i%50 == 0 {
+						clock(fixtureTime + i/50)
+					}
+					resp := send("GET", "/"+c.host+"/x", h, nil)
+					if resp == nil {
+						continue
+					}
+					switch {
+					case resp.StatusCode == 200:
+						forwarded.Add(1)
+					case resp.StatusCode == 429 && refusalOf(resp) == c.refusal:
+						refused.Add(1)
+					default:
+						t.Errorf("%s unexpected response %d", c.name, resp.StatusCode)
+					}
 				}
-				if resp, _ := e.do(t, "GET", "/"+c.host+"/x", bearer(h), nil); resp.StatusCode == 200 {
-					ok.Add(1)
-				}
-			}(i)
+			}()
 		}
 		wg.Wait()
-		if ok.Load() != c.want {
-			t.Errorf("%s: %d forwarded, want %d", c.name, ok.Load(), c.want)
+		if forwarded.Load() != c.want || refused.Load() != requests-c.want {
+			t.Errorf("%s: %d forwarded, %d refused, want %d and %d", c.name, forwarded.Load(), refused.Load(), c.want, requests-c.want)
 		}
 	}
 }

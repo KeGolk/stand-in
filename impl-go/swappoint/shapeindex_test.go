@@ -62,14 +62,24 @@ func TestShapeScanCost(t *testing.T) {
 		t.Skip("timing")
 	}
 	data := textMB(false)
-	sc := newScrubber(scrubKeys(1))
+	sc := newScrubber(timingKeys(1))
+	out, cut := sc.newStream().feed(data, true)
+	if cut || !bytes.Equal(out, data) {
+		t.Fatal("plain-text timing fixture did not round-trip")
+	}
 	res := testing.Benchmark(func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			st := sc.newStream()
 			st.feed(data, true)
 		}
 	})
-	if per := res.NsPerOp(); per > 60_000_000 {
+	per := res.NsPerOp()
+	if raceSlowdown != 1 {
+		t.Logf("race-instrumented 1 MB scan %d ns/op; the 60 ms budget applies to native builds", per)
+		return
+	}
+	t.Logf("native scan cost %d ns/op", per)
+	if per > 60_000_000 {
 		t.Fatalf("1 MB stream scrub took %d ms, want under 60", per/1_000_000)
 	}
 }

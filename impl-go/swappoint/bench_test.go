@@ -112,6 +112,22 @@ func scrubKeys(n int) []*Key {
 	return ks
 }
 
+// timingKeys gives each benchmark the same synthetic values. The one-key
+// workload uses the first key in the fifty-key workload.
+func timingKeys(n int) []*Key {
+	const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	r := rand.New(rand.NewSource(1))
+	keys := make([]*Key, n)
+	for i := range keys {
+		var value [40]byte
+		for j := range value {
+			value[j] = chars[r.Intn(len(chars))]
+		}
+		keys[i] = &Key{Name: fmt.Sprintf("K%d", i), value: secret(value[:])}
+	}
+	return keys
+}
+
 func textMB(escDense bool) []byte {
 	r := rand.New(rand.NewSource(1))
 	var b bytes.Buffer
@@ -128,7 +144,7 @@ func textMB(escDense bool) []byte {
 }
 
 func benchStream(b *testing.B, nkeys int, data []byte) {
-	sc := newScrubber(scrubKeys(nkeys))
+	sc := newScrubber(timingKeys(nkeys))
 	b.SetBytes(int64(len(data)))
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -153,7 +169,7 @@ func BenchmarkStream1MB_EscDense50Keys(b *testing.B) { benchStream(b, 50, textMB
 func BenchmarkStream1MB_NUL1Key(b *testing.B)        { benchStream(b, 1, make([]byte, 1<<20)) }
 
 func BenchmarkScrubAll1MB_10Keys(b *testing.B) {
-	sc := newScrubber(scrubKeys(10))
+	sc := newScrubber(timingKeys(10))
 	data := textMB(false)
 	b.SetBytes(int64(len(data)))
 	b.ReportAllocs()
@@ -163,7 +179,7 @@ func BenchmarkScrubAll1MB_10Keys(b *testing.B) {
 }
 
 func BenchmarkScrubHeader(b *testing.B) {
-	sc := newScrubber(scrubKeys(10))
+	sc := newScrubber(timingKeys(10))
 	v := "application/json; charset=utf-8"
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
