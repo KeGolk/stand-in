@@ -309,5 +309,5 @@ console.log(`${N} requests, seed ${SEED}: ${same} the same (${httpLayer} of them
 console.log('reference outcomes: ' + [...outcomes].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(', '))
 for (const [k, { n, sample }] of [...groups].sort((x, y) => y[1].n - x[1].n)) console.log(`\n${n}x ${k}\n   ${sample.slice(0, 600)}`)
 console.log(`\nleak check over ${views.length} responses and ${logs.length} logs: ${leaked ? `${leaked} HITS` : '0 hits'}`)
-work.remove()
+await work.remove()
 process.exit(same === N && !leaked && forwarded > N / 20 ? 0 : 1)

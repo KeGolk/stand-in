@@ -30,7 +30,7 @@ const spawnWith = (keys, tag) => {
   const cfgPath = join(work.dir, `config-${tag}.json`)
   const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, receipts: { path: join(work.dir, `receipts-${tag}.jsonl`), key_hex: randomBytes(32).toString('hex') }, keys }
   writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
-  const c = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+  const c = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true })
   c.stop = track(c)
   return c
 }
@@ -194,7 +194,7 @@ const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks(
 // wrote into the config), so it holds whichever cases pass or fail.
 const control = allKeys.every(k => leaks(JSON.stringify(k), [k.value]))
 console.log(`\nleak check: ${seen.length} lines from the server, stderr and receipts, hits ${leak ? 'FOUND' : 0}; positive control ${control ? 'found' : 'MISSING'}`)
-work.remove()
+await work.remove()
 const ok = fail === 0 && !leak && control && dropped.size === 0
 console.log(`${pass} passed, ${fail} failed; ${ok ? 'CONFORMS' : 'DOES NOT CONFORM'}`)
 process.exit(ok ? 0 : 1)

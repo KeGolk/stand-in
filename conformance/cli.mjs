@@ -306,5 +306,5 @@ const control = ran().some(f => leaks(readFileSync(join(reports, f), 'utf8'), va
 console.log(`\nleak check: agent views ${views.length}, hits ${viewHits}; receipts hits ${receiptHits}; positive control ${control ? 'found' : 'MISSED'}`)
 if (viewHits || receiptHits || !control) fail++
 console.log(`${pass} passed, ${fail} failed; ${fail ? 'DOES NOT CONFORM' : 'CONFORMS'}`)
-work.remove()
+await work.remove()
 process.exit(fail ? 1 : 0)
