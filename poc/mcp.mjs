@@ -17,7 +17,29 @@ try { built = fromConfig(process.argv[at + 1]) } catch (e) { console.error(`stan
 const { cfg, gate } = built
 const upstream = cfg.upstream?.replace(/\/$/, '')
 const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o
-const PROTOCOL = '2026-07-28'
+const MODERN = '2026-07-28'
+const LEGACY = '2025-06-18'
+const supportedVersions = [MODERN, LEGACY]
+const serverInfo = { name: 'stand-in-reference', version: '1.0.0-rc' }
+const capabilities = { tools: {} }
+const prefix = 'io.modelcontextprotocol/'
+
+function protocolError(code, message, data) {
+  return Object.assign(new Error(message), { code, data })
+}
+
+function modernRequest(method, meta = {}) {
+  if (meta !== null && (typeof meta !== 'object' || Array.isArray(meta))) throw protocolError(-32602, 'invalid params')
+  const names = ['protocolVersion', 'clientCapabilities', 'clientInfo', 'logLevel']
+  const declared = names.some(name => Object.hasOwn(meta ?? {}, prefix + name))
+  if (!declared && method !== 'server/discover') return false
+  const version = meta?.[prefix + 'protocolVersion']
+  if (typeof version !== 'string' || version.length !== 10 || !/^\d{4}-\d{2}-\d{2}$/.test(version)) throw protocolError(-32602, 'Invalid protocol version metadata')
+  if (!supportedVersions.includes(version)) throw protocolError(-32022, 'Unsupported protocol version', { supported: supportedVersions, requested: version })
+  const caps = meta[prefix + 'clientCapabilities']
+  if (version === MODERN && (!caps || typeof caps !== 'object' || Array.isArray(caps))) throw protocolError(-32602, 'Missing or invalid client capabilities')
+  return version === MODERN
+}
 const MAX_BODY = 1 << 20
 
 const TOOLS = [
@@ -82,19 +104,26 @@ async function httpRequest(a) {
   return { content: text(out), structuredContent: out }
 }
 
-async function handle(msg) {
-  const { id, method, params } = msg
+async function handle(msg, modern) {
+  const { method, params } = msg
   switch (method) {
-    case 'initialize': return { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'stand-in-reference', version: '1.0.0-rc' } }
-    case 'ping': return {}
+    case 'server/discover':
+      if (modern) return { supportedVersions, capabilities }
+      break
+    case 'initialize':
+      if (!modern) return { protocolVersion: LEGACY, capabilities: { tools: { listChanged: false } }, serverInfo }
+      break
+    case 'ping':
+      if (!modern) return {}
+      break
     case 'tools/list': return { tools: TOOLS }
     case 'tools/call': {
       if (params?.name === 'list_keys') { const keys = gate.manifest().keys; return { content: text({ keys }), structuredContent: { keys } } }
       if (params?.name === 'http_request') return httpRequest(params.arguments ?? {})
       throw Object.assign(new Error(`unknown tool ${params?.name}`), { code: -32602 })
     }
-    default: if (id === undefined) return undefined; throw Object.assign(new Error(`unknown method ${method}`), { code: -32601 })
   }
+  throw protocolError(-32601, 'unknown method')
 }
 
 const out = o => process.stdout.write(JSON.stringify(o) + '\n')
@@ -103,7 +132,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   let msg
   try { msg = JSON.parse(line) } catch { out({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); continue }
   try {
-    const result = await handle(msg)
-    if (msg.id !== undefined && result !== undefined) out({ jsonrpc: '2.0', id: msg.id, result })
-  } catch (e) { if (msg.id !== undefined) out({ jsonrpc: '2.0', id: msg.id, error: { code: e.code ?? -32603, message: e.code ? e.message : 'internal error' } }) }
+    if (msg.id == null) continue
+    const modern = modernRequest(msg.method, msg.params?._meta)
+    const result = await handle(msg, modern)
+    if (modern) {
+      result.resultType = 'complete'
+      result._meta = { [prefix + 'serverInfo']: serverInfo }
+    }
+    out({ jsonrpc: '2.0', id: msg.id, result })
+  } catch (e) { if (msg.id !== undefined) out({ jsonrpc: '2.0', id: msg.id, error: { code: e.code ?? -32603, message: e.code ? e.message : 'internal error', data: e.data } }) }
 }

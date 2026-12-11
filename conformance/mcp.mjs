@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { Upstream, scratch, leaks, plant, sha, track } from './harness.mjs'
 import { signV4 } from '../poc/sigv4.mjs'
+import { checkDiscovery } from './mcp-discovery.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dash = process.argv.indexOf('--')
@@ -30,7 +31,7 @@ const spawnWith = (keys, tag) => {
   const cfgPath = join(work.dir, `config-${tag}.json`)
   const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, receipts: { path: join(work.dir, `receipts-${tag}.jsonl`), key_hex: randomBytes(32).toString('hex') }, keys }
   writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
-  const c = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+  const c = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true })
   c.stop = track(c)
   return c
 }
@@ -70,9 +71,11 @@ const call = (name, args) => rpc('tools/call', { name, arguments: args }).then(m
 class Failed extends Error {}
 const check = (c, msg) => { if (!c) throw new Failed(msg) }
 const cases = [
-  ['M1', 'initialize and tools/list name list_keys and http_request, with input schemas; JSON-RPC errors leave it answering', async () => {
-    const init = await rpc('initialize', { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'stand-in-conformance', version: '1' } })
+  ['M1', 'per-request discovery, legacy initialize and tools/list name list_keys and http_request, with input schemas; JSON-RPC errors leave it answering', async () => {
+    const supported = await checkDiscovery(rpc, check)
+    const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stand-in-conformance', version: '1' } })
     check(init.result?.capabilities?.tools, 'no tools capability')
+    check(supported.includes(init.result.protocolVersion) && init.result.protocolVersion <= '2025-11-25', 'initialize must negotiate a handshake-era revision')
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
     const tools = (await rpc('tools/list', {})).result?.tools ?? []
     for (const n of ['list_keys', 'http_request']) check(tools.some(t => t.name === n && t.inputSchema?.type === 'object'), `${n} missing or without a schema`)
@@ -194,7 +197,7 @@ const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks(
 // wrote into the config), so it holds whichever cases pass or fail.
 const control = allKeys.every(k => leaks(JSON.stringify(k), [k.value]))
 console.log(`\nleak check: ${seen.length} lines from the server, stderr and receipts, hits ${leak ? 'FOUND' : 0}; positive control ${control ? 'found' : 'MISSING'}`)
-work.remove()
+await work.remove()
 const ok = fail === 0 && !leak && control && dropped.size === 0
 console.log(`${pass} passed, ${fail} failed; ${ok ? 'CONFORMS' : 'DOES NOT CONFORM'}`)
 process.exit(ok ? 0 : 1)

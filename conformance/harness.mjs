@@ -4,7 +4,7 @@
 // and never prints a value: results are booleans, counts, codes and names.
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, realpathSync } from 'node:fs'
 import { tmpdir, constants as os } from 'node:os'
 import { join } from 'node:path'
@@ -39,6 +39,7 @@ export class Upstream {
   issued = []
   validRefresh = new Map()
   async #token(rec, q, s) {
+    rec.receivedAt = Date.now() / 1000
     const custom = this.answer?.(rec)
     if (custom?.delay) await new Promise(r => setTimeout(r, custom.delay))
     if (custom) { s.writeHead(custom.status ?? 200, { 'content-type': 'application/json', ...(custom.headers ?? {}) }); return s.end(custom.body ?? '') }
@@ -287,10 +288,33 @@ export const digestOf = c => sha(JSON.stringify([c.name, c.consumer, c.method, c
 // thrown error or a signal, an IUT that ignores SIGTERM, and whatever the IUT started itself (a wrapper's gate). A
 // stop sends SIGTERM to the group and SIGKILL 2 s later; when the suite exits, every group still there gets SIGTERM,
 // up to a second to go, then SIGKILL.
+// Windows has no negative-PID process groups. taskkill targets this child's tree, including wrappers.
+const windowsChildren = new Map()
+const windowsClosing = new Set()
+function stopWindows(child) {
+  const closed = windowsChildren.get(child)
+  if (!closed || windowsClosing.has(closed)) return
+  windowsClosing.add(closed)
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const taskkill = join(process.env.SystemRoot, 'System32', 'taskkill.exe')
+  const result = spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 })
+  if (result.status !== 0 && child.exitCode === null) {
+    try { process.kill(child.pid, 0) } catch (err) { if (err.code === 'ESRCH') return; throw err }
+    child.kill()
+    throw new Error('could not stop the tracked Windows process tree with taskkill')
+  }
+}
 const groups = new Set()
 const gone = pid => { try { process.kill(-pid, 0); return false } catch { return true } }
 const signal = (pid, s) => { try { process.kill(-pid, s) } catch { /* already gone */ } }
 export function track(child) {
+  if (process.platform === 'win32') {
+    if (!child.pid) return () => {}
+    const closed = new Promise(resolve => child.once('close', resolve))
+    windowsChildren.set(child, closed)
+    closed.then(() => { windowsChildren.delete(child); windowsClosing.delete(closed) })
+    return () => stopWindows(child)
+  }
   groups.add(child.pid)
   return () => {
     signal(child.pid, 'SIGTERM')
@@ -298,6 +322,7 @@ export function track(child) {
   }
 }
 process.on('exit', () => {
+  for (const child of windowsChildren.keys()) stopWindows(child)
   const left = [...groups].filter(p => !gone(p))
   for (const p of left) signal(p, 'SIGTERM')
   // The event loop is over, so wait by blocking; a leader that exited but was not reaped still counts as there.
@@ -314,7 +339,7 @@ export async function launch(command, config, work) {
   const path = join(work, `config-${randomBytes(4).toString('hex')}.json`)
   writeFileSync(path, JSON.stringify(config), { mode: 0o600 })
   const logPath = path.replace(/\.json$/, '.log')
-  const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', path)), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' }, detached: true })
+  const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', path)), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' }, detached: process.platform !== 'win32', windowsHide: true })
   const kill = track(child)
   let log = ''
   const done = new Promise((resolve, reject) => {
@@ -391,5 +416,12 @@ function judgeDecode(t) {
 export function scratch() {
   // The real path: on macOS the temporary folder is behind the /var symlink, and the run binding takes real paths only.
   const d = realpathSync(mkdtempSync(join(tmpdir(), 'standin-conform-')))
-  return { dir: d, files: () => readdirSync(d).map(f => join(d, f)).filter(f => statSync(f).isFile()), remove: () => rmSync(d, { recursive: true, force: true }), read: f => readFileSync(f) }
+  const remove = () => rmSync(d, { recursive: true, force: true })
+  return {
+    dir: d,
+    files: () => readdirSync(d).map(f => join(d, f)).filter(f => statSync(f).isFile()),
+    // A Windows process may still have its receipt file open while termination completes.
+    remove: () => windowsClosing.size ? Promise.all([...windowsClosing]).then(remove) : remove(),
+    read: f => readFileSync(f),
+  }
 }

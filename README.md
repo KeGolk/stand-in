@@ -12,7 +12,7 @@ Stand-in is a profile, not a new security system. It builds on RFC 9396 (authori
 RFC 7515 and 7638, RFC 9457 and RFC 7523, and adds the part none of them define: how an unmodified client uses a
 legacy static secret at a swap point, and what every swap point must refuse, scrub and record.
 
-Status: 1.0 release candidate. Private until its maintainer says public. Licensed Apache-2.0.
+Status: Version 1.0.0 (frozen 2026-12-11). Open source under Apache-2.0.
 
 ## What is here
 
@@ -22,6 +22,7 @@ Status: 1.0 release candidate. Private until its maintainer says public. License
 | `poc/` | The reference swap point in plain Node 22 with no dependencies, plus unit, review and property tests, the leak check and benchmarks. |
 | `impl-go/` | A second swap point, written clean-room in Go from the spec alone, standard library only. Builds for Linux, macOS and Windows. The swap point is the package `impl-go/swappoint`; `impl-go/main.go` only starts it. |
 | `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (60 cases), MCP (8), run binding (10), the differential fuzzer and the mutant selftest. |
+| `IMPLEMENTING.md` | Worked HTTP request, harness adapter rules and one-command binding checks. |
 | `check.sh` | Every check the status table rests on, in one run, with a log. |
 
 Both swap points here are test implementations: they read the harness config and talk to the harness's plain-HTTP
@@ -32,7 +33,7 @@ files are at the root.
 
 ## Run it
 
-Node 22, Go 1.24 or newer and bash 5 (on macOS: `brew install node@22 go bash`).
+Node 22 and Go 1.24 or newer (release binaries built with Go 1.27.5; on macOS: `brew install node@22 go`).
 
 ```
 ./check.sh                 # everything, about an hour
@@ -41,6 +42,9 @@ Node 22, Go 1.24 or newer and bash 5 (on macOS: `brew install node@22 go bash`).
 cd conformance
 node run.mjs -- ./your-swap-point --config {config}   # test your own implementation
 ```
+
+For a worked API request, the test adapter contract and one-command checks for each binding, see the
+[implementer guide](IMPLEMENTING.md).
 
 ## Proof, not promises
 

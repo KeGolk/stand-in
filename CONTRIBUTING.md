@@ -33,3 +33,10 @@ dependencies.
   test output names keys, never prints values.
 - An implementation refuses anything it does not fully understand (closed world).
 - Prose: plain words, no em dashes.
+
+## Licence and sign-off
+
+Stand-in is licensed under [Apache-2.0](LICENSE); the copyright holder is named in [NOTICE](NOTICE). Contributions
+are accepted under the same licence. Every commit carries a `Signed-off-by:` line (`git commit -s`), which certifies
+the [Developer Certificate of Origin 1.1](https://developercertificate.org/): you wrote the change, or have the right
+to submit it under this licence.

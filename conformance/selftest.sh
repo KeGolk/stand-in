@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Proves the suite can fail: runs it against copies of the reference with one safety check taken out each, and
 # passes only if every copy is judged DOES NOT CONFORM. Prints mutant names and verdicts only.
-[ "${BASH_VERSINFO[0]}" -ge 5 ] || { echo "selftest.sh needs bash 5 (macOS: brew install bash)" >&2; exit 2; }
 set -uo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -23,7 +22,9 @@ mutate() { # name file perl-expression
   mkdir -p "$dir"; cp -R ../poc "$dir/poc"
   perl -0pi -e "$3" "$dir/poc/$2"
   if cmp -s "../poc/$2" "$dir/poc/$2"; then echo "$1: mutation not applied" > "$work/r$i"; return; fi
-  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
+    if [ "${BASH_VERSINFO[0]}" -ge 5 ]; then wait -n; else sleep 0.05; fi
+  done
   ( if iut "$dir" > "$dir/out.txt" 2>&1; then echo "$1: NOT caught"
     else
       f=$(grep -c '^not ok' "$dir/out.txt"); leak=$(grep -q 'hits FOUND\|hits [1-9]' "$dir/out.txt" && echo yes)

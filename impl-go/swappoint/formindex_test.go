@@ -87,7 +87,7 @@ func TestScrubKeyCost(t *testing.T) {
 	}
 	data := textMB(false)
 	cost := func(n int) int64 {
-		sc := newScrubber(scrubKeys(n))
+		sc := newScrubber(timingKeys(n))
 		best := int64(-1)
 		for round := 0; round < 3; round++ {
 			res := testing.Benchmark(func(b *testing.B) {
@@ -105,6 +105,13 @@ func TestScrubKeyCost(t *testing.T) {
 		return best
 	}
 	one, fifty := cost(1), cost(50)
+	t.Logf("key cost 1=%d ns/op, 50=%d ns/op", one, fifty)
+	if raceSlowdown != 1 {
+		// The race detector instruments memory accesses. It changes the relative
+		// costs of a single-key scan and a scan that consults the multi-key index.
+		// Keep both paths exercised here and enforce their ratio on the native run.
+		return
+	}
 	if fifty*10 > one*16 {
 		t.Fatalf("1 MB with 50 keys took %.1f ms, with 1 key %.1f ms: more than 1.6 times", float64(fifty)/1e6, float64(one)/1e6)
 	}
