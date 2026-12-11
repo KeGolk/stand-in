@@ -1953,6 +1953,19 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   at 2.7; `TestFormFilterSameAsLinear` and `TestValueIndexSameAsContains` check the result against the old search.
   No behaviour change, so no case or mutant; the differential fuzz and the Go fuzz targets against the reference
   cover the scrub. Section 15 has the numbers.
+- 2026-12-11, daily review: full check green on main `081f749`. Go 1.27.5 and 1.26.12 (8 December) fix six CVEs:
+  net/http pooling an HTTP/2 connection to an HTTPS proxy under the target's authority (CVE-2026-97053), IDNA
+  processing without a label length limit (CVE-2026-97044), memory held by unused `encoding/json` decode errors
+  (CVE-2026-97050), and allocations in `mime/multipart`, media type parsing and `httputil` trailers. The Go swap
+  point uses no proxy, no IDNA (it refuses non-ASCII and punycode hosts), no `mime` and no `httputil`, and reads
+  requests and media types itself; it does decode JSON from MCP clients and token endpoints, so a product build
+  wants 1.27.5: Hushporter's Linux gate moved to `toolchain go1.27.5` (Hushporter PR 139). The cloud check still runs
+  Go 1.24 (ROADMAP item 6). Agent incidents of 1 to 10 December (a scored list on dev.to) add no class: prompt
+  injection through issue text, web pages, provider responses and tool output (Gemini CLI, aliyun-cli, Kong);
+  MCP servers with their token check missing or off (Docker MCP Gateway CVE-2026-76092, CircleCI MCP
+  CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
+  value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
+  key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
 - 2026-12-10, daily review: full check green on main `4cfb863` before the change. Advisories: Node's 9 December
   release (22.24.0, 24.24.0, 26.15.0) fixes 17 CVEs, mostly in TLS servers (renegotiation, SNI contexts, session
   resumption across hosts or PSK rules) and HTTP/2 serving, none in HTTP/1 parsing, fetch, zlib or URL parsing. Two
