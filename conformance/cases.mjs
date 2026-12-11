@@ -861,7 +861,6 @@ export function cases(ctx) {
         const ok = h && c && sig && JSON.parse(Buffer.from(h, 'base64url')).alg === 'RS256' && createVerify('RSA-SHA256').update(`${h}.${c}`).verify(createPublicKey(pem), Buffer.from(sig, 'base64url'))
         return ok ? JSON.parse(Buffer.from(c, 'base64url')) : null
       }
-      const now = Date.now() / 1000
       let jtiSeen
       for (const name of MINT_NAMES) {
         const key = A.config.keys.find(k => k.name === name), m = key.site.mint
@@ -872,6 +871,8 @@ export function cases(ctx) {
         const mints = up.seen.filter(x => x.host === 'token.example'), api = up.seen.filter(x => x.host === 'mint.example')
         check(mints.length === 1 && api.length === 1, `${name}: ${mints.length} token requests and ${api.length} API requests, not one each`)
         const t = mints[0], token = up.issued.at(-1).token, body = t.body.toString('utf8'), f = new URLSearchParams(body)
+        // Judge each credential when its endpoint received it. Other providers can take minutes to finish.
+        const now = t.receivedAt
         check(t.method === 'POST' && t.target === new URL(m.token_url).pathname, `${name}: the token request was ${t.method} ${t.target}`)
         check(get(api[0], 'authorization') === `Bearer ${token}`, `${name}: the API did not get the minted token in the site`)
         check(!JSON.stringify(api[0].headers).includes(h) && !api[0].target.includes(h) && !JSON.stringify(api[0].headers).includes(key.value), `${name}: the handle or the value went to the API`)

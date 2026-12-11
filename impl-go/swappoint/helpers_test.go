@@ -111,13 +111,20 @@ func (e *env) handle(name string) string {
 var noRedirect = &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	Transport: &http.Transport{MaxIdleConnsPerHost: 512, DisableCompression: true}}
 
-func (e *env) do(t testing.TB, method, target string, hdr map[string]string, body io.Reader) (*http.Response, []byte) {
-	t.Helper()
-	req, _ := http.NewRequest(method, e.url+target, body)
+func (e *env) request(method, target string, hdr map[string]string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequest(method, e.url+target, body)
+	if err != nil {
+		return nil, err
+	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	resp, err := noRedirect.Do(req)
+	return noRedirect.Do(req)
+}
+
+func (e *env) do(t testing.TB, method, target string, hdr map[string]string, body io.Reader) (*http.Response, []byte) {
+	t.Helper()
+	resp, err := e.request(method, target, hdr, body)
 	if err != nil {
 		t.Fatalf("do: %v", err)
 	}

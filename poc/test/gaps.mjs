@@ -317,20 +317,31 @@ test('D6 a value readable before any of the body went out withholds the body wit
   } finally { up.close() }
 })
 
-test('D8 a relay syncs every receipt to disk before the request leaves; a local swap point does not wait', async () => {
-  const { openSync, mkdtempSync } = await import('node:fs')
+test('D8 a relay syncs every receipt to disk before the request leaves; a local swap point does not wait', async t => {
+  const { default: fs, mkdtempSync, writeFileSync } = await import('node:fs')
+  const { syncBuiltinESMExports } = await import('node:module')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { Receipts } = await import('../receipts.mjs')
-  for (const sync of [false, true]) {
-    const r = new Receipts(join(mkdtempSync(join(tmpdir(), 'sti-sync-')), 'r.jsonl'), { sync })
-    r.fd = openSync('/dev/null', 'a') // fdatasync fails on /dev/null, so a write that syncs throws
-    if (sync) assert.throws(() => r.write({ decision: 'forward' }), /EINVAL/)
-    else r.write({ decision: 'forward' })
-  }
+  const d = mkdtempSync(join(tmpdir(), 'sti-sync-')), p = join(d, 'c.json')
+  const localLog = new Receipts(join(d, 'local.jsonl'))
+  const relayLog = new Receipts(join(d, 'relay.jsonl'), { sync: true })
+
+  // /dev/null can be synced on macOS. Fail the sync itself while leaving the file writes real.
+  const failure = new Error('test receipt sync failure')
+  const syncFile = t.mock.method(fs, 'fdatasyncSync', () => { throw failure })
+  t.after(() => {
+    syncFile.mock.restore()
+    syncBuiltinESMExports()
+    for (const log of [localLog, relayLog]) if (log.fd !== undefined) fs.closeSync(log.fd)
+    fs.rmSync(d, { recursive: true, force: true })
+  })
+  syncBuiltinESMExports()
+  localLog.write({ decision: 'forward' })
+  assert.throws(() => relayLog.write({ decision: 'forward' }), e => e === failure)
+  assert.deepEqual(syncFile.mock.calls.map(call => call.arguments), [[relayLog.fd]])
+
   const { fromConfig } = await import('../config.mjs')
-  const { writeFileSync } = await import('node:fs')
-  const d = mkdtempSync(join(tmpdir(), 'sti-cfg-')), p = join(d, 'c.json')
   for (const relay of [false, true]) {
     writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://r.example', relay, receipts: { path: join(d, `r-${relay}.jsonl`) }, keys: [] }))
     assert.equal(fromConfig(p, {}).receipts.sync, relay)   // no upstream: an environment with no TLS settings (7.7)

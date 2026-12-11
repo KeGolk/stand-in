@@ -539,7 +539,12 @@ with `isError: true` whose `structuredContent` is the section 7.6 problem object
 own (`unknown-key`) with the same type prefix. A URL that does not parse, is not `https`,
 or has userinfo or a fragment is `bad-host`; a URL that already holds the key's query parameter is `site-shape`.
 The consumer is `local`; `reason` is the agent's reason, cleaned as section 8 says. The reference speaks protocol
-version 2026-07-28 over stdio.
+version 2026-07-28 over stdio. Each modern request carries its version and client capabilities in `params._meta`.
+`server/discover` returns the supported revisions, server capabilities and, when supplied, the server identity.
+A client can send a tool request directly. A version mismatch is JSON-RPC `-32022` with the requested revision and
+the supported revisions. A legacy client can still negotiate its handshake revision with `initialize`. See the
+[MCP version rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) and
+[discovery result](https://modelcontextprotocol.io/specification/2026-07-28/server/discover).
 
 ### 7.4 Decision order
 
@@ -1338,6 +1343,25 @@ byte checked inline, as the reference groups its pattern by first character: 11.
 single runs move by a third): the Go stream scrub no longer grows with keys. 1 key 14.3 ms before and 14.4 after, 10
 keys 22 and 18.4, 50 keys 44 and 21.7, escape-dense JSON with 50 keys 96 and 27.6. A bit set over the hash of each
 form's first four bytes skips most places, and the values are searched in one pass instead of one per value.
+
+### macOS conformance, 2026-12-10
+
+On macOS 27.2.1 (arm64), the unmodified protocol implementations at `081f749` produced the following full-suite
+results on loopback, using Node 22.23.4 and Go 1.27.5.
+
+| Implementation | HTTP | MCP | CLI |
+| --- | ---: | ---: | ---: |
+| Node reference | 60/60 | 8/8 | 10/10 |
+| Go | 60/60 | 8/8 | 10/10 |
+
+All six transport runs reported zero leak hits and found their positive controls. The reference unit suite passed
+118/118. Go vet, Go package tests, the native build and all seven child-process cleanup checks passed. The separate
+planted-value check found zero hits in six agent files and found the value in the upstream control.
+
+Two test assumptions surfaced on this Mac. Syncing `/dev/null` succeeds here, so the receipt test now supplies a
+sync error directly and verifies that only the relay log requests a sync. C38 sampled the clock once before the
+first mint request. One GitHub App request arrived 88 seconds later, making a valid assertion appear to be issued
+in the future. C38 now checks each assertion at the time its mock token endpoint received the request.
 
 ## 16. Review log
 

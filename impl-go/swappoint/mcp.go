@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,12 @@ import (
 )
 
 const mcpVersion = "2026-07-28"
+const mcpLegacy = "2025-06-18"
+const mcpPrefix = "io.modelcontextprotocol/"
+
+var mcpVersions = []byte(`["` + mcpVersion + `","` + mcpLegacy + `"]`)
+var mcpInfo = []byte(`{"name":"standin-go","version":"1.0.0"}`)
+var mcpDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 type rpcMsg struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -79,18 +86,74 @@ func runMCP(sp *SwapPoint) {
 	wg.Wait()
 }
 
+// Metadata is scoped to one stdio request. Ordinary legacy calls carry no version.
+func (m rpcMsg) modernRequest() (modern, ok bool) {
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if len(m.Params) > 0 && json.Unmarshal(m.Params, &params) != nil {
+		rpcError(m.ID, -32602, "invalid params")
+		return false, false
+	}
+	meta := params.Meta
+	if m.Method != "server/discover" && meta[mcpPrefix+"protocolVersion"] == nil && meta[mcpPrefix+"clientCapabilities"] == nil && meta[mcpPrefix+"clientInfo"] == nil && meta[mcpPrefix+"logLevel"] == nil {
+		return false, true
+	}
+	var version string
+	if json.Unmarshal(meta[mcpPrefix+"protocolVersion"], &version) != nil || !mcpDate.MatchString(version) {
+		rpcError(m.ID, -32602, "Invalid protocol version metadata")
+		return false, false
+	}
+	switch version {
+	case mcpVersion:
+		var caps map[string]json.RawMessage
+		if json.Unmarshal(meta[mcpPrefix+"clientCapabilities"], &caps) != nil || caps == nil {
+			rpcError(m.ID, -32602, "Missing or invalid client capabilities")
+			return false, false
+		}
+		return true, true
+	case mcpLegacy:
+		return false, true
+	default:
+		data := newObj().raw("supported", mcpVersions).str("requested", version).bytes()
+		err := newObj().num("code", -32022).str("message", "Unsupported protocol version").raw("data", data).bytes()
+		mcpSend(newObj().str("jsonrpc", "2.0").raw("id", m.ID).raw("error", err).bytes())
+		return false, false
+	}
+}
+
 func (sp *SwapPoint) mcpCall(m rpcMsg) {
+	modern, ok := m.modernRequest()
+	if !ok {
+		return
+	}
+	reply := func(result *jobj) {
+		if modern {
+			result.str("resultType", "complete").raw("_meta", newObj().raw(mcpPrefix+"serverInfo", mcpInfo).bytes())
+		}
+		rpcResult(m.ID, result.bytes())
+	}
 	switch m.Method {
+	case "server/discover":
+		if !modern {
+			rpcError(m.ID, -32601, "method not found")
+			return
+		}
+		reply(newObj().raw("supportedVersions", mcpVersions).raw("capabilities", []byte(`{"tools":{}}`)))
 	case "initialize":
-		// One version is spoken whatever the client asks for; the
-		// client decides whether it can use it.
-		rpcResult(m.ID, newObj().str("protocolVersion", mcpVersion).
-			raw("capabilities", []byte(`{"tools":{"listChanged":false}}`)).
-			raw("serverInfo", newObj().str("name", "standin-go").str("version", "1.0.0").bytes()).bytes())
+		if modern {
+			rpcError(m.ID, -32601, "method not found")
+			return
+		}
+		reply(newObj().str("protocolVersion", mcpLegacy).raw("capabilities", []byte(`{"tools":{"listChanged":false}}`)).raw("serverInfo", mcpInfo))
 	case "ping":
-		rpcResult(m.ID, []byte("{}"))
+		if modern {
+			rpcError(m.ID, -32601, "method not found")
+			return
+		}
+		reply(newObj())
 	case "tools/list":
-		rpcResult(m.ID, newObj().raw("tools", toolsJSON).bytes())
+		reply(newObj().raw("tools", toolsJSON))
 	case "tools/call":
 		var p struct {
 			Name      string         `json:"name"`
@@ -103,10 +166,10 @@ func (sp *SwapPoint) mcpCall(m rpcMsg) {
 		switch p.Name {
 		case "list_keys":
 			sc := newObj().raw("keys", keyList(sp.keyObjects(nil))).bytes()
-			rpcResult(m.ID, toolResult(sc, false))
+			reply(toolResult(sc, false))
 		case "http_request":
 			sc, isErr := sp.mcpHTTP(p.Arguments)
-			rpcResult(m.ID, toolResult(sc, isErr))
+			reply(toolResult(sc, isErr))
 		default:
 			rpcError(m.ID, -32602, "unknown tool")
 		}
@@ -115,9 +178,9 @@ func (sp *SwapPoint) mcpCall(m rpcMsg) {
 	}
 }
 
-func toolResult(structured []byte, isErr bool) []byte {
+func toolResult(structured []byte, isErr bool) *jobj {
 	content := "[" + string(newObj().str("type", "text").str("text", string(structured)).bytes()) + "]"
-	return newObj().raw("content", []byte(content)).raw("structuredContent", structured).boolean("isError", isErr).bytes()
+	return newObj().raw("content", []byte(content)).raw("structuredContent", structured).boolean("isError", isErr)
 }
 
 func mcpProblem(code string, status int, detail string) ([]byte, bool) {
