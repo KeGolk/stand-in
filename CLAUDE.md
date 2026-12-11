@@ -88,7 +88,7 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
 
 - This repository is where every change starts (Ivan, 2026-12-08). Hushporter keeps a copy in its `protocol/`
   folder because its gate tests (GateCore) run the suite from there; after a change lands on `main` here, copy it
-  with `tools/sync-to-hushporter.sh ~/Projects/personal/hushporter` and commit only `protocol/` there. Never edit
+  with `tools/sync-to-hushporter.sh ../hushporter` and commit only `protocol/` there. Never edit
   Hushporter's copy directly.
 - A daily review runs in the cloud at 05:47 Belgrade on this repository (branch `claude/project-thread-rv5hls`,
   merged by PR). Pull `main` before starting work.

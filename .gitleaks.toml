@@ -1,0 +1,9 @@
+# gitleaks settings: the default rules, plus one file whose match was checked by hand (2026-12-09). The entry names
+# its rule and its file only, so that rule anywhere else, and any other rule in this file, still fails.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Case C33: the RFC 6455 sample Sec-WebSocket-Key nonce, not a credential"
+targetRules = ["generic-api-key"]
+paths = ['''conformance/cases\.mjs$''']

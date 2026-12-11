@@ -9,7 +9,7 @@ rest can go ahead, each through the usual loop (fails first, both implementation
   run binding 10/10), 0 differences in differential fuzzing, 133 of 133 mutants caught, leak check clean with its
   positive control, Hushporter's installed gate passes.
 - Own private repository since 2026-12-08, Apache-2.0, full history from Hushporter's `protocol/`.
-- Research up to 2026-12-08 (SPEC section 2, review doc [redacted-draft-note]): nothing
+- Research up to 2026-12-08 (SPEC section 2): nothing
   else published combines a handle in place, host and site binding, refusal elsewhere, a response scrub for new
   credentials, receipts before the request, and a conformance suite with two implementations.
 
@@ -34,8 +34,8 @@ rest can go ahead, each through the usual loop (fails first, both implementation
    `impl-go` into something people run, with TLS to real APIs and certificate checks, values kept in each OS's own
    store (macOS Keychain, Linux Secret Service, Windows Credential Manager), and approval through a passkey or the OS
    prompt. Today both implementations are test implementations: they read the harness config and talk to the
-   harness's plain-HTTP upstream. The plan for Windows and Linux (architecture, phases, testing on Ivan's machines):
-   [redacted-draft-note]
+   harness's plain-HTTP upstream. The plan for Windows and Linux: architecture, then
+   phases, tested on real machines of each kind.
 8. Polish for outsiders before going public: a short explainer with one worked example (an agent calling an API
    with a handle), an "implementing Stand-in" guide built from section 11.1, and a way for a third party to run the
    suite against their own swap point in one command.
