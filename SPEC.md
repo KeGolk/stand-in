@@ -1,21 +1,21 @@
-# Stand-in 1.0 (release candidate)
+# Stand-in 1.0
 
-Private draft, 2026-10-28. Stays private with the Hushporter repository until Ivan says otherwise.
+Version 1.0.0, frozen and public on 2026-12-11 under the Apache License 2.0.
 
 ## 0. Status
 
-This is the 1.0 release candidate (2026-10-28). It freezes when all of these hold:
+Version 1.0.0 is frozen (2026-12-11). The 1.0 wire format (handles `sti1_`, headers `STI-*`, refusal codes, receipt lines and discovery manifest) is fixed; incompatible changes require 2.0 (`sti2_`). All freeze conditions hold:
 
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
-| The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8) |
+| The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
 | `selftest.sh` shows every broken copy of the reference failing | Met: 133 of 133 |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for the suite of 2026-12-08 before PR 65 (`79d9819`) by installed 0.5.0-rc.3 (`df66d36`, installed 2026-12-08): HTTP 59/59, MCP 8/8, run binding 10/10. The C38 and C40 assertion checks of PR 65 are queued for 0.5.0-rc.4 (section 12) |
+| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls) |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -1354,6 +1354,8 @@ results on loopback, using Node 22.23.4 and Go 1.27.5.
 | Node reference | 60/60 | 8/8 | 10/10 |
 | Go | 60/60 | 8/8 | 10/10 |
 
+On the same Apple Silicon Mac (arm64, Node 22.23.4, Go 1.27.5), Go native scrub took 9.9 ms for 1 MiB (50-key to 1-key ratio 1.40), and 2 KB loopback JSON added 156 us median in Node and 189 us in Go (56.5 us direct, 245.0 us through Go). Physical Windows 11 x64 and Debian 13 x64 / Alpine 3.24 runs also passed HTTP 60/60 and MCP 8/8 on both implementations, with native Go p95 loopback latency at 0.48 to 1.03 ms.
+
 All six transport runs reported zero leak hits and found their positive controls. The reference unit suite passed
 118/118. Go vet, Go package tests, the native build and all seven child-process cleanup checks passed. The separate
 planted-value check found zero hits in six agent files and found the value in the upstream control.
@@ -1977,6 +1979,7 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   at 2.7; `TestFormFilterSameAsLinear` and `TestValueIndexSameAsContains` check the result against the old search.
   No behaviour change, so no case or mutant; the differential fuzz and the Go fuzz targets against the reference
   cover the scrub. Section 15 has the numbers.
+- 2026-12-11, 1.0.0 freeze: integrated the macOS, Windows and Go race-fixture portability updates, the per-request MCP stdio discovery fix, the implementer guide (`IMPLEMENTING.md`), the Apache-2.0 license notice (`NOTICE`) and the pre-publish scanner (`tools/prepublic-scan.mjs`). Made `conformance/selftest.sh` portable to macOS default Bash 3.2 by falling back when `wait -n` is unavailable. Full `./check.sh` passed on macOS arm64 (Node 22.23.4, Go 1.27.5), and the specification froze at version 1.0.0.
 - 2026-12-11, daily review: full check green on main `081f749`. Go 1.27.5 and 1.26.12 (8 December) fix six CVEs:
   net/http pooling an HTTP/2 connection to an HTTPS proxy under the target's authority (CVE-2026-97053), IDNA
   processing without a label length limit (CVE-2026-97044), memory held by unused `encoding/json` decode errors

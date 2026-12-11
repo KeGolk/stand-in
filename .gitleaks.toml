@@ -7,3 +7,9 @@ useDefault = true
 description = "Case C33: the RFC 6455 sample Sec-WebSocket-Key nonce, not a credential"
 targetRules = ["generic-api-key"]
 paths = ['''conformance/cases\.mjs$''']
+
+[[allowlists]]
+description = "SPEC.md example synthetic stand-in token (sti1_MAPS_KEY_...)"
+targetRules = ["generic-api-key"]
+paths = ['''^SPEC\.md$''']
+regexes = ['''sti1_[A-Z][A-Z0-9_]*_[A-Za-z0-9._-]+''']

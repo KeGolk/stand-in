@@ -51,8 +51,7 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
 - Any change to how values are handled (scrub, swap, receipts, forwarding, logs) reruns the planted-value leak check
   with its positive control (`check.sh` does it). A leak check that cannot fail proves nothing.
 - Closed world: an implementation refuses anything it does not fully understand.
-- The repository stays PRIVATE until Ivan says public. No releases, tags, Pages, visibility changes or posts. License
-  is Apache-2.0 (decided 2026-12-08); say Stand-in "will be" open source, with no date.
+- The repository is PUBLIC at `KeGolk/stand-in` under Apache-2.0 (1.0.0 frozen 2026-12-11). Never rewrite history on `main`.
 - No history rewrites on `main`. Commit only your own paths: `git add -- P && git commit -m .. -- P`.
 - Nothing that costs money without Ivan's explicit OK.
 - Prose: plain words, no em dashes, no arrows.
