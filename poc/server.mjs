@@ -2,9 +2,53 @@
 // transparent route an unmodified SDK reaches through its base-URL setting (Stand-in section 7.1).
 import { createServer, STATUS_CODES } from 'node:http'
 import { isUtf8 } from 'node:buffer'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { StreamScrub, FieldCut } from './scrub.mjs'
 import { refusal } from './gate.mjs'
 import { fieldText } from './dpop.mjs'
+
+function isPublicIPv4(ip) {
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b, c] = parts
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false
+  if (a === 100 && b >= 64 && b <= 127) return false // CGNAT
+  if (a === 169 && b === 254) return false // link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return false
+  if (a === 192 && b === 168) return false
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false
+  if (a === 198 && (b === 18 || b === 19)) return false
+  if (a === 198 && b === 51 && c === 100) return false
+  if (a === 203 && b === 0 && c === 113) return false
+  return true
+}
+
+export function isPublicIP(raw) {
+  const addr = String(raw ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase()
+  if (!addr || addr.includes('%')) return false
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(addr)
+  if (mapped) return isPublicIPv4(mapped[1])
+  const ver = isIP(addr)
+  if (ver === 4) return isPublicIPv4(addr)
+  if (ver !== 6) return false
+  if (addr === '::' || addr === '::1') return false
+  if (addr.startsWith('fc') || addr.startsWith('fd') || addr.startsWith('fe8') || addr.startsWith('fe9') || addr.startsWith('fea') || addr.startsWith('feb') || addr.startsWith('ff')) return false
+  if (addr.startsWith('100::') || addr.startsWith('2001:db8:') || addr.startsWith('64:ff9b:')) return false
+  return true
+}
+
+const DEFAULT_DIAL = o => o
+
+export async function assertPublicHost(hostname, lookup = dnsLookup) {
+  const host = hostname.replace(/^\[|\]$/g, '')
+  if (isIP(host)) {
+    if (!isPublicIP(host)) throw new Error('egress refused: non-public address')
+    return
+  }
+  const res = await lookup(host, { all: true })
+  if (!res.length || res.some(r => !isPublicIP(r.address))) throw new Error('egress refused: non-public address')
+}
 
 // Hop-by-hop: for this hop, never sent on (RFC 9110 7.6.1). `expect` too: fetch refuses to send it, and Node has
 // already answered 100 Continue.
@@ -19,8 +63,9 @@ const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade',
 // Sends a forward decision upstream. Redirects are never followed: the next hop could be any host, and the request
 // still carries the secret. The agent does not choose the response encoding: its Accept-Charset and Accept-Encoding
 // are dropped, fetch asks for what it can decode, and the scrub reads the decoded bytes.
-export function sendUpstream(forward, { method, body, dial = o => o }) {
+export async function sendUpstream(forward, { method, body, dial = DEFAULT_DIAL }) {
   const target = new URL(forward.url)
+  if (dial === DEFAULT_DIAL) await assertPublicHost(target.hostname)
   // Proxy-Authorization is for this hop: it is searched for handles (7.4 step 3) and never sent on.
   const headers = forward.headers.filter(([h]) => !/^(accept-(charset|encoding)|proxy-authorization)$/i.test(h))
   return fetch(dial(target.origin) + target.pathname + target.search, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' })
@@ -28,8 +73,9 @@ export function sendUpstream(forward, { method, body, dial = o => o }) {
 
 // A minted site's token request (section 5.2): a POST to the token endpoint, never redirected, answered within 15
 // seconds and in at most 64 KiB, or it fails.
-export const tokenPost = (dial = o => o) => async (url, { headers, body }) => {
+export const tokenPost = (dial = DEFAULT_DIAL) => async (url, { headers, body }) => {
   const u = new URL(url)
+  if (dial === DEFAULT_DIAL) await assertPublicHost(u.hostname)
   const all = headers.some(([h]) => h.toLowerCase() === 'accept') ? headers : [['Accept', 'application/json'], ...headers]
   const r = await fetch(dial(u.origin) + u.pathname + u.search, { method: 'POST', headers: all, body, redirect: 'manual', signal: AbortSignal.timeout(15000) })
   const b = Buffer.from(await r.arrayBuffer())
@@ -87,7 +133,7 @@ export function forThisHop(pairs) {
   const headers = pairs.filter(([h]) => { const n = h.toLowerCase(); return n === 'proxy-authorization' || !HOP.has(n) && !named.has(n) })
   return { headers, upgrade }
 }
-export function serve(gate, { dial = o => o, relay = false, control = null, port = 0 } = {}) {
+export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null, port = 0 } = {}) {
   const server = createServer(async (req, res) => {
     // The body is read whole (its hash is in the proof and the receipt), up to the gate's limit. Past it, the rest is
     // read and dropped, so the agent gets the 413 instead of a reset connection.

@@ -88,8 +88,8 @@ const psqlMeta = s => /\\(?:!|setenv\b|getenv\b|ir?\b|include(?:_relative)?\b|e\
 const MYSQL_META = /\\[!p.etd]|(?:^|[;\n\r])\s*(?:system|pager|source|edit|tee|delimiter)\b|\\g\s*(?:system|pager|source|edit|tee|delimiter)\b/
 const MYSQL_OPTS = ['pager', 'tee', 'defaults-file', 'defaults-extra-file', 'defaults-group-suffix', 'plugin-dir', 'default-auth', 'login-path']
 const AWS_OPTS = ['profile', 'endpoint-url', 'ca-bundle', 'no-verify-ssl']
-const SQLITE_OPTS = ['cmd', 'init', 'unsafe-testing', 'nonce', 'archive', 'a']
-const SQLITE_1ARG = new Set(['separator', 'nullvalue', 'newline', 'vfs', 'maxsize', 'pagesize', 'mmap', 'escape', 'chunk', 'deserializer'])
+const SQLITE_OPTS = ['cmd', 'init', 'unsafe-testing', 'nonce', 'archive', 'a', 'interactive']
+const SQLITE_1ARG = new Set(['separator', 'nullvalue', 'newline', 'vfs', 'maxsize', 'pagesize', 'mmap', 'escape', 'chunk', 'deserializer', 'screenwidth', 'key', 'hexkey', 'textkey', 'alg'])
 const SQLITE_2ARG = new Set(['lookaside', 'pagecache'])
 const SQLITE_FUNCS = /\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)\s*\(/
 const PSQL_MAX_FILE = 1 << 20

@@ -124,8 +124,8 @@ var (
 	ghJqEnv      = regexp.MustCompile(`\$ENV\b|\benv\b`)
 	ghClusterQ   = regexp.MustCompile(`^-[A-Za-z]*q([\s\S]*)$`)
 	psqlLongRe   = regexp.MustCompile(`^--([A-Za-z0-9-]+)(?:=([\s\S]*))?$`)
-	sqliteOpts   = map[string]bool{"cmd": true, "init": true, "unsafe-testing": true, "nonce": true, "archive": true, "a": true}
-	sqlite1Arg   = map[string]bool{"separator": true, "nullvalue": true, "newline": true, "vfs": true, "maxsize": true, "pagesize": true, "mmap": true, "escape": true, "chunk": true, "deserializer": true}
+	sqliteOpts   = map[string]bool{"cmd": true, "init": true, "unsafe-testing": true, "nonce": true, "archive": true, "a": true, "interactive": true}
+	sqlite1Arg   = map[string]bool{"separator": true, "nullvalue": true, "newline": true, "vfs": true, "maxsize": true, "pagesize": true, "mmap": true, "escape": true, "chunk": true, "deserializer": true, "screenwidth": true, "key": true, "hexkey": true, "textkey": true, "alg": true}
 	sqlite2Arg   = map[string]bool{"lookaside": true, "pagecache": true}
 	sqliteDot    = regexp.MustCompile(`(?:^|[;\n])` + jsSpace + `*\.`)
 	sqliteFuncs  = regexp.MustCompile(`\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)` + jsSpace + `*\(`)

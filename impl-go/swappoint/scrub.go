@@ -187,15 +187,16 @@ func holdsPrivateKey(b []byte) bool {
 }
 
 type Scrubber struct {
-	forms   []form
-	byFirst [256][]int
-	quad    [1 << 16 / 64]uint64 // a bit for the hash of each form's first four bytes
-	maxLen  int
-	values  [][]byte
-	vals    valueIndex
-	names   []string
-	lower   *Scrubber // every form and value lowercased, for header names
-	fold    bool      // this is the lowercase set: compare in any case
+	forms       []form
+	byFirst     [256][]int
+	quad        [1 << 16 / 64]uint64 // a bit for the hash of each form's first four bytes
+	maxLen      int
+	values      [][]byte
+	vals        valueIndex
+	encodedVals valueIndex
+	names       []string
+	lower       *Scrubber // every form and value lowercased, for header names
+	fold        bool      // this is the lowercase set: compare in any case
 }
 
 func jsEscBody(s string) string { q := jsString(s); return q[1 : len(q)-1] }
@@ -313,23 +314,67 @@ func formsOf(v []byte) []string {
 	return out
 }
 
+// encodedFormsOf lists non-plain encodings (hex and base64 standard/URL-safe
+// whole, unpadded, and 3-alignment cores) that can survive a composed outer
+// escape (JSON `\/`, URL `%2F`/`%2B`/`%3D`, or MIME `\r\n` line wrapping).
+func encodedFormsOf(v []byte) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(x string) {
+		if len(x) >= 8 && !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	hx := hex.EncodeToString(v)
+	add(hx)
+	add(strings.ToUpper(hx))
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+		add(enc.EncodeToString(v))
+		raw := enc.WithPadding(base64.NoPadding)
+		add(raw.EncodeToString(v))
+		for k := 0; k < 3; k++ {
+			add(b64Aligned(raw, v, k))
+		}
+	}
+	return out
+}
+
+func stripCRLF(b []byte) []byte {
+	if bytes.IndexAny(b, "\r\n") < 0 {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for _, c := range b {
+		if c != '\r' && c != '\n' {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func newScrubber(keys []*Key) *Scrubber {
 	var forms []form
 	var values [][]byte
+	var encoded [][]byte
 	var names []string
 	for _, k := range keys {
 		rep := []byte("[secret " + k.Name + "]")
 		// A minted site's tokens and rotated-out values are scrubbed like
 		// the value (section 7.5).
 		for _, v := range append([]secret{k.value}, k.retired...) {
-			values = append(values, []byte(v))
+			vb := []byte(v)
+			values = append(values, vb)
 			names = append(names, k.Name)
-			for _, f := range formsOf(v) {
+			for _, f := range formsOf(vb) {
 				forms = append(forms, form{b: []byte(f), rep: rep})
+			}
+			for _, e := range encodedFormsOf(vb) {
+				encoded = append(encoded, []byte(e))
 			}
 		}
 	}
-	sc := buildScrubber(forms, values, names)
+	sc := buildScrubber(forms, values, encoded, names)
 	lf := make([]form, len(forms))
 	for i, f := range forms {
 		lf[i] = form{b: lowerASCII(f.b), rep: f.rep}
@@ -338,12 +383,16 @@ func newScrubber(keys []*Key) *Scrubber {
 	for i, v := range values {
 		lv[i] = lowerASCII(v)
 	}
-	sc.lower = buildScrubber(lf, lv, names)
+	le := make([][]byte, len(encoded))
+	for i, e := range encoded {
+		le[i] = lowerASCII(e)
+	}
+	sc.lower = buildScrubber(lf, lv, le, names)
 	sc.lower.fold = true
 	return sc
 }
 
-func buildScrubber(all []form, values [][]byte, names []string) *Scrubber {
+func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string) *Scrubber {
 	sc := &Scrubber{values: values, names: names}
 	seen := map[string]bool{}
 	for _, f := range all {
@@ -362,6 +411,7 @@ func buildScrubber(all []form, values [][]byte, names []string) *Scrubber {
 	}
 	sc.maxLen = max(sc.maxLen, shapeMax)
 	sc.vals = newValueIndex(values)
+	sc.encodedVals = newValueIndex(encoded)
 	return sc
 }
 
@@ -660,14 +710,22 @@ func paddedEntity(b []byte) bool {
 	}
 }
 
-// leaks says whether any value is readable in text or in its decoded view, or
-// the text or its first decoding round holds a zero-padded entity.
+// leaks says whether any value is readable in text or in its decoded view
+// (including composed encodings such as JSON-escaped, URL-encoded, or
+// MIME-wrapped base64/hex), or the text or its first decoding round holds a
+// zero-padded entity.
 func (sc *Scrubber) leaks(text []byte) bool {
 	if sc.vals.in(text) {
 		return true
 	}
 	if !sc.fold && holdsPrivateKey(text) {
 		return true
+	}
+	if bytes.IndexAny(text, "\r\n") >= 0 {
+		flat := stripCRLF(text)
+		if sc.encodedVals.in(flat) || (!sc.fold && holdsPrivateKey(flat)) {
+			return true
+		}
 	}
 	if bytes.IndexByte(text, 0) >= 0 || bytes.ContainsAny(text, "&\\%") {
 		r1 := decodeRound(text)
@@ -681,8 +739,14 @@ func (sc *Scrubber) leaks(text []byte) bool {
 		if sc.fold {
 			dv = lowerASCII(dv)
 		}
-		if sc.vals.in(dv) {
+		if sc.vals.in(dv) || sc.encodedVals.in(dv) {
 			return true
+		}
+		if bytes.IndexAny(dv, "\r\n") >= 0 {
+			flatDV := stripCRLF(dv)
+			if sc.encodedVals.in(flatDV) || (!sc.fold && holdsPrivateKey(flatDV)) {
+				return true
+			}
 		}
 	}
 	return false
