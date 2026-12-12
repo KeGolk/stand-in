@@ -2,6 +2,7 @@ package swappoint
 
 import (
 	"bufio"
+	"bytes"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
@@ -12,6 +13,22 @@ import (
 	"strconv"
 	"strings"
 )
+
+// rewindReader records bytes read while probing for a zlib header so a failed
+// zlib.NewReader falls back to raw RFC 1951 deflate without losing those bytes.
+type rewindReader struct {
+	r         io.Reader
+	recording bool
+	buf       []byte
+}
+
+func (rr *rewindReader) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if rr.recording && n > 0 {
+		rr.buf = append(rr.buf, p[:n]...)
+	}
+	return n, err
+}
 
 var hopHeaders = map[string]bool{"connection": true, "keep-alive": true, "proxy-connection": true, "te": true,
 	"trailer": true, "transfer-encoding": true, "upgrade": true, "host": true, "content-length": true,
@@ -136,16 +153,23 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	case "", "identity":
 	case "gzip", "x-gzip":
 		if gr, err := gzip.NewReader(resp.Body); err == nil {
+			defer gr.Close()
 			body = gr
 		} else {
 			withhold = true
 		}
 	case "deflate":
 		br := bufio.NewReader(resp.Body)
-		if zr, err := zlib.NewReader(br); err == nil {
+		rr := &rewindReader{r: br, recording: true}
+		if zr, err := zlib.NewReader(rr); err == nil {
+			rr.recording = false
+			rr.buf = nil
+			defer zr.Close()
 			body = zr
 		} else {
-			body = flate.NewReader(br)
+			fr := flate.NewReader(io.MultiReader(bytes.NewReader(rr.buf), br))
+			defer fr.Close()
+			body = fr
 		}
 	default:
 		withhold = true
@@ -180,7 +204,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	var hdrs []Header
 	for _, n := range names {
 		ln := strings.ToLower(n)
-		if hopHeaders[ln] && ln != "dpop" || ln == "content-encoding" {
+		if hopHeaders[ln] && ln != "dpop" || ln == "content-encoding" || strings.HasPrefix(ln, "sti-") {
 			continue
 		}
 		if !sc.nameClean(n) {

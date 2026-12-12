@@ -4,7 +4,7 @@
 // and starts it with the value in its environment and nothing the caller chose that could steer it. What the program
 // prints is scrubbed. The value is never in argv, the agent's environment or a file; the program itself holds it,
 // which is what E2 means.
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { constants as os } from 'node:os'
@@ -85,11 +85,34 @@ const psqlMeta = s => /\\(?:!|setenv\b|getenv\b|ir?\b|include(?:_relative)?\b|e\
 // mysql client commands that run a program, page, write or read a file, or open an editor (read in lowercase). The
 // long forms count at the start of any line, as the client reads them there whenever no statement is open (after a
 // comment line, or a statement another delimiter ended); delimiter itself is refused so that no statement end hides.
-const MYSQL_META = /\\[!p.etd]|(?:^|[;\n\r])\s*(?:system|pager|source|edit|tee|delimiter)\b/
+const MYSQL_META = /\\[!p.etd]|(?:^|[;\n\r])\s*(?:system|pager|source|edit|tee|delimiter)\b|\\g\s*(?:system|pager|source|edit|tee|delimiter)\b/
 const MYSQL_OPTS = ['pager', 'tee', 'defaults-file', 'defaults-extra-file', 'defaults-group-suffix', 'plugin-dir', 'default-auth', 'login-path']
 const AWS_OPTS = ['profile', 'endpoint-url', 'ca-bundle', 'no-verify-ssl']
 const SQLITE_OPTS = ['cmd', 'init', 'unsafe-testing', 'nonce', 'archive', 'a']
+const SQLITE_1ARG = new Set(['separator', 'nullvalue', 'newline', 'vfs', 'maxsize', 'pagesize', 'mmap', 'escape', 'chunk', 'deserializer'])
+const SQLITE_2ARG = new Set(['lookaside', 'pagecache'])
 const SQLITE_FUNCS = /\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)\s*\(/
+const PSQL_MAX_FILE = 1 << 20
+
+function readRegularFileBounded(path, max) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.size > max) return null
+    const buf = Buffer.allocUnsafe(Math.min(st.size + 1, max + 1))
+    let total = 0
+    while (total < buf.length) {
+      const n = readSync(fd, buf, total, buf.length - total, null)
+      if (n === 0) break
+      total += n
+    }
+    if (total > max) return null
+    return buf.subarray(0, total).toString('utf8')
+  } catch { return null } finally {
+    if (fd !== undefined) { try { closeSync(fd) } catch { /* ignore */ } }
+  }
+}
 
 // An argument and the values it may carry: after `=` in a long option, after the letter in an attached short one.
 const readings = a => [a, ...(/^--[^=]+=/.test(a) ? [a.slice(a.indexOf('=') + 1)] : []), ...(/^-[A-Za-z]/.test(a) && a.length > 2 ? [a.slice(2)] : [])]
@@ -127,7 +150,12 @@ export function listedRefusal(name, args, cwd) {
         const a = args[i]
         if (a === '--hostname' || a.startsWith('--hostname=')) return 'gh --hostname sends the token to another host'
         // A jq filter can read the environment ($ENV, env) and print the token in a form the scrub cannot see.
-        const jq = a === '-q' || a === '--jq' ? args[i + 1] ?? '' : a.startsWith('--jq=') ? a.slice(5) : a.length > 2 && a.startsWith('-q') ? a.slice(2) : null
+        // Cobra/pflag also expands clustered short flags (-iq '$ENV.GH_TOKEN' or -iq$ENV.GH_TOKEN).
+        let jq = a === '-q' || a === '--jq' ? args[i + 1] ?? '' : a.startsWith('--jq=') ? a.slice(5) : a.length > 2 && a.startsWith('-q') ? a.slice(2) : null
+        if (jq === null && a.startsWith('-') && !a.startsWith('--')) {
+          const m = /^-[A-Za-z]+q([\s\S]*)$/.exec(a)
+          if (m) jq = m[1] !== '' ? m[1] : (args[i + 1] ?? '')
+        }
         if (jq !== null && /\$ENV\b|\benv\b/.test(jq)) return 'gh --jq reading the environment can print the token'
       }
       return null
@@ -150,15 +178,24 @@ export function listedRefusal(name, args, cwd) {
         const a = args[i]
         if (readings(a).some(psqlMeta)) return 'psql \\!, \\setenv, \\getenv, \\i, \\e, \\c and a meta-command that pipes or holds a backquote run a program, read another file or the environment, open an editor or connect elsewhere'
         if (a.startsWith('|') || /^(?:-o|--output=?)\|/.test(a)) return 'psql output to |command runs a program'
+        // GNU getopt_long accepts unambiguous prefixes of --output, --file, and --command.
+        const lm = /^--([A-Za-z0-9-]+)(?:=([\s\S]*))?$/.exec(a)
+        const longName = lm?.[1] ?? ''
+        const longHasEq = lm !== null && lm[2] !== undefined
+        if (longName && 'output'.startsWith(longName) && longHasEq && lm[2].startsWith('|')) return 'psql output to |command runs a program'
         // One option per argument for the options that take SQL, a file or an output: a cluster such as -Xf hides them.
         if (/^-[A-Za-z]{2,}/.test(a) && /[cfo]/.test(a.slice(2)) && !/^-[cfo]/.test(a)) return 'psql options that take SQL, a file or an output are written one per argument'
-        const file = a === '-f' || a === '--file' ? args[i + 1] : a.length > 2 && a.startsWith('-f') ? a.slice(2) : a.startsWith('--file=') ? a.slice(7) : null
-        if (a === '-c' || a === '--command' || a.length > 2 && a.startsWith('-c') || a.startsWith('--command=')) sql = true
+        const isFileLong = longName.length >= 3 && 'file'.startsWith(longName)
+        const file = a === '-f' || (isFileLong && !longHasEq) ? args[i + 1]
+          : a.length > 2 && a.startsWith('-f') ? a.slice(2)
+          : isFileLong && longHasEq ? lm[2] : null
+        const isCmdLong = longName.length >= 2 && 'command'.startsWith(longName)
+        if (a === '-c' || isCmdLong || a.length > 2 && a.startsWith('-c')) sql = true
         if (file !== null) {
           sql = true
-          if (file === undefined || file === '-') return 'psql -f reads a file, never standard input'
-          let text
-          try { text = readFileSync(resolve(cwd, file), 'utf8') } catch { return 'psql -f: the file cannot be read to check it' }
+          if (file === undefined || file === '-' || file === '/dev/stdin' || file.startsWith('/dev/fd/') || file.startsWith('/proc/self/fd/')) return 'psql -f reads a file, never standard input'
+          const text = readRegularFileBounded(resolve(cwd, file), PSQL_MAX_FILE)
+          if (text === null) return 'psql -f: the file cannot be read to check it'
           if (psqlMeta(text)) return 'psql -f: the file holds a meta-command that runs a program, reads another file or opens an editor'
         }
       }
@@ -168,7 +205,8 @@ export function listedRefusal(name, args, cwd) {
       let sql = false
       for (const a of args) {
         if (readings(a).some(x => MYSQL_META.test(low(x)))) return 'mysql system, \\!, pager, tee, edit and source run, write or read something else'
-        const long = /^--([A-Za-z0-9_-]+)/.exec(a)?.[1].replace(/_/g, '-').toLowerCase()
+        let long = /^--([A-Za-z0-9_-]+)/.exec(a)?.[1].replace(/_/g, '-').toLowerCase()
+        if (long?.startsWith('loose-')) long = long.slice(6)
         // An unambiguous prefix (--pag) is the option to some mysql clients.
         if (long && long.length >= 2 && MYSQL_OPTS.some(o => o.startsWith(long) || long.startsWith(o))) return `mysql --${long} can run or load another program`
         if (a === '-e' || a.length > 2 && a.startsWith('-e') || a === '--execute' || a.startsWith('--execute=')) sql = true
@@ -177,10 +215,18 @@ export function listedRefusal(name, args, cwd) {
     }
     case 'sqlite3': {
       const plain = []
-      for (const a of args) {
-        const o = /^--?([A-Za-z0-9_-]+)/.exec(a)?.[1].toLowerCase()
+      let endOpts = false
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]
+        if (!endOpts && a === '--') { endOpts = true; continue }
+        const o = !endOpts ? /^--?([A-Za-z0-9_-]+)/.exec(a)?.[1].toLowerCase() : undefined
         if (o !== undefined && SQLITE_OPTS.includes(o)) return `sqlite3 -${o} runs dot commands or leaves safe mode`
-        if (o === undefined) plain.push(a)
+        if (o !== undefined) {
+          if (SQLITE_1ARG.has(o)) i += 1
+          else if (SQLITE_2ARG.has(o)) i += 2
+          continue
+        }
+        plain.push(a)
       }
       if (plain.length < 2) return 'sqlite3 runs only with a database and SQL (never interactive)'
       for (const a of plain.slice(1)) {
@@ -261,7 +307,7 @@ export function decideRun(keys, { names, argv, env, cwd }) {
   if (why) return refuse('command-refused', why)
   const out = {}
   for (const [k, v] of Object.entries(env)) if (PASSED.test(k)) out[k] = v
-  out.PATH = [...new Set([...SYSTEM_PATH, dirname(p.found), dirname(p.real)])].join(':')
+  out.PATH = [...new Set([...SYSTEM_PATH, dirname(p.real)])].join(':')
   for (const k of ks) for (const v of k.allow) if (env[v] !== undefined) out[v] = env[v]
   Object.assign(out, forcedEnv(name))
   for (const k of ks) out[k.name] = k.value

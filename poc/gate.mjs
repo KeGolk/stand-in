@@ -54,7 +54,7 @@ export function exactTarget(origin, target) {
 // backslash, no empty segment.
 export function plainPath(p) {
   const l = p.toLowerCase()
-  if (l.includes('//') || /%2e|%2f|%5c|%25/.test(l)) return false
+  if (l.includes('//') || /%2e|%2f|%5c|%25|%3b/.test(l)) return false
   return !p.split('/').some(s => { const seg = s.split(';')[0]; return seg === '.' || seg === '..' })
 }
 
@@ -454,6 +454,7 @@ export class Gate {
     // An upgrade (WebSocket, h2c) turns the connection into a stream no rule or scrub sees into.
     if (req.upgrade) return this.#refuse('bad-request', 'an upgrade is not forwarded', ctx)
     if ((method === 'GET' || method === 'HEAD') && body.length) return this.#refuse('bad-request', `a ${method} request has no body`, ctx)
+    if (req.headers.filter(([h]) => h.toLowerCase() === 'content-type').length > 1) return this.#refuse('bad-request', 'Content-Type is sent more than once', ctx)
     if (!exactTarget(origin, req.path)) return this.#refuse('path-not-plain', 'the target must start with / and survive URL parsing unchanged', ctx)
     if (![...this.#keys.values()].some(k => k.locations.includes(origin))) return this.#refuse('host-not-bound', `${host} is not bound to any key`, ctx)
 

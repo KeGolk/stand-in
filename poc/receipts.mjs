@@ -6,7 +6,7 @@
 // Hushporter), each link is an HMAC under it, every line carries its number `n`, and `head()` gives the count and
 // last link to keep outside the file (the keychain again, or sent to the custodian). `verify` with the key and a
 // head catches a rewrite and a cut.
-import { openSync, writeSync, fdatasyncSync, readFileSync, existsSync } from 'node:fs'
+import { openSync, writeSync, fdatasyncSync, ftruncateSync, statSync, readFileSync, existsSync } from 'node:fs'
 import { createHash, createHmac } from 'node:crypto'
 import { signJWS, verifyJWS, sha256u } from './jose.mjs'
 
@@ -26,6 +26,8 @@ export class Receipts {
     this.#lines = lines
     this.last = lines.length ? link(key, lines.at(-1)) : 'start'
     this.n = lines.length
+    this.size = existsSync(path) ? statSync(path).size : 0
+    this._fsync = fd => fdatasyncSync(fd)
   }
 
   #lines
@@ -39,8 +41,16 @@ export class Receipts {
     const line = JSON.stringify({ v: 'sti1', n: this.n, ts: new Date().toISOString(), ...clean, prev: this.last })
     // One descriptor for the life of the log: opening the file for every line cost a fifth of a decision.
     this.fd ??= openSync(this.path, 'a', 0o600)
-    writeSync(this.fd, line + '\n')
-    if (this.sync) fdatasyncSync(this.fd)
+    const payload = line + '\n'
+    const before = this.size
+    try {
+      writeSync(this.fd, payload)
+      if (this.sync) this._fsync(this.fd)
+    } catch (e) {
+      try { ftruncateSync(this.fd, before) } catch { /* best-effort rollback */ }
+      throw e
+    }
+    this.size = before + Buffer.byteLength(payload, 'utf8')
     this.last = link(this.key, line)
     this.n++
   }

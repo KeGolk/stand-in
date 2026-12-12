@@ -644,11 +644,13 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 		return errors.New("the receipts file is gone or was replaced")
 	}
 	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
+		_ = sp.rf.Truncate(sp.rsize)
 		return err
 	}
 	// A relay's receipts reach the disk before the request leaves (section 9).
 	if sp.cfg.Relay || sp.cfg.SyncReceipts {
 		if err := sp.rf.Sync(); err != nil {
+			_ = sp.rf.Truncate(sp.rsize)
 			return err
 		}
 	}

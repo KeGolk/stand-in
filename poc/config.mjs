@@ -22,7 +22,7 @@ export function egressReady(env = process.env, argv = process.execArgv) {
 export function fromConfig(path, env = process.env, argv = process.execArgv) {
   const cfg = JSON.parse(readFileSync(path, 'utf8'))
   if (cfg.standin_harness !== 1) throw new Error('not an Stand-in harness config')
-  if (cfg.upstream === undefined) egressReady(env, argv)
+  if (!cfg.upstream) egressReady(env, argv)
   let offset = 0   // seconds the harness moved the clock
   const clock = () => new Date(Date.now() + offset * 1000)
 
@@ -42,6 +42,7 @@ export function fromConfig(path, env = process.env, argv = process.execArgv) {
   const gate = new Gate({
     audience: cfg.audience, publicURL: cfg.public_url ?? cfg.audience, keys: cfg.keys, anchor: cfg.custodian ?? null,
     approver, approverKeys: cfg.approver?.device_keys ?? [], handleTTL: cfg.handle_ttl ?? 0, receipts, clock, post: tokenPost(dial),
+    ...(cfg.max_body != null ? { maxBody: cfg.max_body } : {}),
   })
   return { cfg, gate, receipts, dial, setNow: now => { offset = now - Date.now() / 1000 }, clock }
 }

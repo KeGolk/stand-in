@@ -51,7 +51,7 @@ export function responseHeaders(gate, up, name, seen = {}) {
   // A header whose name holds a form, in any case, is dropped whole: a name cannot carry a `[secret NAME]` mark, and
   // names arrive lowercased, which is all of a hex value.
   up.headers.forEach((v, h) => {
-    if (HOP.has(h) || h === 'content-encoding') return
+    if (HOP.has(h) || h === 'content-encoding' || h.startsWith('sti-')) return
     if (gate.scrubber.holdsAnyCase(h)) { seen.value = true; return }
     if (CREDENTIAL_HEADER.test(h)) { seen.credential = true; return }
     // A header value that had to be withheld counts as a reflected value, not a withheld body.

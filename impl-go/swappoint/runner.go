@@ -118,11 +118,15 @@ var (
 	psqlMeta1    = regexp.MustCompile(`\\(?:!|setenv\b|getenv\b|ir?\b|include(?:_relative)?\b|e\b|edit\b|ef\b|ev\b|c\b|connect\b)`)
 	psqlMeta2    = regexp.MustCompile("\\\\[A-Za-z]+[^\\n]*[|`]")
 	psqlCopy     = regexp.MustCompile(`\\copy\b[^\n]*\bprogram\b`) // read in lowercase
-	mysqlMeta    = regexp.MustCompile(`\\[!p.etd]|(?:^|[;\n\r])` + jsSpace + `*(?:system|pager|source|edit|tee|delimiter)\b`)
+	mysqlMeta    = regexp.MustCompile(`\\[!p.etd]|(?:^|[;\n\r])` + jsSpace + `*(?:system|pager|source|edit|tee|delimiter)\b|\\g` + jsSpace + `*(?:system|pager|source|edit|tee|delimiter)\b`)
 	mysqlOpts    = []string{"pager", "tee", "defaults-file", "defaults-extra-file", "defaults-group-suffix", "plugin-dir", "default-auth", "login-path"}
 	awsOpts      = []string{"profile", "endpoint-url", "ca-bundle", "no-verify-ssl"}
 	ghJqEnv      = regexp.MustCompile(`\$ENV\b|\benv\b`)
+	ghClusterQ   = regexp.MustCompile(`^-[A-Za-z]*q([\s\S]*)$`)
+	psqlLongRe   = regexp.MustCompile(`^--([A-Za-z0-9-]+)(?:=([\s\S]*))?$`)
 	sqliteOpts   = map[string]bool{"cmd": true, "init": true, "unsafe-testing": true, "nonce": true, "archive": true, "a": true}
+	sqlite1Arg   = map[string]bool{"separator": true, "nullvalue": true, "newline": true, "vfs": true, "maxsize": true, "pagesize": true, "mmap": true, "escape": true, "chunk": true, "deserializer": true}
+	sqlite2Arg   = map[string]bool{"lookaside": true, "pagecache": true}
 	sqliteDot    = regexp.MustCompile(`(?:^|[;\n])` + jsSpace + `*\.`)
 	sqliteFuncs  = regexp.MustCompile(`\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)` + jsSpace + `*\(`)
 	longOptRe    = regexp.MustCompile(`^--([A-Za-z0-9_-]+)`)
@@ -240,6 +244,7 @@ func listedRefusal(name string, args []string, cwd string) string {
 				return "gh --hostname sends the token to another host"
 			}
 			// A jq filter can read the environment ($ENV, env) and print the token in a form the scrub cannot see.
+			// Cobra/pflag also expands clustered short flags (-iq '$ENV.GH_TOKEN' or -iq$ENV.GH_TOKEN).
 			jq, has := "", true
 			switch {
 			case a == "-q" || a == "--jq":
@@ -252,6 +257,16 @@ func listedRefusal(name string, args []string, cwd string) string {
 				jq = a[2:]
 			default:
 				has = false
+				if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
+					if m := ghClusterQ.FindStringSubmatch(a); m != nil {
+						has = true
+						if m[1] != "" {
+							jq = m[1]
+						} else if i+1 < len(args) {
+							jq = args[i+1]
+						}
+					}
+				}
 			}
 			if has && ghJqEnv.MatchString(jq) {
 				return "gh --jq reading the environment can print the token"
@@ -283,12 +298,25 @@ func listedRefusal(name string, args []string, cwd string) string {
 			if strings.HasPrefix(a, "|") || strings.HasPrefix(a, "-o|") || strings.HasPrefix(a, "--output|") || strings.HasPrefix(a, "--output=|") {
 				return "psql output to |command runs a program"
 			}
+			// GNU getopt_long accepts unambiguous prefixes of --output, --file, and --command.
+			longName, longVal, longHasEq := "", "", false
+			if m := psqlLongRe.FindStringSubmatch(a); m != nil {
+				longName = m[1]
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					longHasEq = true
+					longVal = a[eq+1:]
+				}
+			}
+			if longName != "" && strings.HasPrefix("output", longName) && longHasEq && strings.HasPrefix(longVal, "|") {
+				return "psql output to |command runs a program"
+			}
 			if clusterRe.MatchString(a) && strings.ContainsAny(a[2:], "cfo") && !strings.ContainsAny(a[1:2], "cfo") {
 				return "psql options that take SQL, a file or an output are written one per argument"
 			}
+			isFileLong := len(longName) >= 3 && strings.HasPrefix("file", longName)
 			file, hasFile := "", false
 			switch {
-			case a == "-f" || a == "--file":
+			case a == "-f" || (isFileLong && !longHasEq):
 				hasFile = true
 				if i+1 < len(args) {
 					file = args[i+1]
@@ -297,22 +325,23 @@ func listedRefusal(name string, args []string, cwd string) string {
 				}
 			case len(a) > 2 && strings.HasPrefix(a, "-f"):
 				file, hasFile = a[2:], true
-			case strings.HasPrefix(a, "--file="):
-				file, hasFile = a[7:], true
+			case isFileLong && longHasEq:
+				file, hasFile = longVal, true
 			}
-			if a == "-c" || a == "--command" || len(a) > 2 && strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "--command=") {
+			isCmdLong := len(longName) >= 2 && strings.HasPrefix("command", longName)
+			if a == "-c" || isCmdLong || len(a) > 2 && strings.HasPrefix(a, "-c") {
 				sql = true
 			}
 			if hasFile {
 				sql = true
-				if file == "-" {
+				if file == "-" || file == "/dev/stdin" || strings.HasPrefix(file, "/dev/fd/") || strings.HasPrefix(file, "/proc/self/fd/") {
 					return "psql -f reads a file, never standard input"
 				}
 				p := file
 				if !filepath.IsAbs(p) {
 					p = filepath.Join(cwd, p)
 				}
-				text, err := os.ReadFile(p)
+				text, err := readRegularFileBounded(p, 1<<20)
 				if err != nil {
 					return "psql -f: the file cannot be read to check it"
 				}
@@ -332,6 +361,7 @@ func listedRefusal(name string, args []string, cwd string) string {
 			}
 			if m := longOptRe.FindStringSubmatch(a); m != nil {
 				long := strings.ToLower(strings.ReplaceAll(m[1], "_", "-"))
+				long = strings.TrimPrefix(long, "loose-")
 				for _, o := range mysqlOpts {
 					if len(long) >= 2 && (strings.HasPrefix(o, long) || strings.HasPrefix(long, o)) {
 						return "mysql --" + long + " can run or load another program"
@@ -347,12 +377,26 @@ func listedRefusal(name string, args []string, cwd string) string {
 		}
 	case "sqlite3":
 		var plain []string
-		for _, a := range args {
-			if m := dashOptRe.FindStringSubmatch(a); m != nil {
-				if o := strings.ToLower(m[1]); sqliteOpts[o] {
-					return "sqlite3 -" + o + " runs dot commands or leaves safe mode"
-				}
+		endOpts := false
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if !endOpts && a == "--" {
+				endOpts = true
 				continue
+			}
+			if !endOpts {
+				if m := dashOptRe.FindStringSubmatch(a); m != nil {
+					o := strings.ToLower(m[1])
+					if sqliteOpts[o] {
+						return "sqlite3 -" + o + " runs dot commands or leaves safe mode"
+					}
+					if sqlite1Arg[o] {
+						i++
+					} else if sqlite2Arg[o] {
+						i += 2
+					}
+					continue
+				}
 			}
 			plain = append(plain, a)
 		}
@@ -600,7 +644,7 @@ func decideRun(keys map[string]*runKey, names, argv []string, env map[string]str
 		}
 	}
 	var path []string
-	for _, d := range append(append([]string{}, systemPath...), filepath.Dir(found), filepath.Dir(real)) {
+	for _, d := range append(append([]string{}, systemPath...), filepath.Dir(real)) {
 		if !contains(path, d) {
 			path = append(path, d)
 		}

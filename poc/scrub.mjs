@@ -61,7 +61,7 @@ const ESCAPE = /&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,8});|\\u([0-
 const PCT_NUL = /(?<!\\)%00/g
 const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(PCT_NUL, '\0').replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
   hx ? c(parseInt(hx, 16)) : dec ? c(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
-    : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? any : String.fromCharCode(parseInt(pct, 16)))
+    : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? (any === '0' ? '\0' : any) : String.fromCharCode(parseInt(pct, 16)))
 // A numeric entity padded with 32 or more zeros, plainly or after one round of decoding, is how a value is spread over
 // more text than a stream window holds (one character per 60 KB of zeros, say). No real page pads an entity like
 // that, so a streamed body that does is cut like one holding a value (section 7.5).

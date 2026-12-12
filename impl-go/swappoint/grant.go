@@ -225,12 +225,12 @@ func segments(p string) []string {
 // readSegment is a request segment as a deny path compares it; ok false when
 // it does not decode.
 func readSegment(s string) (string, bool) {
-	base, _, _ := strings.Cut(s, ";")
-	d, err := url.PathUnescape(base)
+	d, err := url.PathUnescape(s)
 	if err != nil || !utf8.ValidString(d) {
 		return "", false
 	}
-	return asciiLower(strings.TrimFunc(d, javaSpace)), true
+	base, _, _ := strings.Cut(d, ";")
+	return asciiLower(strings.TrimFunc(base, javaSpace)), true
 }
 
 // javaSpace is white space as Java's Character.isWhitespace has it: Spring

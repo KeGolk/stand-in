@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin && !windows
 
 package swappoint
 
@@ -7,10 +7,7 @@ import (
 	"errors"
 )
 
-// systemRoots: real egress is built for Linux so far. On macOS and Windows the
-// platform verifier also trusts roots a user-level process can add, which
-// section 7.7 rules out; until each has its own reader, only the harness
-// upstream is offered there.
+// systemRoots: unsupported OS fallback (section 7.7).
 func systemRoots() (*x509.CertPool, error) {
-	return nil, errors.New("real egress is built for Linux so far; this system needs the harness upstream (section 7.7)")
+	return nil, errors.New("real egress system root loader is not implemented for this OS (section 7.7)")
 }

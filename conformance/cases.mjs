@@ -777,7 +777,7 @@ export function cases(ctx) {
         check(r.refusal === 'out-of-scope', `${t}: got ${r.status} ${r.refusal ?? ''}`)
         check(up.seen.length === 0, `${t}: something reached the upstream`)
       }
-      for (const t of ['/v1/tokens/../x', '/v1/./tokens', '/v1//tokens', '/v1/%2e%2e/v1/tokens']) {
+      for (const t of ['/v1/tokens/../x', '/v1/./tokens', '/v1//tokens', '/v1/%2e%2e/v1/tokens', '/v1/..%3b/v1/tokens', '/v1/tokens%3Bfoo']) {
         up.clear()
         // Sent as written: fetch would resolve the dot segments first.
         const r = await raw(A.url, `GET /deny.example.com${t} HTTP/1.1`, [`Authorization: ${h.headers.authorization}`])
@@ -1199,6 +1199,10 @@ export function cases(ctx) {
         const r = await A.call('PUT', '/s3.eu-central-1.amazonaws.com/b/k', { headers: { ...v4, ...headers }, body: '{}' })
         check(ok ? r.status === 200 && up.seen.length === 1 : r.refusal === 'site-shape' && !up.seen.length, `${what}: got ${r.status} ${r.refusal ?? ''}`)
       }
+      // Duplicate Content-Type headers are refused (bad-request) so rqh and body checks never diverge.
+      up.clear()
+      const dupCT = await raw(A.url, 'POST /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, 'Content-Type: application/json', 'Content-Type: text/plain'], '{}')
+      check(dupCT.status === 400 && dupCT.refusal === 'bad-request' && !up.seen.length, `duplicate Content-Type: got ${dupCT.status} ${dupCT.refusal ?? ''}`)
     }],
     // Hop-by-hop headers are for the swap point's hop (RFC 9110 7.6.1): `Expect` and every header `Connection` names
     // are dropped before the decision, so the request is judged as it goes on (16.15).
