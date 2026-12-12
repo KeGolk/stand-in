@@ -467,3 +467,16 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   it now requires the same answer both ways, and the reference refuses the hosts Go does (an IPv6 literal, `_`,
   punycode, port 0, a last label starting `0x`). The fuzzer found port 0 and `https://0xx/` once the exception
   went; both inputs are kept in `testdata/fuzz/FuzzTokenURL`.
+
+## Thirtieth round (2026-12-12, daily review, SPEC 7.7)
+
+- `go.mod` now says `go 1.26.0` and `toolchain go1.27.5` (was `go 1.24`). The 1.0.0 release binary was built by
+  go1.27.5 from the old line, so it ran with Go 1.24's defaults: `tlssha1=1` (SHA-1 signatures in TLS 1.2),
+  `tlssecpmlkem=0` and `urlstrictcolons=0`. The swap point refuses `GODEBUG` in its environment for exactly these.
+  `TestBuildKeepsCurrentTLSDefaults` reads the test binary's `DefaultGODEBUG` and failed first under go1.27.5 on the
+  old line (go1.24.7 has none of these settings, so it passed there; the new line no longer builds on it).
+- `egressReady` refuses real egress when the build's `DefaultGODEBUG` holds any of 14 old TLS, certificate or URL
+  values (`oldDefaults`), or when the binary has no build information: a product that builds on the package with
+  an older go line or a `godebug` line of its own stops the same way. `TestRealEgressRefusesABuildWithOldTLSDefaults`
+  goes through each value with controls; before the go.mod change the existing real egress tests failed against
+  this check, which is how the old defaults showed up in the test binary too.

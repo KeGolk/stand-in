@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The Go swap point needs Go 1.26 or newer (`go.mod`: `go 1.26.0`, `toolchain go1.27.5`). The 1.0.0 binaries were built
+  by Go 1.27.5 from `go 1.24` and so ran with Go 1.24's TLS defaults, which allow SHA-1 signatures in TLS 1.2.
+- Real egress (SPEC 7.7) stops the start of a Go build whose default `GODEBUG` holds an old TLS, certificate or URL
+  setting, and of the reference when Node was started with any flag of its own (`--tls-keylog`, `--tls-min-v1.0`,
+  `--import` and others). The wire format is unchanged.
+
 ## 1.0.0 (2026-12-11)
 
 Frozen 1.0.0 release under the Apache License 2.0.

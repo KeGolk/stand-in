@@ -17,17 +17,27 @@ const here = fileURLToPath(new URL('..', import.meta.url))
 const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !EGRESS_ENV.includes(k)))
 
 test('the start stops while a variable sets a trust root, a proxy or a TLS setting', () => {
-  for (const v of EGRESS_ENV) assert.throws(() => egressReady({ [v]: '' }), e => e.message.startsWith(`${v} is set`), v)
-  egressReady({ HTTPS_PROXY: 'http://127.0.0.1:9', PATH: '/usr/bin' })   // the control: proxies Node's fetch never reads
+  for (const v of EGRESS_ENV) assert.throws(() => egressReady({ [v]: '' }, []), e => e.message.startsWith(`${v} is set`), v)
+  egressReady({ HTTPS_PROXY: 'http://127.0.0.1:9', PATH: '/usr/bin' }, [])   // the control: proxies Node's fetch never reads
+})
+
+// The Go swap point's 1.0.0 binary ran with Go 1.24's TLS defaults (SHA-1 signatures in TLS 1.2) because its go.mod
+// said go 1.24; its build's defaults now stop its start. Node's equivalent is a flag on its own command line: one can
+// lower the TLS version, write the session keys to a file, trust OpenSSL's store or load code before the swap point's.
+const FLAGS = ['--tls-min-v1.0', '--tls-keylog=/tmp/k', '--tls-cipher-list=RSA', '--use-openssl-ca', '--openssl-config=/tmp/c',
+  '--openssl-legacy-provider', '--use-env-proxy', '--insecure-http-parser', '--import=./x.mjs', '--require', '--max-old-space-size=64']
+test('the start stops while Node was started with a flag', () => {
+  for (const f of FLAGS) assert.throws(() => egressReady({}, [f]), e => e.message.startsWith(`Node was started with ${f.split('=')[0]}`), f)
+  egressReady({}, [])   // the control: no flag
 })
 
 // Starts the HTTP binding with a config that has no upstream; resolves with its exit code and output, or 'listening'.
-function start(env) {
+function start(env, flags = []) {
   const d = dir(), p = join(d, 'cfg.json')
   writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://a.gate.example', receipts: { path: join(d, 'r.jsonl') },
     keys: [{ name: 'REAL_KEY', value: plant(), locations: ['https://api.real.example'] }] }))
   return new Promise(resolve => {
-    const c = spawn(process.execPath, [join(here, 'standin-gate.mjs'), '--config', p], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const c = spawn(process.execPath, [...flags, join(here, 'standin-gate.mjs'), '--config', p], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     let out = '', err = ''
     c.stdout.on('data', b => { out += b; if (out.includes('listening')) { c.kill(); resolve({ listening: true }) } })
     c.stderr.on('data', b => { err += b })
@@ -40,6 +50,12 @@ test('the HTTP binding with no upstream refuses to start with SSL_CERT_FILE set,
   truthy(r.code === 2 && r.err.includes('refusing to start: SSL_CERT_FILE is set'), `exit ${r.code}`)
   const ok = await start(clean())
   truthy(ok.listening, `a clean environment: exit ${ok.code}`)
+})
+
+test('the HTTP binding with no upstream refuses to start under node --tls-keylog', async () => {
+  const d = dir()
+  const r = await start(clean(), [`--tls-keylog=${join(d, 'keys.log')}`])
+  truthy(r.code === 2 && r.err.includes('refusing to start: Node was started with --tls-keylog'), `exit ${r.code}`)
 })
 
 test('a host that answers in the clear gets no request and nothing of the value', async () => {

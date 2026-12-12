@@ -23,8 +23,9 @@ Where Stand-in stands on 2026-12-11 (version 1.0.0) and what comes next, in orde
    - HMAC request signing profiles, one per real provider, added when a real key needs one.
    - A receipt export for the IETF AUDIT work (SCITT), once that group fixes its record shape.
 5. Done 2026-12-09: the Go scrub no longer grows with keys (50 keys 21.7 ms per MB, 1 key 14.4; SPEC section 15).
-6. Build anything that ships with a supported Go (1.26 or 1.27 as of December 2026; the cloud containers have 1.24,
-   which is past support). `go.mod` stays at the minimum the code needs.
+6. Done 2026-12-12: `impl-go/go.mod` says `go 1.26.0` and `toolchain go1.27.5`. The code needs it: a build from an
+   older go line runs with that Go's TLS defaults (the 1.0.0 binary allowed SHA-1 signatures in TLS 1.2), and real
+   egress now refuses such a build (SPEC 7.7). An older local Go fetches 1.27.5 on its own.
 7. A deployable swap point (2 to 4 weeks of agent work, worth it only if people outside the Mac want it): turn
    `impl-go` into something people run, with TLS to real APIs and certificate checks, values kept in each OS's own
    store (macOS Keychain, Linux Secret Service, Windows Credential Manager), and approval through a passkey or the OS

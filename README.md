@@ -33,7 +33,7 @@ files are at the root.
 
 ## Run it
 
-Node 22 and Go 1.24 or newer (release binaries built with Go 1.27.5; on macOS: `brew install node@22 go`).
+Node 22 and Go 1.26 or newer (`go.mod` asks for Go 1.27.5, which the go command fetches when yours is older; on macOS: `brew install node@22 go`).
 
 ```
 ./check.sh                 # everything, about an hour

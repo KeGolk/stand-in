@@ -7,7 +7,7 @@ Found a security problem? Do not open an issue: follow [SECURITY.md](SECURITY.md
 
 ## Set up
 
-Node 22, Go 1.24 or newer and bash 5 (on macOS: `brew install node@22 go bash`). Neither implementation has
+Node 22, Go 1.26 or newer and bash 5 (on macOS: `brew install node@22 go bash`). Neither implementation has
 dependencies.
 
 ```

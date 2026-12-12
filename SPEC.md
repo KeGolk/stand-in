@@ -825,7 +825,11 @@ With no `upstream` in its config, the Go swap point and the reference reach the 
 while the environment sets a variable their runtime reads a trust root, a proxy or a TLS setting from: the Go swap
 point `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; the reference those two and `NODE_OPTIONS`,
 `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_ENV_PROXY`, `NODE_USE_SYSTEM_CA` and
-`OPENSSL_CONF`. Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
+`OPENSSL_CONF`. Both also stop it when the way they were built or started puts TLS back to an old behaviour: the Go
+swap point when its build's default `GODEBUG` holds an old TLS, certificate or URL setting (a `go.mod` that names an
+older Go than the toolchain does this; the 1.0.0 binary, built by Go 1.27.5 from `go 1.24`, allowed SHA-1 signatures
+in TLS 1.2), the reference when Node was started with any flag of its own (`--tls-min-v1.0`, `--tls-keylog`,
+`--use-openssl-ca` and `--import` among them). Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
 certificate) and checks the certificate for that host against the first system bundle that only root can change:
 the file, every directory above it and any link on the way belong to root and are not writable by group or others.
 On macOS and Windows, whose verifiers also trust roots a user-level process can add, it offers only the harness
