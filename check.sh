@@ -16,7 +16,7 @@ mkdir -p "$logdir"
 log="$logdir/standin-check-$(date -u +%Y%m%dT%H%M%SZ).log"
 rev=$(git rev-parse --short HEAD 2>/dev/null || echo none)
 dirty=$(git status --porcelain -- . 2>/dev/null | grep -c . || true)
-echo "Stand-in check, $rev ($dirty changed files), node $(node -v), $(go version | cut -d' ' -f3), $(date -u)" > "$log"
+echo "Stand-in check, $rev ($dirty changed files), node $(node -v), $(cd impl-go && go version | cut -d' ' -f3), $(date -u)" > "$log"
 fail=0
 step() { # name command...
   local name=$1; shift
