@@ -825,7 +825,11 @@ With no `upstream` in its config, the Go swap point and the reference reach the 
 while the environment sets a variable their runtime reads a trust root, a proxy or a TLS setting from: the Go swap
 point `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; the reference those two and `NODE_OPTIONS`,
 `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_ENV_PROXY`, `NODE_USE_SYSTEM_CA` and
-`OPENSSL_CONF`. Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
+`OPENSSL_CONF`. Both also stop it when the way they were built or started puts TLS back to an old behaviour: the Go
+swap point when its build's default `GODEBUG` holds an old TLS, certificate or URL setting (a `go.mod` that names an
+older Go than the toolchain does this; the 1.0.0 binary, built by Go 1.27.5 from `go 1.24`, allowed SHA-1 signatures
+in TLS 1.2), the reference when Node was started with any flag of its own (`--tls-min-v1.0`, `--tls-keylog`,
+`--use-openssl-ca` and `--import` among them). Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
 certificate) and checks the certificate for that host against the first system bundle that only root can change:
 the file, every directory above it and any link on the way belong to root and are not writable by group or others.
 On macOS and Windows, whose verifiers also trust roots a user-level process can add, it offers only the harness
@@ -1993,6 +1997,23 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-12, daily review: full check green on the public 1.0.0 main `5008ebd` (Go 1.24.7, 133 of 133). No new Go
+  or Node release since 8 and 9 December. The v1.0.0 downloads match `SHA256SUMS`, and the Linux and Windows
+  `standin-go` rebuild bit for bit from the tag with go1.27.5, `-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0` (the
+  macOS one differs, not looked into). They also showed a gap: built by go1.27.5 from a `go.mod` that said
+  `go 1.24`, the binary ran with Go 1.24's defaults, `tlssha1=1` (SHA-1 signatures in TLS 1.2, which Go turned off in
+  1.25 per RFC 9155), `tlssecpmlkem=0` and `urlstrictcolons=0`: the settings 7.7 refuses `GODEBUG` for. Hushporter's
+  Linux gate (`go 1.26.0`) had none of them. `impl-go/go.mod` now says `go 1.26.0` and `toolchain go1.27.5`
+  (ROADMAP item 6), and real egress stops a Go build whose default `GODEBUG` holds an old TLS, certificate or URL
+  value, and the reference started with any Node flag (`--tls-keylog` writes the session keys to a file, `--import`
+  runs code first). `TestBuildKeepsCurrentTLSDefaults` failed first under go1.27.5, the new start tests in
+  `godebug_test.go` and `test/realegress.mjs` failed first, and the existing Go real egress tests failed against the
+  new check until the go line moved. A start-up refusal is out of reach over HTTP, so no case or mutant. Go
+  benchmarks under 1.27.5 (ms per MB, 1, 10, 50 keys, escape-dense): 13.5, 17.9, 19.2, 27.9, none slower than
+  section 15. Agent incidents of 5 to 10 December add no class: credentials in a URL's userinfo leaking to logs and
+  JSON-RPC errors (mcp-searxng CVE-2026-129298, as mcp-proxy's), a fetch tool that checks only the first URL and
+  follows redirects (auth-fetch-mcp CVE-2026-77625; a swap point follows none and scrubs `Location`), and prompt
+  injection through a gateway's own analytics (Kong). Full check green again on the change, with Go 1.27.5.
 - 2026-12-10, daily review: full check green on main `4cfb863` before the change. Advisories: Node's 9 December
   release (22.24.0, 24.24.0, 26.15.0) fixes 17 CVEs, mostly in TLS servers (renegotiation, SNI contexts, session
   resumption across hosts or PSK rules) and HTTP/2 serving, none in HTTP/1 parsing, fetch, zlib or URL parsing. Two

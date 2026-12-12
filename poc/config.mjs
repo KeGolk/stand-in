@@ -10,15 +10,19 @@ import { tokenPost } from './server.mjs'
 // turn the check off, send the connection through a proxy or change a TLS setting, so the start stops while any is
 // set. SSL_CERT_FILE and SSL_CERT_DIR stop the Go swap point too.
 export const EGRESS_ENV = ['NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_USE_ENV_PROXY', 'NODE_USE_SYSTEM_CA', 'OPENSSL_CONF', 'SSL_CERT_FILE', 'SSL_CERT_DIR']
-export function egressReady(env = process.env) {
+// A flag on Node's own command line can do the same (--tls-min-v1.0, --tls-keylog, --use-openssl-ca, --openssl-config)
+// or load code before the swap point's (--import, --require), so real egress starts with none at all. The Go swap
+// point's equivalent is its build's GODEBUG defaults.
+export function egressReady(env = process.env, argv = process.execArgv) {
   const set = EGRESS_ENV.find(v => Object.hasOwn(env, v))
   if (set) throw new Error(`${set} is set: a swap point that reaches real hosts takes no trust root or TLS setting from its environment (section 7.7)`)
+  if (argv.length) throw new Error(`Node was started with ${String(argv[0]).split('=')[0]}: a swap point that reaches real hosts starts with no Node flag (section 7.7)`)
 }
 
-export function fromConfig(path, env = process.env) {
+export function fromConfig(path, env = process.env, argv = process.execArgv) {
   const cfg = JSON.parse(readFileSync(path, 'utf8'))
   if (cfg.standin_harness !== 1) throw new Error('not an Stand-in harness config')
-  if (cfg.upstream === undefined) egressReady(env)
+  if (cfg.upstream === undefined) egressReady(env, argv)
   let offset = 0   // seconds the harness moved the clock
   const clock = () => new Date(Date.now() + offset * 1000)
 

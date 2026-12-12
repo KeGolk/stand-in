@@ -344,7 +344,7 @@ test('D8 a relay syncs every receipt to disk before the request leaves; a local 
   const { fromConfig } = await import('../config.mjs')
   for (const relay of [false, true]) {
     writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://r.example', relay, receipts: { path: join(d, `r-${relay}.jsonl`) }, keys: [] }))
-    assert.equal(fromConfig(p, {}).receipts.sync, relay)   // no upstream: an environment with no TLS settings (7.7)
+    assert.equal(fromConfig(p, {}, []).receipts.sync, relay)   // no upstream: no TLS setting in the environment or flags (7.7)
   }
 })
 
