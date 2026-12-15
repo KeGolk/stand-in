@@ -190,7 +190,9 @@ func TestV101_MCPMethodAndSTIHeaders(t *testing.T) {
 		if !isErr {
 			t.Fatalf("HIGH-04 %s: expected error, got %s", tc.name, string(body))
 		}
-		var p struct{ Type string `json:"type"` }
+		var p struct {
+			Type string `json:"type"`
+		}
 		json.Unmarshal(body, &p)
 		if !strings.HasSuffix(p.Type, ":"+tc.want) {
 			t.Fatalf("HIGH-04 %s: expected %s, got %s", tc.name, tc.want, p.Type)

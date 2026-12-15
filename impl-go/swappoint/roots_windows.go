@@ -12,10 +12,10 @@ import (
 // Win32 CryptoAPI constants for opening only the Local Machine ROOT store
 // (writable only by Administrators/SYSTEM, never the current user's HKCU store).
 const (
-	certStoreProvSystemW         uintptr = 10
-	certSystemStoreLocalMachine  uint32  = 0x00020000
-	certStoreReadOnlyFlag        uint32  = 0x00008000
-	certStoreOpenExistingFlag    uint32  = 0x00004000
+	certStoreProvSystemW        uintptr = 10
+	certSystemStoreLocalMachine uint32  = 0x00020000
+	certStoreReadOnlyFlag       uint32  = 0x00008000
+	certStoreOpenExistingFlag   uint32  = 0x00004000
 )
 
 // systemRoots reads the Windows Local Machine Trusted Root Certification
