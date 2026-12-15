@@ -231,13 +231,19 @@ const CASES = [
       ['-f -', ['-f', '-']], ['a file with \\!', ['-f', bad]], ['an attached -f with \\!', ['-c', 'select 1', `-f${bad}`]], ['a missing file', ['-f', join(work.dir, 'none.sql')]],
       ['-o |', ['-c', 'select 1', '-o', '|sh']], ['\\getenv', ['-c', '\\getenv v PG_PASSWORD']], ['a file with \\getenv', ['-f', env]],
       ['a backquote in a meta-command', ['-c', '\\echo `id`']], ['\\set with a backquote', ['-c', 'select 1', '-c', '\\set x `id`']], ['\\c', ['-c', '\\c postgres evil.example']], ['\\connect', ['-c', '\\connect host=evil.example']],
-       ['--output=|', ['-c', 'select 1', '--output=|sh']], ['--out=| prefix', ['-c', 'select 1', '--out=|sh']], ['--fil= prefix', ['-c', 'select 1', `--fil=${bad}`]], ['-f /dev/stdin', ['-f', '/dev/stdin']], ['a cluster hiding -f', ['-c', 'select 1', `-Xf${bad}`]], ['no SQL', ['-X', 'db']]]) {
+       ['--output=|', ['-c', 'select 1', '--output=|sh']], ['--out=| prefix', ['-c', 'select 1', '--out=|sh']], ['--fil= prefix', ['-c', 'select 1', `--fil=${bad}`]], ['-f /dev/stdin', ['-f', '/dev/stdin']], ['a cluster hiding -f', ['-c', 'select 1', `-Xf${bad}`]], ['no SQL', ['-X', 'db']],
+      ['-o FILE', ['-c', 'select 1', '-o', join(work.dir, 'out.txt')]], ['-L FILE', ['-c', 'select 1', '-L', join(work.dir, 'log.txt')]],
+      ['a second -h', ['-c', 'select 1', '-h', 'db.example', '-h', 'evil.example']], ['a second --port', ['-c', 'select 1', '--port=5432', '--port=6432']],
+      ['a connection string', ['-c', 'select 1', 'host=evil.example dbname=app']], ['a URI', ['-c', 'select 1', '-d', 'postgresql://evil.example/app']], ['a service', ['-c', 'select 1', '-d', 'service=prod']]]) {
       await refused(['PG_PASSWORD'], ['psql', ...a], 'command-refused', `psql ${what}`)
     }
-    for (const a of [['-c', 'select 1'], ['-f', good], ['--command', 'select \'a|b\''], ['-c', 'select 1', '-o', join(work.dir, 'out.txt')], ['-c', 'select \'`id`\''], ['-c', '\\copy t to \'/tmp/t.csv\'']]) {
+    for (const a of [['-c', 'select 1'], ['-f', good], ['--command', 'select \'a|b\''], ['-c', 'select 1', '-h', 'db.example', '-p', '5432', 'app'], ['-c', 'select 1', '-d', 'host=/tmp dbname=app'], ['-c', 'select \'`id`\''], ['-c', '\\copy t to \'/tmp/t.csv\'']]) {
       const r = await run(['PG_PASSWORD'], ['psql', ...a])
       check(r.code === 0 && r.report, `psql ${a.join(' ')} was refused: ${r.refusal}`)
     }
+    // psql opens a -f file again after the check: the runner gives it `-f -` and the checked bytes on standard input.
+    const pin = await run(['PG_PASSWORD'], ['psql', '-f', good])
+    check(pin.report && pin.report.args.join(' ') === '-f -' && pin.report.stdin === 'select 1;\n', `psql -f FILE was not pinned: ${JSON.stringify(pin.report?.args)}`)
   }],
   ['X7', 'mysql: only -e, no client command that runs, pages, writes or reads something else, and no option that loads another program, even abbreviated', async () => {
     for (const [what, a] of [['system', ['-e', 'system id']], ['\\!', ['-e', 'select 1; \\! id']], ['source', ['-e', 'source /tmp/x.sql']], ['tee', ['-e', 'tee /tmp/x']],
@@ -246,11 +252,16 @@ const CASES = [
       ['a second --execute=', ['-e', 'select 1', '--execute=system id']], ['an attached -e', ['-e', 'select 1', '-esystem id']], ['--pager', ['-e', 'select 1', '--pager=sh']],
       ['--pag', ['-e', 'select 1', '--pag=cat']], ['--plug', ['-e', 'select 1', '--plug=/tmp']], ['--plugin-dir', ['-e', 'select 1', '--plugin-dir=/tmp']], ['--default-auth', ['-e', 'select 1', '--default_auth=x']],
       ['--defaults-extra-file', ['-e', 'select 1', '--defaults-extra-file=/tmp/x']], ['--login-path', ['-e', 'select 1', '--login-path=x']],
-      ['--loose-pager', ['-e', 'select 1', '--loose-pager=sh']], ['\\G system', ['-e', 'select 1\\G system id']]]) {
+      ['--loose-pager', ['-e', 'select 1', '--loose-pager=sh']], ['\\G system', ['-e', 'select 1\\G system id']],
+      ['a second --host', ['-e', 'select 1', '-h', 'db.example', '--host=evil.example']], ['a second -P', ['-e', 'select 1', '-P3306', '-P3307']],
+      ['--loose-ssl-mode=DISABLED', ['-e', 'select 1', '--loose-ssl-mode=DISABLED']], ['--ssl-mo=preferred', ['-e', 'select 1', '--ssl-mo=preferred']],
+      ['--skip-ssl', ['-e', 'select 1', '--skip-ssl']], ['--ssl=0', ['-e', 'select 1', '--ssl=0']]]) {
       await refused(['MYSQL_PWD'], ['mysql', ...a], 'command-refused', `mysql ${what}`)
     }
     const r = await run(['MYSQL_PWD'], ['mysql', '-e', 'select 1', 'db'])
     check(r.code === 0 && r.report, `mysql -e 'select 1' db was refused: ${r.refusal}`)
+    const t = await run(['MYSQL_PWD'], ['mysql', '-e', 'select 1', '-h', 'db.example', '--ssl-mode=VERIFY_IDENTITY', 'db'])
+    check(t.code === 0 && t.report, `mysql with one host and --ssl-mode=VERIFY_IDENTITY was refused: ${t.refusal}`)
     // MariaDB's client is the file mariadb (mysql a link to it, as on Debian, Ubuntu and Homebrew): the same rules.
     await refused(['MYSQL_PWD'], ['mariadb', '-e', 'system id'], 'command-refused', 'mariadb system')
     const m = await run(['MYSQL_PWD'], ['mariadb', '-e', 'select 1'])

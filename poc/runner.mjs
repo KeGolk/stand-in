@@ -95,6 +95,11 @@ const SQLITE_FUNCS = /\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer
 const PSQL_MAX_FILE = 1 << 20
 
 function readRegularFileBounded(path, max) {
+  const b = readRegularFileBoundedBytes(path, max)
+  return b === null ? null : b.toString('utf8')
+}
+
+function readRegularFileBoundedBytes(path, max) {
   let fd
   try {
     fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
@@ -108,10 +113,78 @@ function readRegularFileBounded(path, max) {
       total += n
     }
     if (total > max) return null
-    return buf.subarray(0, total).toString('utf8')
+    return Buffer.from(buf.subarray(0, total))
   } catch { return null } finally {
     if (fd !== undefined) { try { closeSync(fd) } catch { /* ignore */ } }
   }
+}
+
+// psql's options as its getopt_long reads them (values attached, after =, or in the next word; non-options
+// anywhere): each with its long name (or the letter), its value and where it sits, and the plain arguments.
+const PSQL_LONG_VALUE = ['command', 'dbname', 'file', 'field-separator', 'host', 'log-file', 'output', 'port', 'pset', 'record-separator', 'set', 'table-attr', 'username', 'variable']
+const PSQL_LONG_FLAG = ['echo-all', 'echo-errors', 'echo-queries', 'echo-hidden', 'list', 'no-readline', 'quiet', 'single-step', 'single-line', 'no-align', 'html', 'tuples-only', 'expanded', 'field-separator-zero', 'record-separator-zero', 'no-password', 'password', 'no-psqlrc', 'single-transaction', 'help', 'version', 'csv']
+const PSQL_SHORT_LONG = { c: 'command', d: 'dbname', f: 'file', F: 'field-separator', h: 'host', L: 'log-file', o: 'output', p: 'port', P: 'pset', R: 'record-separator', T: 'table-attr', U: 'username', v: 'set' }
+const psqlLongName = n => {
+  const all = [...PSQL_LONG_VALUE, ...PSQL_LONG_FLAG]
+  if (all.includes(n)) return n
+  const found = n === '' ? [] : all.filter(o => o.startsWith(n))
+  return found.length === 1 ? found[0] : ''
+}
+function psqlScan(args) {
+  const opts = [], plain = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--') { plain.push(...args.slice(i + 1)); break }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=')
+      const o = { name: psqlLongName(eq < 0 ? a.slice(2) : a.slice(2, eq)), value: '', at: i, end: i, short: 0 }
+      if (PSQL_LONG_VALUE.includes(o.name)) {
+        if (eq >= 0) o.value = a.slice(eq + 1)
+        else if (i + 1 < args.length) { i++; o.value = args[i]; o.end = i }
+      }
+      opts.push(o)
+      continue
+    }
+    if (a.length > 1 && a[0] === '-') {
+      for (let j = 1; j < a.length; j++) {
+        const long = PSQL_SHORT_LONG[a[j]]
+        if (long === undefined) { opts.push({ name: a[j], value: '', at: i, end: i, short: j }); continue }
+        const o = { name: long, value: '', at: i, end: i, short: j }
+        if (j + 1 < a.length) o.value = a.slice(j + 1)
+        else if (i + 1 < args.length) { i++; o.value = args[i]; o.end = i }
+        opts.push(o)
+        break
+      }
+      continue
+    }
+    plain.push(a)
+  }
+  return { opts, plain }
+}
+// A plain database name, or a key=value connection string whose every host is a socket directory (an absolute path)
+// and that names no hostaddr or service (a service file can name any host). A URI is refused.
+function psqlLocalConninfo(v) {
+  if (v.includes('://')) return false
+  if (!v.includes('=')) return true
+  let hosts = 0
+  for (const m of v.matchAll(/([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|\S*)/g)) {
+    let val = m[2]
+    if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) val = val.slice(1, -1)
+    const key = m[1].toLowerCase()
+    if (key === 'hostaddr' || key === 'service') return false
+    if (key === 'host') { hosts++; if (val.split(',').some(h => !h.startsWith('/'))) return false }
+  }
+  return hosts <= 1
+}
+// psql opens its -f file again after the check, so it could be swapped in between (RT-11): read it once, check those
+// bytes, and give psql `-f -` with them on standard input.
+export function psqlPin(args, cwd) {
+  const f = psqlScan(args).opts.filter(o => o.name === 'file').at(-1)
+  if (!f) return { args, stdin: null }
+  const bytes = readRegularFileBoundedBytes(resolve(cwd, f.value), PSQL_MAX_FILE)
+  if (bytes === null) return { why: 'psql -f: the file cannot be read to check it' }
+  if (psqlMeta(bytes.toString('utf8'))) return { why: 'psql -f: the file holds a meta-command that runs a program, reads another file or opens an editor' }
+  return { args: [...args.slice(0, f.at), ...(f.short > 1 ? [args[f.at].slice(0, f.short)] : []), '-f', '-', ...args.slice(f.end + 1)], stdin: bytes }
 }
 
 // An argument and the values it may carry: after `=` in a long option, after the letter in an attached short one.
@@ -199,19 +272,56 @@ export function listedRefusal(name, args, cwd) {
           if (psqlMeta(text)) return 'psql -f: the file holds a meta-command that runs a program, reads another file or opens an editor'
         }
       }
-      return sql ? null : 'psql runs only with -c SQL or -f FILE (never interactive)'
+      if (!sql) return 'psql runs only with -c SQL or -f FILE (never interactive)'
+      // RT-11: getopt keeps the last -h or -p, so a second one beats the host a listed command names; a connection
+      // string or URI names its own server; -o and -L write past the output scrub.
+      const { opts, plain } = psqlScan(args)
+      const count = {}
+      for (const o of opts) {
+        count[o.name] = (count[o.name] ?? 0) + 1
+        if (o.name === 'output' || o.name === 'log-file') return 'psql -o and -L write to a file the output scrub never sees; let psql print'
+        if (o.name === 'dbname' && !psqlLocalConninfo(o.value)) return 'psql: a connection string can name another server; use -h, -p and a plain database name'
+      }
+      for (const n of ['host', 'port', 'file']) if ((count[n] ?? 0) > 1) return `psql takes one --${n} (a later one would replace the first)`
+      if (plain.some(a => !psqlLocalConninfo(a))) return 'psql: a connection string can name another server; use -h, -p and a plain database name'
+      return null
     }
     case 'mysql': {
-      let sql = false
-      for (const a of args) {
+      let sql = false, hosts = 0, ports = 0
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]
         if (readings(a).some(x => MYSQL_META.test(low(x)))) return 'mysql system, \\!, pager, tee, edit and source run, write or read something else'
         let long = /^--([A-Za-z0-9_-]+)/.exec(a)?.[1].replace(/_/g, '-').toLowerCase()
         if (long?.startsWith('loose-')) long = long.slice(6)
         // An unambiguous prefix (--pag) is the option to some mysql clients.
         if (long && long.length >= 2 && MYSQL_OPTS.some(o => o.startsWith(long) || long.startsWith(o))) return `mysql --${long} can run or load another program`
         if (a === '-e' || a.length > 2 && a.startsWith('-e') || a === '--execute' || a.startsWith('--execute=')) sql = true
+        // RT-11: every spelling mysql reads (loose-, abbreviated, _ for -) that turns TLS off or down, and a second
+        // host or port, which would beat the one a listed command names.
+        const lm = /^--([A-Za-z0-9_-]+)/.exec(a)
+        if (lm) {
+          let n = lm[1].replace(/_/g, '-').toLowerCase(), off = false
+          for (const p of ['loose-', 'enable-', 'disable-', 'skip-', 'maximum-']) if (n.startsWith(p)) { n = n.slice(p.length); off = off || p === 'disable-' || p === 'skip-' }
+          const eq = a.indexOf('=')
+          const inline = eq >= 0 ? a.slice(eq + 1).toLowerCase() : null
+          const falsy = inline !== null && ['0', 'off', 'false'].includes(inline)
+          if ((n.startsWith('ssl') && off) || (n === 'ssl' && falsy) || (n.length >= 5 && 'ssl-verify-server-cert'.startsWith(n) && falsy)) return `mysql ${a} turns TLS off`
+          if (n.length >= 5 && 'ssl-mode'.startsWith(n)) {
+            const v = (inline ?? (i + 1 < args.length ? args[i + 1].toLowerCase() : '')).replace(/-/g, '_')
+            if (!['required', 'verify_ca', 'verify_identity'].includes(v)) return `mysql --ssl-mode=${v} does not require TLS`
+          }
+          if (n.length >= 2 && 'host'.startsWith(n)) hosts++
+          if (n.length >= 2 && 'port'.startsWith(n)) ports++
+        } else if (a.length > 1 && a[0] === '-') {
+          for (const c of a.slice(1)) {
+            if ('euhPDS'.includes(c)) { if (c === 'h') hosts++; if (c === 'P') ports++; break }
+            if (c === 'p' || c === '#') break
+          }
+        }
       }
-      return sql ? null : 'mysql runs only with -e SQL (never interactive)'
+      if (!sql) return 'mysql runs only with -e SQL (never interactive)'
+      if (hosts > 1 || ports > 1) return 'mysql takes one --host and one --port (a later one would replace the first)'
+      return null
     }
     case 'sqlite3': {
       const plain = []
@@ -287,7 +397,7 @@ export function decideRun(keys, { names, argv, env, cwd }) {
     if (!k || !k.programs) return refuse('unknown-key', `${n} is not a key for programs`)
     ks.push(k)
   }
-  const [typed, ...args] = argv
+  let [typed, ...args] = argv
   // The name as typed counts too: `npx` resolves to npx-cli.js.
   if (runsCode(typed)) return refuse('code-runner', `${basename(typed)} runs any code it is given`)
   const p = findProgram(typed, env, cwd)
@@ -311,7 +421,13 @@ export function decideRun(keys, { names, argv, env, cwd }) {
   for (const k of ks) for (const v of k.allow) if (env[v] !== undefined) out[v] = env[v]
   Object.assign(out, forcedEnv(name))
   for (const k of ks) out[k.name] = k.value
-  return { program: p.real, argv0: typed, args: [...leadingArgs(name), ...args], env: out, keys: ks }
+  let stdin = null
+  if (name === 'psql') {
+    const pin = psqlPin(args, cwd)
+    if (pin.why) return refuse('command-refused', pin.why)
+    args = pin.args; stdin = pin.stdin
+  }
+  return { program: p.real, argv0: typed, args: [...leadingArgs(name), ...args], env: out, keys: ks, stdin }
 }
 
 // The receipt's view of argv: its SHA-256 over the arguments as given, each followed by a NUL. The arguments can hold
@@ -335,7 +451,8 @@ export async function run(cfg, { names, argv, env = process.env, cwd = process.c
   } catch { return say('audit-failed', 'the receipt could not be written; nothing ran') }
   if (d.refuse) return say(d.refuse.code, d.refuse.detail)
   const scrubber = new Scrubber(d.keys.map(k => ({ name: k.name, value: k.value }))).forBytes()
-  const child = spawn(d.program, d.args, { argv0: d.argv0, env: d.env, cwd, stdio: ['inherit', 'pipe', 'pipe'] })
+  const child = spawn(d.program, d.args, { argv0: d.argv0, env: d.env, cwd, stdio: [d.stdin ? 'pipe' : 'inherit', 'pipe', 'pipe'] })
+  if (d.stdin) { child.stdin.on('error', () => {}); child.stdin.end(d.stdin) }
   let withheld = false
   const pump = (from, to) => new Promise(done => {
     const s = new StreamScrub(scrubber)

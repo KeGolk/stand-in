@@ -493,3 +493,8 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   (Local Machine ROOT store only): real egress now starts on macOS and Windows.
 - The merge of this change dropped `oldDefaults` and `buildDebug` (round thirty) and the package stopped compiling;
   restored, `go vet` and `go test` green.
+- psql and mysql (SPEC 7.8): `psqlScan` counts hosts, ports and `-f` files and reads connection strings
+  (`psqlLocalConninfo`: every `host` an absolute socket path, no `hostaddr` or `service`, no URI); `-o` and `-L` are
+  refused; `psqlPin` reads the one `-f` file once and the run gets `-f -` with those bytes on stdin. mysql refuses a
+  second host or port and the TLS-off spellings. Tests `TestV101ListedDatabaseHostsTLSAndOutput` and
+  `TestV101PsqlFileIsPinned` failed first on 21 cases and the pin.

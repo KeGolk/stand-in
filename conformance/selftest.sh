@@ -73,7 +73,7 @@ mutate bad-request    gate.mjs  's/if \(method === \x27TRACE\x27 \|\| method ===
 mutate default-port   gate.mjs  's/return u\.origin === new URL\(origin\)\.origin \&\&/return u.origin === origin \&\&/'
 mutate shapes         scrub.mjs 's/\[\.\.\.list\.map\(escapeRe\), \.\.\.SHAPE_GROUPS\]/[...list.map(escapeRe)]/'
 mutate cred-headers   server.mjs 's/if \(CREDENTIAL_HEADER\.test\(h\)\)/if (false)/'
-mutate private-key    scrub.mjs 's/PRIVATE_KEY\.test\(seen \+ held\) \|\| PRIVATE_KEY\.test\(d\) \|\| //; s/if \(PRIVATE_KEY\.test\(out\) \|\| PRIVATE_KEY\.test\(decodedView\(out, this\.bytes\)\)\)/if (false)/'
+mutate private-key    scrub.mjs 's/PRIVATE_KEY\.test\(combined\) \|\| PRIVATE_KEY\.test\(d\) \|\| \(dFlat !== d && PRIVATE_KEY\.test\(dFlat\)\) \|\| //; s/if \(PRIVATE_KEY\.test\(out\) \|\| PRIVATE_KEY\.test\(d\) \|\| \(dFlat !== d && PRIVATE_KEY\.test\(dFlat\)\)\)/if (false)/'
 mutate private-key-b64 scrub.mjs 's/, \.\.\.KEY_B64\]/]/'
 mutate escaped-shape scrub.mjs 's/ \|\| escapedShape\([^)]*\)//g'
 mutate upgrade        gate.mjs  's/if \(req\.upgrade\) return/if (false) return/'
@@ -173,6 +173,13 @@ mutate run-mysql-loose   runner.mjs 's/if \(long\?\.startsWith\(\x27loose-\x27\)
 mutate run-mysql-go      runner.mjs 's/\|\\\\g\\s\*\(\?:system\|pager\|source\|edit\|tee\|delimiter\)\\b//'
 mutate run-psql-prefix   runner.mjs 's/longName\.length >= 3 && \x27file\x27\.startsWith\(longName\)/longName === \x27file\x27/'
 mutate run-sqlite-valopt runner.mjs 's/if \(SQLITE_1ARG\.has\(o\)\) i \+= 1/if (false) i += 1/'
+mutate run-psql-hosts    runner.mjs 's/for \(const n of \[\x27host\x27, \x27port\x27, \x27file\x27\]\)/for (const n of [])/'
+mutate run-psql-output   runner.mjs 's/if \(o\.name === \x27output\x27 \|\| o\.name === \x27log-file\x27\) return/if (false) return/'
+mutate run-psql-conninfo runner.mjs 's/function psqlLocalConninfo\(v\) \{/function psqlLocalConninfo(v) { return true;/'
+mutate run-psql-filepin  runner.mjs 's/const pin = psqlPin\(args, cwd\)/const pin = { args, stdin: null }/'
+mutate run-mysql-hosts   runner.mjs 's/if \(hosts > 1 \|\| ports > 1\) return/if (false) return/'
+mutate run-mysql-skipssl runner.mjs 's/if \(\(n\.startsWith\(\x27ssl\x27\) && off\) \|\| /if (/'
+mutate run-mysql-sslmode runner.mjs 's/if \(!\[\x27required\x27, /if (false \&\& ![\x27required\x27, /'
 suite=mcp
 mutate mcp-hop           mcp.mjs    's/headers: hop\.headers, /headers, /; s/, upgrade: hop\.upgrade \}/ }/'
 wait

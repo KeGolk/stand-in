@@ -11,6 +11,9 @@ unchanged; SPEC 16.15 has the details.
 - The scrub catches a value written as JSON-escaped, percent-encoded or line-wrapped base64, buffered and streamed.
 - Run binding: a child's `PATH` holds only the directory of the program's real file, and more psql, mysql, sqlite3
   and gh forms that read a file, a pipe or an environment value are refused.
+- psql and mysql runs take one host and one port; a connection string or URI that names a network host, psql `-o` and
+  `-L`, and every mysql form that turns TLS off are refused, and psql runs the `-f` file it checked (read once, given
+  on its standard input).
 - Duplicate `Content-Type` headers and `;` or `%3b` path segments can no longer split what is checked from what is
   sent.
 - Real egress now starts on macOS and Windows, with the system's own trust roots only.
