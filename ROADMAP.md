@@ -37,6 +37,8 @@ Where Stand-in stands on 2026-12-11 (version 1.0.0) and what comes next, in orde
 ## Waiting for Ivan, nothing to do before
 
 - Done 2026-12-11: public repository, `v1.0.0` tag, release binaries of the Go swap point.
+- Decided 2026-12-14 (Ivan): the 1.0.0 archives stay as published; the next release is made with
+  `node tools/package.mjs --version X.Y.Z --out DIR`, which writes clean archives and `SHA256SUMS` (added 2026-12-15).
 - **IETF.** An individual draft (not chosen for now).
 - **Secret scanning.** Asking GitHub's secret scanning to know the `sti1_` prefix, now that the repository is public.
 - **Trademark.** A search for "Stand-in" costs money and is not needed to publish.
