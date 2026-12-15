@@ -171,7 +171,7 @@ mutate run-symlink-path  runner.mjs 's/dirname\(p\.real\)/dirname(p.found), dirn
 mutate run-gh-jq-cluster runner.mjs 's/\^-\[A-Za-z\]\+q/^-ZZZq/'
 mutate run-mysql-loose   runner.mjs 's/if \(long\?\.startsWith\(\x27loose-\x27\)\) long = long\.slice\(6\)/if (false) long = long.slice(6)/'
 mutate run-mysql-go      runner.mjs 's/\|\\\\g\\s\*\(\?:system\|pager\|source\|edit\|tee\|delimiter\)\\b//'
-mutate run-psql-prefix   runner.mjs 's/longName\.length >= 3 && \x27file\x27\.startsWith\(longName\)/longName === \x27file\x27/'
+mutate run-psql-prefix   runner.mjs 's/longName\.length >= 3 && \x27file\x27\.startsWith\(longName\)/longName === \x27file\x27/; s/const found = n === \x27\x27 \? \[\] : all\.filter\(o => o\.startsWith\(n\)\)/const found = []/'
 mutate run-sqlite-valopt runner.mjs 's/if \(SQLITE_1ARG\.has\(o\)\) i \+= 1/if (false) i += 1/'
 mutate run-psql-hosts    runner.mjs 's/for \(const n of \[\x27host\x27, \x27port\x27, \x27file\x27\]\)/for (const n of [])/'
 mutate run-psql-output   runner.mjs 's/if \(o\.name === \x27output\x27 \|\| o\.name === \x27log-file\x27\) return/if (false) return/'
