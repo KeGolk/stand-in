@@ -49,6 +49,7 @@ step "harness leaves nothing running" bash -c 'cd conformance && node test/orpha
 step "differential fuzz $FUZZ" fuzz
 step "leak check" poc/leakcheck.sh
 step "leak check mutants" poc/leakcheck.sh --mutant
+step "release archives" node --test tools/test/package.mjs
 [ $quick = 0 ] && step "suite selftest (mutants)" conformance/selftest.sh
 grep -E '^([0-9]+ passed|[0-9]+ of [0-9]+ mutants|[0-9]+ requests, seed|leak check)' "$log" | sed 's/^/  /' | sort | uniq -c | sed 's/^ *1 //'
 echo "log: $log"

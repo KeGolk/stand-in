@@ -1997,6 +1997,17 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-15, daily review (the runs of 13 and 14 December were cut off before they started): full check green on
+  main `d2bd733` with Go 1.27.5. No Go or Node release since 8 and 9 December (Go 1.27.6 and 1.26.13 are open
+  milestones, no date). Agent incidents of 9 to 14 December add no class: Pydantic AI 2.57 to 2.79 put credentials
+  that hooks inject into MCP App tool arguments into the tool input shown to chat frontends (CVE-2026-148142, the
+  2.57 class again); a hijacked release of zotero-mcp-server (0.18.1, 10 December) fetched unsigned binaries at start;
+  the Mops stealer copies whole `.claude`, `.codex` and `.gemini` folders, which here hold handles, not values. On
+  Ivan's card (14 December) the 1.0.0 archives stay as published and the next release is made with
+  `tools/package.mjs`: six archives with no AppleDouble files, pax headers, owner names or zip extra fields, the same
+  bytes on every run, and a binary that is the commit rebuilt bit for bit. Its `--check` failed first on the
+  published 1.0.0 archives (all three kinds of entry), and `tools/test/package.mjs` (a new `check.sh` step) makes
+  every check rest on two builds and a build of its own.
 - 2026-12-15, 1.0.1: a security release; the wire format is unchanged. Both implementations refuse a real-egress
   connection to a non-public address (loopback, private, link-local and cloud metadata, CGNAT, documentation and
   NAT64 ranges, IPv4-mapped forms included), and check the address at connect time, so a host that resolves to a

@@ -22,6 +22,8 @@ is next and what waits for Ivan.
   HTTP (60 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
   fuzz targets, `selftest.sh` mutants (133).
 - `check.sh`: every check the status table rests on, one run, one log.
+- `tools/package.mjs`: makes a release (`--version X.Y.Z --out DIR`, six archives and `SHA256SUMS`) and checks one
+  (`--check FILE`); tested by `tools/test/package.mjs`. Never make archives with macOS `tar` or `zip`.
 
 ## Commands
 
