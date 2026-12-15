@@ -480,3 +480,16 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   an older go line or a `godebug` line of its own stops the same way. `TestRealEgressRefusesABuildWithOldTLSDefaults`
   goes through each value with controls; before the go.mod change the existing real egress tests failed against
   this check, which is how the old defaults showed up in the test binary too.
+
+## Thirty-first round (2026-12-15, 1.0.1 security release, SPEC 7.5, 7.7, 11)
+
+- Real egress refuses non-public addresses: `resolvePublicIPs` resolves once, refuses the host when any answer is
+  non-public, and the dialer connects only to those literal addresses, with a `Control` hook that checks the address
+  again at connect time (DNS rebinding). The harness upstream (`testAddr`) is not guarded, so the suites still run on
+  loopback. Test: `TestV110EgressSSRFAndDNSRebindingGuard`.
+- The scrub finds JSON-escaped, percent-encoded and CRLF-wrapped base64 forms of a value (`encodedFormsOf`, the
+  decoded view of `decodeRound`), buffered and streamed. Tests in `security_v110_test.go`.
+- `roots_darwin.go` (system anchors through Security.framework), `roots_darwin_nocgo.go` and `roots_windows.go`
+  (Local Machine ROOT store only): real egress now starts on macOS and Windows.
+- The merge of this change dropped `oldDefaults` and `buildDebug` (round thirty) and the package stopped compiling;
+  restored, `go vet` and `go test` green.

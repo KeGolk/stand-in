@@ -1997,6 +1997,18 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-15, 1.0.1: a security release; the wire format is unchanged. Both implementations refuse a real-egress
+  connection to a non-public address (loopback, private, link-local and cloud metadata, CGNAT, documentation and
+  NAT64 ranges, IPv4-mapped forms included), and check the address at connect time, so a host that resolves to a
+  public address first and a private one later (DNS rebinding) is refused too: Go dials only the addresses it
+  checked, the reference checks every answer of the lookup its connection uses. A test upstream (section 11.1) is not
+  affected. The scrub also finds a value as JSON-escaped, percent-encoded or line-wrapped base64 (7.5). The run
+  binding gives a child only the directory of the program's real file on `PATH`, and refuses more psql, mysql,
+  sqlite3 and gh forms that read a file or an environment value. Real egress on macOS and Windows uses the system's
+  own trust roots (it refused to start there before). A receipt or notice that fails to reach the disk is taken back
+  whole. Review: two independent reads of the change found the reference's guard unreachable from its real entry
+  points and the Go package not compiling after the merge; both are fixed, with `test/security_v110.mjs` failing
+  first on the unreachable guard.
 - 2026-12-12, daily review: full check green on the public 1.0.0 main `5008ebd` (Go 1.24.7, 133 of 133). No new Go
   or Node release since 8 and 9 December. The v1.0.0 downloads match `SHA256SUMS`, and the Linux and Windows
   `standin-go` rebuild bit for bit from the tag with go1.27.5, `-trimpath -ldflags="-s -w"`, `CGO_ENABLED=0` (the
