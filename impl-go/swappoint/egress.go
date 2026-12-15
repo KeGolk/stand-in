@@ -26,6 +26,33 @@ import (
 // them, but one set says something tried to steer the swap point).
 var egressEnv = []string{"GODEBUG", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 
+// oldDefaults lists the GODEBUG settings that put a TLS, certificate or URL
+// behaviour back to an old one (Go's internal/godebugs table, go1.27.5), each
+// with its old value. A build gets them by default when its go.mod names an
+// older Go than the toolchain that builds it, or from a godebug or //go:debug
+// line: the 1.0.0 binary, built by go1.27.5 from go 1.24, ran with tlssha1=1
+// (SHA-1 signatures in TLS 1.2), no P-256 ML-KEM and lax URL colons.
+var oldDefaults = map[string]string{
+	"tlssha1": "1", "tlsmlkem": "0", "tlssecpmlkem": "0", "tlsrsakex": "1", "tls3des": "1", "tls10server": "1",
+	"tlsunsafeekm": "1", "x509sha1": "1", "x509negativeserial": "1", "x509rsacrt": "0", "x509usepolicies": "0",
+	"x509usefallbackroots": "1", "urlstrictcolons": "0", "urlmaxqueryparams": "0",
+}
+
+// buildDebug returns the GODEBUG defaults this binary was built with, or
+// "?" when it holds no build information.
+var buildDebug = func() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "?"
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "DefaultGODEBUG" {
+			return s.Value
+		}
+	}
+	return ""
+}
+
 // Test hooks, set only by tests in this package: the roots to trust, where a
 // host's connection really goes, and optional DNS lookup override.
 var (
