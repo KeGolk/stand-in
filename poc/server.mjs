@@ -2,6 +2,7 @@
 // transparent route an unmodified SDK reaches through its base-URL setting (Stand-in section 7.1).
 import { createServer, STATUS_CODES } from 'node:http'
 import { isUtf8 } from 'node:buffer'
+import dns from 'node:dns'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { StreamScrub, FieldCut } from './scrub.mjs'
@@ -25,20 +26,50 @@ function isPublicIPv4(ip) {
 }
 
 export function isPublicIP(raw) {
-  const addr = String(raw ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase()
+  let addr = String(raw ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase()
   if (!addr || addr.includes('%')) return false
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(addr)
-  if (mapped) return isPublicIPv4(mapped[1])
   const ver = isIP(addr)
   if (ver === 4) return isPublicIPv4(addr)
   if (ver !== 6) return false
+  // The canonical form (RFC 5952, as the URL parser writes it) turns every spelling of an IPv4-mapped address,
+  // ::ffff:127.0.0.1, ::ffff:7f00:1 or 0:0:0:0:0:ffff:7f00:1, into one, as Go's netip Unmap does.
+  try { addr = new URL(`http://[${addr}]/`).hostname.slice(1, -1) } catch { return false }
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(addr)
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16), lo = parseInt(mapped[2], 16)
+    return isPublicIPv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`)
+  }
   if (addr === '::' || addr === '::1') return false
   if (addr.startsWith('fc') || addr.startsWith('fd') || addr.startsWith('fe8') || addr.startsWith('fe9') || addr.startsWith('fea') || addr.startsWith('feb') || addr.startsWith('ff')) return false
   if (addr.startsWith('100::') || addr.startsWith('2001:db8:') || addr.startsWith('64:ff9b:')) return false
   return true
 }
 
+// Real egress (section 7.7): the swap point connects to the named host itself. Callers pass `realDial` (or no dial
+// at all); a test upstream passes its own dial, and only then is a loopback or private upstream reached.
 const DEFAULT_DIAL = o => o
+export const realDial = DEFAULT_DIAL
+
+// RT-09: a host that resolves to a public address when checked and to a private one when connected (DNS rebinding)
+// must not get through. fetch connects through node:dns lookup, so in real egress that lookup is wrapped once, and
+// every address it hands to a connection is checked first: the address connected to is the address checked.
+export function guardEgressLookup(d = dns) {
+  if (d.lookup.stiEgressGuard) return
+  const orig = d.lookup
+  const guarded = function (host, opts, cb) {
+    if (typeof opts === 'function') { cb = opts; opts = {} } else if (typeof opts === 'number') opts = { family: opts }
+    return orig.call(d, host, opts ?? {}, (err, address, family) => {
+      if (err) return cb(err)
+      const list = Array.isArray(address) ? address : [{ address, family }]
+      if (!list.length || list.some(a => !isPublicIP(a.address))) {
+        const e = new Error('egress refused: non-public address'); e.code = 'ESTINONPUBLIC'; return cb(e)
+      }
+      cb(null, address, family)
+    })
+  }
+  guarded.stiEgressGuard = true
+  d.lookup = guarded
+}
 
 export async function assertPublicHost(hostname, lookup = dnsLookup) {
   const host = hostname.replace(/^\[|\]$/g, '')
@@ -65,7 +96,7 @@ const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade',
 // are dropped, fetch asks for what it can decode, and the scrub reads the decoded bytes.
 export async function sendUpstream(forward, { method, body, dial = DEFAULT_DIAL }) {
   const target = new URL(forward.url)
-  if (dial === DEFAULT_DIAL) await assertPublicHost(target.hostname)
+  if (dial === DEFAULT_DIAL) { guardEgressLookup(); await assertPublicHost(target.hostname) }
   // Proxy-Authorization is for this hop: it is searched for handles (7.4 step 3) and never sent on.
   const headers = forward.headers.filter(([h]) => !/^(accept-(charset|encoding)|proxy-authorization)$/i.test(h))
   return fetch(dial(target.origin) + target.pathname + target.search, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' })
@@ -75,7 +106,7 @@ export async function sendUpstream(forward, { method, body, dial = DEFAULT_DIAL 
 // seconds and in at most 64 KiB, or it fails.
 export const tokenPost = (dial = DEFAULT_DIAL) => async (url, { headers, body }) => {
   const u = new URL(url)
-  if (dial === DEFAULT_DIAL) await assertPublicHost(u.hostname)
+  if (dial === DEFAULT_DIAL) { guardEgressLookup(); await assertPublicHost(u.hostname) }
   const all = headers.some(([h]) => h.toLowerCase() === 'accept') ? headers : [['Accept', 'application/json'], ...headers]
   const r = await fetch(dial(u.origin) + u.pathname + u.search, { method: 'POST', headers: all, body, redirect: 'manual', signal: AbortSignal.timeout(15000) })
   const b = Buffer.from(await r.arrayBuffer())

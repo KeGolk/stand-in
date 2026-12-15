@@ -7,7 +7,7 @@
 // stdout; nothing else is written to stdout.
 import { createInterface } from 'node:readline'
 import { fromConfig } from './config.mjs'
-import { sendUpstream, responseHeaders, noticeOf, undecoded, forThisHop } from './server.mjs'
+import { sendUpstream, responseHeaders, noticeOf, undecoded, forThisHop, realDial } from './server.mjs'
 import { cutFields } from './scrub.mjs'
 
 const at = process.argv.indexOf('--config')
@@ -16,7 +16,7 @@ let built
 try { built = fromConfig(process.argv[at + 1]) } catch (e) { console.error(`stand-in: refusing to start: ${e.message}`); process.exit(2) }
 const { cfg, gate } = built
 const upstream = cfg.upstream?.replace(/\/$/, '')
-const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o
+const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : realDial
 const MODERN = '2026-07-28'
 const LEGACY = '2025-06-18'
 const supportedVersions = [MODERN, LEGACY]

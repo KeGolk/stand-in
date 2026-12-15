@@ -48,3 +48,21 @@ test('v1.1: sqlite3 tracks -screenwidth/-key and blocks -interactive', () => {
   assert.ok(listedRefusal('sqlite3', ['app.db', '-interactive', 'select 1;'], '/tmp'))
   assert.equal(listedRefusal('sqlite3', ['-screenwidth', '80', 'app.db', 'select 1;'], '/tmp'), null)
 })
+
+test('v1.0.1: real egress guards the connection itself, not only a lookup before it (RT-09)', async () => {
+  const { guardEgressLookup, sendUpstream, realDial } = await import('../server.mjs')
+  // Every spelling of an IPv4-mapped loopback is the loopback (Go's netip Unmap does the same).
+  for (const ip of ['::ffff:7f00:1', '0:0:0:0:0:ffff:7f00:1', '[::ffff:a00:1]', '::FFFF:127.0.0.1']) assert.equal(isPublicIP(ip), false, ip)
+  assert.equal(isPublicIP('::ffff:808:808'), true)
+  // A resolver that answers public first and private on the connection's own lookup (DNS rebinding).
+  let calls = 0
+  const fake = { lookup: (host, opts, cb) => { calls++; const a = calls === 1 ? '1.1.1.1' : '127.0.0.1'; opts?.all ? cb(null, [{ address: a, family: 4 }]) : cb(null, a, 4) } }
+  guardEgressLookup(fake)
+  guardEgressLookup(fake) // once only
+  const got = await new Promise(r => fake.lookup('rebind.example', {}, (e, a) => r(e ?? a)))
+  assert.equal(got, '1.1.1.1')
+  const second = await new Promise(r => fake.lookup('rebind.example', { all: true }, (e, a) => r(e ?? a)))
+  assert.ok(second instanceof Error && /non-public/.test(second.message), 'the connection-time lookup must refuse the private answer')
+  // The real entry points use realDial, so the guard runs: a loopback target is refused before any connection.
+  await assert.rejects(() => sendUpstream({ url: 'https://127.0.0.1:1/x', headers: [] }, { method: 'GET', dial: realDial }), /non-public/)
+})

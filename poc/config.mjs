@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { Gate } from './gate.mjs'
 import { Receipts } from './receipts.mjs'
-import { tokenPost } from './server.mjs'
+import { tokenPost, realDial } from './server.mjs'
 
 // Real egress (section 7.7). With no harness upstream the swap point reaches the real hosts with fetch, which checks
 // each certificate for its host against Node's built-in roots and takes no proxy. These variables would add a root,
@@ -38,7 +38,7 @@ export function fromConfig(path, env = process.env, argv = process.execArgv) {
   const receipts = new Receipts(cfg.receipts.path, { key: cfg.receipts.key_hex ? Buffer.from(cfg.receipts.key_hex, 'hex') : null, head: cfg.receipts.head ?? null, sync: !!cfg.relay })
   // Every origin goes to the harness upstream at `{upstream}/{host}`, token endpoints included.
   const upstream = cfg.upstream?.replace(/\/$/, '')
-  const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o
+  const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : realDial
   const gate = new Gate({
     audience: cfg.audience, publicURL: cfg.public_url ?? cfg.audience, keys: cfg.keys, anchor: cfg.custodian ?? null,
     approver, approverKeys: cfg.approver?.device_keys ?? [], handleTTL: cfg.handle_ttl ?? 0, receipts, clock, post: tokenPost(dial),

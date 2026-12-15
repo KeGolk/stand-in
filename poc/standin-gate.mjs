@@ -5,7 +5,7 @@
 // on, and nothing else: no value, no handle.
 import { exportReceipts } from './receipts.mjs'
 import { fromConfig } from './config.mjs'
-import { serve } from './server.mjs'
+import { serve, realDial } from './server.mjs'
 
 const at = process.argv.indexOf('--config')
 if (at < 0) { console.error('usage: standin-gate.mjs --config FILE'); process.exit(2) }
@@ -32,5 +32,5 @@ function control(req, body, send) {
 
 // No upstream: the real hosts (section 7.7).
 const upstream = cfg.upstream?.replace(/\/$/, '')
-const server = await serve(gate, { dial: upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o, relay: !!cfg.relay, control: cfg.test_control ? control : null, port: cfg.listen?.port ?? 0 })
+const server = await serve(gate, { dial: upstream ? origin => `${upstream}/${new URL(origin).host}` : realDial, relay: !!cfg.relay, control: cfg.test_control ? control : null, port: cfg.listen?.port ?? 0 })
 console.log(`listening http://127.0.0.1:${server.address().port}`)
