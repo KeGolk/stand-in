@@ -33,6 +33,7 @@ const spawnWith = (keys, tag) => {
   writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
   const c = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true })
   c.stop = track(c)
+  c.receiptsPath = config.receipts.path
   return c
 }
 // Whether a server started with these keys is still running after a second (an MCP server prints nothing first).
@@ -192,10 +193,11 @@ for (const [id, title, fn] of cases) {
 child.stop(); up.stop()
 await new Promise(r => setTimeout(r, 100))
 const values = allKeys.map(k => k.value)
-const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks((() => { try { return work.read(config.receipts.path).toString() } catch { return '' } })(), values)
+const receiptsText = (() => { try { return work.read(child.receiptsPath).toString() } catch { return '' } })()
+const leak = seen.some(l => leaks(l, values)) || leaks(stderr, values) || leaks(receiptsText, values)
 // The positive control is the judge itself finding every value in a record known to hold it (the keys the suite
-// wrote into the config), so it holds whichever cases pass or fail.
-const control = allKeys.every(k => leaks(JSON.stringify(k), [k.value]))
+// wrote into the config), and verifying receipts were actually read and checked.
+const control = allKeys.every(k => leaks(JSON.stringify(k), [k.value])) && receiptsText.length > 0
 console.log(`\nleak check: ${seen.length} lines from the server, stderr and receipts, hits ${leak ? 'FOUND' : 0}; positive control ${control ? 'found' : 'MISSING'}`)
 await work.remove()
 const ok = fail === 0 && !leak && control && dropped.size === 0

@@ -12,7 +12,7 @@ Stand-in is a profile, not a new security system. It builds on RFC 9396 (authori
 RFC 7515 and 7638, RFC 9457 and RFC 7523, and adds the part none of them define: how an unmodified client uses a
 legacy static secret at a swap point, and what every swap point must refuse, scrub and record.
 
-Status: Version 1.0.0 (frozen 2026-12-11). Open source under Apache-2.0.
+Status: Version 1.0.1 (security release 2026-12-15; wire format frozen at 1.0.0 on 2026-12-11). Open source under Apache-2.0.
 
 ## What is here
 

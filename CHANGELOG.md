@@ -1,7 +1,23 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 (2026-12-18)
 
+Security release. The wire format (`sti1_` handles, `STI-*` headers, refusal codes, receipt lines, discovery) is
+unchanged; SPEC 16.15 has the details.
+
+- Real egress refuses non-public addresses (loopback, private, link-local, cloud metadata, CGNAT, documentation,
+  NAT64, IPv4-mapped forms) and checks the address the connection really uses, which closes DNS rebinding. Both
+  implementations. A swap point that must reach a private host gets no exception in this release.
+- The scrub catches a value written as JSON-escaped, percent-encoded or line-wrapped base64, buffered and streamed.
+- Run binding: a child's `PATH` holds only the directory of the program's real file, and more psql, mysql, sqlite3
+  and gh forms that read a file, a pipe or an environment value are refused.
+- psql and mysql runs take one host and one port; a connection string or URI that names a network host, psql `-o` and
+  `-L`, and every mysql form that turns TLS off are refused, and psql runs the `-f` file it checked (read once, given
+  on its standard input).
+- Duplicate `Content-Type` headers and `;` or `%3b` path segments can no longer split what is checked from what is
+  sent.
+- Real egress now starts on macOS and Windows, with the system's own trust roots only.
+- A receipt or notice that fails to reach the disk is rolled back whole; `STI-*` headers from an upstream are dropped.
 - The Go swap point needs Go 1.26 or newer (`go.mod`: `go 1.26.0`, `toolchain go1.27.5`). The 1.0.0 binaries were built
   by Go 1.27.5 from `go 1.24` and so ran with Go 1.24's TLS defaults, which allow SHA-1 signatures in TLS 1.2.
 - Real egress (SPEC 7.7) stops the start of a Go build whose default `GODEBUG` holds an old TLS, certificate or URL

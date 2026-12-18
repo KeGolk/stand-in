@@ -20,7 +20,7 @@ const mcpLegacy = "2025-06-18"
 const mcpPrefix = "io.modelcontextprotocol/"
 
 var mcpVersions = []byte(`["` + mcpVersion + `","` + mcpLegacy + `"]`)
-var mcpInfo = []byte(`{"name":"standin-go","version":"1.0.0"}`)
+var mcpInfo = []byte(`{"name":"standin-go","version":"1.0.1"}`)
 var mcpDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 type rpcMsg struct {
@@ -204,10 +204,10 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 	u, _ := a["url"].(string)
 	method := "GET"
 	if mv, ok := a["method"].(string); ok && mv != "" {
-		method = mv
+		method = strings.ToUpper(mv)
 	}
-	if !isToken(method) {
-		return mcpProblem("out-of-scope", 403, "not an HTTP method")
+	if method == "" || strings.Trim(method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return mcpProblem("bad-request", 400, "not an HTTP method")
 	}
 	if len(u) < 8 || !strings.EqualFold(u[:8], "https://") {
 		return mcpProblem("bad-host", 400, "the url must be https://host/path")
@@ -241,6 +241,9 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 			v, ok := hm[n].(string)
 			if !ok || !isToken(n) || strings.ContainsAny(v, "\r\n\x00") {
 				return mcpProblem("site-shape", 403, "headers must be an object of strings")
+			}
+			if strings.HasPrefix(strings.ToLower(n), "sti-") {
+				return mcpProblem("site-shape", 403, "STI-* headers are set by the swap point, not the tool")
 			}
 			hdrs = append(hdrs, Header{n, v})
 		}

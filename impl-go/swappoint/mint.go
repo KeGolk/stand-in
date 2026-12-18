@@ -579,10 +579,12 @@ func (sp *SwapPoint) writeLine(fill func(o *jobj)) error {
 		return errors.New("the receipts file is gone or was replaced")
 	}
 	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
+		_ = sp.rf.Truncate(sp.rsize)
 		return err
 	}
-	if sp.cfg.Relay {
+	if sp.cfg.Relay || sp.cfg.SyncReceipts {
 		if err := sp.rf.Sync(); err != nil {
+			_ = sp.rf.Truncate(sp.rsize)
 			return err
 		}
 	}

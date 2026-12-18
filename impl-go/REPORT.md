@@ -481,6 +481,24 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   goes through each value with controls; before the go.mod change the existing real egress tests failed against
   this check, which is how the old defaults showed up in the test binary too.
 
+## Thirty-first round (2026-12-15, 1.0.1 security release, SPEC 7.5, 7.7, 11)
+
+- Real egress refuses non-public addresses: `resolvePublicIPs` resolves once, refuses the host when any answer is
+  non-public, and the dialer connects only to those literal addresses, with a `Control` hook that checks the address
+  again at connect time (DNS rebinding). The harness upstream (`testAddr`) is not guarded, so the suites still run on
+  loopback. Test: `TestV110EgressSSRFAndDNSRebindingGuard`.
+- The scrub finds JSON-escaped, percent-encoded and CRLF-wrapped base64 forms of a value (`encodedFormsOf`, the
+  decoded view of `decodeRound`), buffered and streamed. Tests in `security_v110_test.go`.
+- `roots_darwin.go` (system anchors through Security.framework), `roots_darwin_nocgo.go` and `roots_windows.go`
+  (Local Machine ROOT store only): real egress now starts on macOS and Windows.
+- The merge of this change dropped `oldDefaults` and `buildDebug` (round thirty) and the package stopped compiling;
+  restored, `go vet` and `go test` green.
+- psql and mysql (SPEC 7.8): `psqlScan` counts hosts, ports and `-f` files and reads connection strings
+  (`psqlLocalConninfo`: every `host` an absolute socket path, no `hostaddr` or `service`, no URI); `-o` and `-L` are
+  refused; `psqlPin` reads the one `-f` file once and the run gets `-f -` with those bytes on stdin. mysql refuses a
+  second host or port and the TLS-off spellings. Tests `TestV101ListedDatabaseHostsTLSAndOutput` and
+  `TestV101PsqlFileIsPinned` failed first on 21 cases and the pin.
+
 ## Daily review, 2026-12-18 (SPEC 7.7, Go 1.28)
 
 - Go 1.28rc1 builds the package and passes its tests, but built from `go 1.26.0` the binary runs with Go 1.26's

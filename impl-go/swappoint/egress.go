@@ -8,13 +8,16 @@ package swappoint
 // variables Go would take a trust root or a TLS setting from stop the start.
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"runtime/debug"
 	"strings"
+	"syscall"
 )
 
 // egressEnv lists the variables the Go runtime reads a trust root or a TLS
@@ -53,12 +56,102 @@ var buildDebug = func() string {
 	return ""
 }
 
-// Test hooks, set only by tests in this package: the roots to trust, and where
-// a host's connection really goes.
+// Test hooks, set only by tests in this package: the roots to trust, where a
+// host's connection really goes, and optional DNS lookup override.
 var (
-	testRoots *x509.CertPool
-	testAddr  func(host string) string
+	testRoots    *x509.CertPool
+	testAddr     func(host string) string
+	testLookupIP func(ctx context.Context, host string) ([]netip.Addr, error)
 )
+
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (RFC 6598)
+	netip.MustParsePrefix("127.0.0.0/8"),     // IPv4 loopback
+	netip.MustParsePrefix("169.254.0.0/16"),  // IPv4 link-local & cloud metadata
+	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+	netip.MustParsePrefix("224.0.0.0/4"),     // multicast
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved & broadcast
+	netip.MustParsePrefix("::/128"),          // unspecified
+	netip.MustParsePrefix("::1/128"),         // IPv6 loopback
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
+	netip.MustParsePrefix("100::/64"),        // discard-only
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+	netip.MustParsePrefix("fc00::/7"),        // unique local (ULA)
+	netip.MustParsePrefix("fe80::/10"),       // link-local
+	netip.MustParsePrefix("ff00::/8"),        // multicast
+}
+
+// isPublicIP reports whether ip is a globally routable unicast address.
+// IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1) are unmapped first.
+func isPublicIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.Zone() != "" || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// resolvePublicIPs resolves host and refuses if any returned IP is non-public
+// (blocking SSRF and dual-record DNS rebinding).
+func resolvePublicIPs(ctx context.Context, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !isPublicIP(ip) {
+			return nil, errors.New("egress refused: non-public address")
+		}
+		return []netip.Addr{ip.Unmap()}, nil
+	}
+	var ips []netip.Addr
+	var err error
+	if testLookupIP != nil {
+		ips, err = testLookupIP(ctx, host)
+	} else {
+		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("egress refused: host resolved to no addresses")
+	}
+	out := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			return nil, errors.New("egress refused: host resolved to non-public address")
+		}
+		out = append(out, ip.Unmap())
+	}
+	return out, nil
+}
+
+func publicAddrControl(_ string, address string, _ syscall.RawConn) error {
+	h, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("egress refused: invalid dial address")
+	}
+	ip, err := netip.ParseAddr(h)
+	if err != nil || !isPublicIP(ip) {
+		return errors.New("egress refused: non-public address")
+	}
+	return nil
+}
 
 // egressReady checks what real egress needs before the swap point starts.
 func egressReady() (*x509.CertPool, error) {
@@ -98,18 +191,35 @@ func (sp *SwapPoint) dialOrigin(host string) (net.Conn, string, error) {
 		name, port = h, p
 	}
 	name = strings.TrimSuffix(strings.TrimPrefix(name, "["), "]")
-	addr := net.JoinHostPort(name, port)
-	if testAddr != nil {
-		addr = testAddr(host)
-	}
-	// The dialer's timeout covers the handshake too. No client certificate,
-	// no session tickets kept between hosts, HTTP/1.1 only.
-	d := &net.Dialer{Timeout: upstreamDial}
-	c, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{
+	tlsCfg := &tls.Config{
 		ServerName: name, RootCAs: sp.roots, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
-	})
+	}
+	if testAddr != nil {
+		d := &net.Dialer{Timeout: upstreamDial}
+		c, err := tls.DialWithDialer(d, "tcp", testAddr(host), tlsCfg)
+		if err != nil {
+			return nil, "", err
+		}
+		return c, "", nil
+	}
+	// Resolve once, refuse any private/loopback/link-local/metadata IP, and dial
+	// the validated literal IP directly with a pre-connect Control check so DNS
+	// rebinding cannot redirect the connection between lookup and connect.
+	ctx, cancel := context.WithTimeout(context.Background(), upstreamDial)
+	defer cancel()
+	ips, err := resolvePublicIPs(ctx, name)
 	if err != nil {
 		return nil, "", err
 	}
-	return c, "", nil
+	d := &net.Dialer{Timeout: upstreamDial, Control: publicAddrControl}
+	var lastErr error
+	for _, ip := range ips {
+		addr := net.JoinHostPort(ip.String(), port)
+		c, err := tls.DialWithDialer(d, "tcp", addr, tlsCfg)
+		if err == nil {
+			return c, "", nil
+		}
+		lastErr = err
+	}
+	return nil, "", lastErr
 }

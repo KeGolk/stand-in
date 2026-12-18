@@ -7,7 +7,7 @@
 // stdout; nothing else is written to stdout.
 import { createInterface } from 'node:readline'
 import { fromConfig } from './config.mjs'
-import { sendUpstream, responseHeaders, noticeOf, undecoded, forThisHop } from './server.mjs'
+import { sendUpstream, responseHeaders, noticeOf, undecoded, forThisHop, realDial } from './server.mjs'
 import { cutFields } from './scrub.mjs'
 
 const at = process.argv.indexOf('--config')
@@ -16,7 +16,7 @@ let built
 try { built = fromConfig(process.argv[at + 1]) } catch (e) { console.error(`stand-in: refusing to start: ${e.message}`); process.exit(2) }
 const { cfg, gate } = built
 const upstream = cfg.upstream?.replace(/\/$/, '')
-const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : o => o
+const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : realDial
 const MODERN = '2026-07-28'
 const LEGACY = '2025-06-18'
 const supportedVersions = [MODERN, LEGACY]
@@ -75,11 +75,13 @@ async function httpRequest(a) {
   try { u = new URL(a.url) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-host', title: 'bad host', status: 400, detail: 'url is not an absolute URL' }) }
   if (u.protocol !== 'https:' || u.username || u.password || u.hash) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-host', title: 'bad host', status: 400, detail: 'url must be https, with no userinfo or fragment' })
   const method = String(a.method ?? 'GET').toUpperCase()
+  if (!/^[A-Z]+$/.test(method)) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-request', title: 'bad request', status: 400, detail: 'not an HTTP method' })
   const body = Buffer.from(a.body ?? '')
   if (body.length > MAX_BODY) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:too-large', title: 'too large', status: 413, detail: 'body over 1 MiB' })
   // The target as the URL parser gives it: what the gate checks is what the server sends.
   let target = u.pathname + u.search
   const headers = Object.entries(a.headers ?? {}).map(([h, v]) => [String(h), String(v)])
+  if (headers.some(([h]) => /^sti-/i.test(h))) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:site-shape', title: 'site shape', status: 403, detail: 'STI-* headers are set by the swap point, not the tool' })
   if (k.site.query && u.searchParams.has(k.site.query)) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:site-shape', title: 'site shape', status: 403, detail: `leave out ${k.site.query}=; the swap point adds it` })
   if (k.site.query) target += (u.search ? '&' : '?') + `${k.site.query}=${k.site.prefix}${k.handle}`
   // A SigV4 key (section 5.2): the handle stands as the access key id; the swap point signs.

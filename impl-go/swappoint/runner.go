@@ -1,6 +1,7 @@
 package swappoint
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -118,11 +119,15 @@ var (
 	psqlMeta1    = regexp.MustCompile(`\\(?:!|setenv\b|getenv\b|ir?\b|include(?:_relative)?\b|e\b|edit\b|ef\b|ev\b|c\b|connect\b)`)
 	psqlMeta2    = regexp.MustCompile("\\\\[A-Za-z]+[^\\n]*[|`]")
 	psqlCopy     = regexp.MustCompile(`\\copy\b[^\n]*\bprogram\b`) // read in lowercase
-	mysqlMeta    = regexp.MustCompile(`\\[!p.etd]|(?:^|[;\n\r])` + jsSpace + `*(?:system|pager|source|edit|tee|delimiter)\b`)
+	mysqlMeta    = regexp.MustCompile(`\\[!p.etd]|(?:^|[;\n\r])` + jsSpace + `*(?:system|pager|source|edit|tee|delimiter)\b|\\g` + jsSpace + `*(?:system|pager|source|edit|tee|delimiter)\b`)
 	mysqlOpts    = []string{"pager", "tee", "defaults-file", "defaults-extra-file", "defaults-group-suffix", "plugin-dir", "default-auth", "login-path"}
 	awsOpts      = []string{"profile", "endpoint-url", "ca-bundle", "no-verify-ssl"}
 	ghJqEnv      = regexp.MustCompile(`\$ENV\b|\benv\b`)
-	sqliteOpts   = map[string]bool{"cmd": true, "init": true, "unsafe-testing": true, "nonce": true, "archive": true, "a": true}
+	ghClusterQ   = regexp.MustCompile(`^-[A-Za-z]*q([\s\S]*)$`)
+	psqlLongRe   = regexp.MustCompile(`^--([A-Za-z0-9-]+)(?:=([\s\S]*))?$`)
+	sqliteOpts   = map[string]bool{"cmd": true, "init": true, "unsafe-testing": true, "nonce": true, "archive": true, "a": true, "interactive": true}
+	sqlite1Arg   = map[string]bool{"separator": true, "nullvalue": true, "newline": true, "vfs": true, "maxsize": true, "pagesize": true, "mmap": true, "escape": true, "chunk": true, "deserializer": true, "screenwidth": true, "key": true, "hexkey": true, "textkey": true, "alg": true}
+	sqlite2Arg   = map[string]bool{"lookaside": true, "pagecache": true}
 	sqliteDot    = regexp.MustCompile(`(?:^|[;\n])` + jsSpace + `*\.`)
 	sqliteFuncs  = regexp.MustCompile(`\b(?:edit|load_extension|writefile|readfile|fts3_tokenizer)` + jsSpace + `*\(`)
 	longOptRe    = regexp.MustCompile(`^--([A-Za-z0-9_-]+)`)
@@ -240,6 +245,7 @@ func listedRefusal(name string, args []string, cwd string) string {
 				return "gh --hostname sends the token to another host"
 			}
 			// A jq filter can read the environment ($ENV, env) and print the token in a form the scrub cannot see.
+			// Cobra/pflag also expands clustered short flags (-iq '$ENV.GH_TOKEN' or -iq$ENV.GH_TOKEN).
 			jq, has := "", true
 			switch {
 			case a == "-q" || a == "--jq":
@@ -252,6 +258,16 @@ func listedRefusal(name string, args []string, cwd string) string {
 				jq = a[2:]
 			default:
 				has = false
+				if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
+					if m := ghClusterQ.FindStringSubmatch(a); m != nil {
+						has = true
+						if m[1] != "" {
+							jq = m[1]
+						} else if i+1 < len(args) {
+							jq = args[i+1]
+						}
+					}
+				}
 			}
 			if has && ghJqEnv.MatchString(jq) {
 				return "gh --jq reading the environment can print the token"
@@ -283,12 +299,25 @@ func listedRefusal(name string, args []string, cwd string) string {
 			if strings.HasPrefix(a, "|") || strings.HasPrefix(a, "-o|") || strings.HasPrefix(a, "--output|") || strings.HasPrefix(a, "--output=|") {
 				return "psql output to |command runs a program"
 			}
+			// GNU getopt_long accepts unambiguous prefixes of --output, --file, and --command.
+			longName, longVal, longHasEq := "", "", false
+			if m := psqlLongRe.FindStringSubmatch(a); m != nil {
+				longName = m[1]
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					longHasEq = true
+					longVal = a[eq+1:]
+				}
+			}
+			if longName != "" && strings.HasPrefix("output", longName) && longHasEq && strings.HasPrefix(longVal, "|") {
+				return "psql output to |command runs a program"
+			}
 			if clusterRe.MatchString(a) && strings.ContainsAny(a[2:], "cfo") && !strings.ContainsAny(a[1:2], "cfo") {
 				return "psql options that take SQL, a file or an output are written one per argument"
 			}
+			isFileLong := len(longName) >= 3 && strings.HasPrefix("file", longName)
 			file, hasFile := "", false
 			switch {
-			case a == "-f" || a == "--file":
+			case a == "-f" || (isFileLong && !longHasEq):
 				hasFile = true
 				if i+1 < len(args) {
 					file = args[i+1]
@@ -297,22 +326,23 @@ func listedRefusal(name string, args []string, cwd string) string {
 				}
 			case len(a) > 2 && strings.HasPrefix(a, "-f"):
 				file, hasFile = a[2:], true
-			case strings.HasPrefix(a, "--file="):
-				file, hasFile = a[7:], true
+			case isFileLong && longHasEq:
+				file, hasFile = longVal, true
 			}
-			if a == "-c" || a == "--command" || len(a) > 2 && strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "--command=") {
+			isCmdLong := len(longName) >= 2 && strings.HasPrefix("command", longName)
+			if a == "-c" || isCmdLong || len(a) > 2 && strings.HasPrefix(a, "-c") {
 				sql = true
 			}
 			if hasFile {
 				sql = true
-				if file == "-" {
+				if file == "-" || file == "/dev/stdin" || strings.HasPrefix(file, "/dev/fd/") || strings.HasPrefix(file, "/proc/self/fd/") {
 					return "psql -f reads a file, never standard input"
 				}
 				p := file
 				if !filepath.IsAbs(p) {
 					p = filepath.Join(cwd, p)
 				}
-				text, err := os.ReadFile(p)
+				text, err := readRegularFileBounded(p, 1<<20)
 				if err != nil {
 					return "psql -f: the file cannot be read to check it"
 				}
@@ -324,14 +354,41 @@ func listedRefusal(name string, args []string, cwd string) string {
 		if !sql {
 			return "psql runs only with -c SQL or -f FILE (never interactive)"
 		}
+		// RT-11: getopt keeps the last -h or -p, so a second one beats the host a listed command names; a connection
+		// string or URI names its own server; -o and -L write past the output scrub.
+		opts, plain := psqlScan(args)
+		count := map[string]int{}
+		for _, o := range opts {
+			count[o.name]++
+			switch o.name {
+			case "output", "log-file":
+				return "psql -o and -L write to a file the output scrub never sees; let psql print"
+			case "dbname":
+				if !psqlLocalConninfo(o.value) {
+					return "psql: a connection string can name another server; use -h, -p and a plain database name"
+				}
+			}
+		}
+		for _, n := range []string{"host", "port", "file"} {
+			if count[n] > 1 {
+				return "psql takes one --" + n + " (a later one would replace the first)"
+			}
+		}
+		for _, a := range plain {
+			if !psqlLocalConninfo(a) {
+				return "psql: a connection string can name another server; use -h, -p and a plain database name"
+			}
+		}
 	case "mysql":
 		sql := false
-		for _, a := range args {
+		hosts, ports := 0, 0
+		for i, a := range args {
 			if anyOf(readings(a), func(x string) bool { return mysqlMeta.MatchString(low(x)) }) {
 				return `mysql system, \!, pager, tee, edit and source run, write or read something else`
 			}
 			if m := longOptRe.FindStringSubmatch(a); m != nil {
 				long := strings.ToLower(strings.ReplaceAll(m[1], "_", "-"))
+				long = strings.TrimPrefix(long, "loose-")
 				for _, o := range mysqlOpts {
 					if len(long) >= 2 && (strings.HasPrefix(o, long) || strings.HasPrefix(long, o)) {
 						return "mysql --" + long + " can run or load another program"
@@ -341,18 +398,86 @@ func listedRefusal(name string, args []string, cwd string) string {
 			if a == "-e" || len(a) > 2 && strings.HasPrefix(a, "-e") || a == "--execute" || strings.HasPrefix(a, "--execute=") {
 				sql = true
 			}
+			// RT-11: every spelling mysql reads (loose-, abbreviated, _ for -) that turns TLS off or down, and a second
+			// host or port, which would beat the one a listed command names.
+			if m := longOptRe.FindStringSubmatch(a); m != nil {
+				n, off := strings.ToLower(strings.ReplaceAll(m[1], "_", "-")), false
+				for _, p := range []string{"loose-", "enable-", "disable-", "skip-", "maximum-"} {
+					if strings.HasPrefix(n, p) {
+						n = n[len(p):]
+						off = off || p == "disable-" || p == "skip-"
+					}
+				}
+				inline, hasEq := "", false
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					inline, hasEq = strings.ToLower(a[eq+1:]), true
+				}
+				falsy := hasEq && (inline == "0" || inline == "off" || inline == "false")
+				if strings.HasPrefix(n, "ssl") && off || n == "ssl" && falsy || len(n) >= 5 && strings.HasPrefix("ssl-verify-server-cert", n) && falsy {
+					return "mysql " + a + " turns TLS off"
+				}
+				if len(n) >= 5 && strings.HasPrefix("ssl-mode", n) {
+					v := inline
+					if !hasEq && i+1 < len(args) {
+						v = strings.ToLower(args[i+1])
+					}
+					v = strings.ReplaceAll(v, "-", "_")
+					if v != "required" && v != "verify_ca" && v != "verify_identity" {
+						return "mysql --ssl-mode=" + v + " does not require TLS"
+					}
+				}
+				if len(n) >= 2 && strings.HasPrefix("host", n) {
+					hosts++
+				}
+				if len(n) >= 2 && strings.HasPrefix("port", n) {
+					ports++
+				}
+			} else if len(a) > 1 && a[0] == '-' {
+				for j := 1; j < len(a); j++ {
+					c := a[j]
+					if strings.IndexByte("euhPDS", c) >= 0 {
+						if c == 'h' {
+							hosts++
+						}
+						if c == 'P' {
+							ports++
+						}
+						break
+					}
+					if c == 'p' || c == '#' {
+						break
+					}
+				}
+			}
 		}
 		if !sql {
 			return "mysql runs only with -e SQL (never interactive)"
 		}
+		if hosts > 1 || ports > 1 {
+			return "mysql takes one --host and one --port (a later one would replace the first)"
+		}
 	case "sqlite3":
 		var plain []string
-		for _, a := range args {
-			if m := dashOptRe.FindStringSubmatch(a); m != nil {
-				if o := strings.ToLower(m[1]); sqliteOpts[o] {
-					return "sqlite3 -" + o + " runs dot commands or leaves safe mode"
-				}
+		endOpts := false
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if !endOpts && a == "--" {
+				endOpts = true
 				continue
+			}
+			if !endOpts {
+				if m := dashOptRe.FindStringSubmatch(a); m != nil {
+					o := strings.ToLower(m[1])
+					if sqliteOpts[o] {
+						return "sqlite3 -" + o + " runs dot commands or leaves safe mode"
+					}
+					if sqlite1Arg[o] {
+						i++
+					} else if sqlite2Arg[o] {
+						i += 2
+					}
+					continue
+				}
 			}
 			plain = append(plain, a)
 		}
@@ -503,12 +628,155 @@ func executable(p string) bool {
 	return err == nil && fi.Mode().IsRegular() && canExecute(p)
 }
 
+// psqlOpt is one option as psql's getopt_long reads it: its long name (or the letter, for one this file does not
+// name), its value, and where it sits in the arguments (from at to end; short is the letter's place in a cluster).
+type psqlOpt struct {
+	name, value    string
+	at, end, short int
+}
+
+var (
+	psqlLongValue = []string{"command", "dbname", "file", "field-separator", "host", "log-file", "output", "port", "pset", "record-separator", "set", "table-attr", "username", "variable"}
+	psqlLongFlag  = []string{"echo-all", "echo-errors", "echo-queries", "echo-hidden", "list", "no-readline", "quiet", "single-step", "single-line", "no-align", "html", "tuples-only", "expanded", "field-separator-zero", "record-separator-zero", "no-password", "password", "no-psqlrc", "single-transaction", "help", "version", "csv"}
+	psqlShortLong = map[byte]string{'c': "command", 'd': "dbname", 'f': "file", 'F': "field-separator", 'h': "host", 'L': "log-file", 'o': "output", 'p': "port", 'P': "pset", 'R': "record-separator", 'T': "table-attr", 'U': "username", 'v': "set"}
+	conninfoPair  = regexp.MustCompile(`([A-Za-z_]+)` + jsSpace + `*=` + jsSpace + `*('(?:[^'\\]|\\.)*'|\S*)`)
+)
+
+// psqlLongName is the option a --NAME means: the exact name, or the one option it starts; "" when none or several.
+func psqlLongName(n string) string {
+	all := append(append([]string{}, psqlLongValue...), psqlLongFlag...)
+	if slices.Contains(all, n) {
+		return n
+	}
+	found := ""
+	for _, o := range all {
+		if n != "" && strings.HasPrefix(o, n) {
+			if found != "" {
+				return ""
+			}
+			found = o
+		}
+	}
+	return found
+}
+
+// psqlScan walks psql's arguments as getopt_long does (values attached, after =, or in the next word; non-options
+// anywhere) and returns the options and the plain arguments (the database and the user).
+func psqlScan(args []string) (opts []psqlOpt, plain []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			plain = append(plain, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "--") {
+			name, val, eq := strings.Cut(a[2:], "=")
+			o := psqlOpt{name: psqlLongName(name), at: i, end: i}
+			if slices.Contains(psqlLongValue, o.name) {
+				if eq {
+					o.value = val
+				} else if i+1 < len(args) {
+					i++
+					o.value, o.end = args[i], i
+				}
+			}
+			opts = append(opts, o)
+			continue
+		}
+		if len(a) > 1 && a[0] == '-' {
+			for j := 1; j < len(a); j++ {
+				long, takes := psqlShortLong[a[j]]
+				if !takes {
+					opts = append(opts, psqlOpt{name: string(a[j]), at: i, end: i, short: j})
+					continue
+				}
+				o := psqlOpt{name: long, at: i, end: i, short: j}
+				if j+1 < len(a) {
+					o.value = a[j+1:]
+				} else if i+1 < len(args) {
+					i++
+					o.value, o.end = args[i], i
+				}
+				opts = append(opts, o)
+				break
+			}
+			continue
+		}
+		plain = append(plain, a)
+	}
+	return opts, plain
+}
+
+// psqlLocalConninfo: a plain database name, or a key=value connection string whose every host is a socket directory
+// (an absolute path) and that names no hostaddr or service (a service file can name any host). A URI is refused.
+func psqlLocalConninfo(v string) bool {
+	if strings.Contains(v, "://") {
+		return false
+	}
+	if !strings.Contains(v, "=") {
+		return true
+	}
+	hosts := 0
+	for _, m := range conninfoPair.FindAllStringSubmatch(v, -1) {
+		val := m[2]
+		if len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'' {
+			val = val[1 : len(val)-1]
+		}
+		switch strings.ToLower(m[1]) {
+		case "hostaddr", "service":
+			return false
+		case "host":
+			hosts++
+			for _, h := range strings.Split(val, ",") {
+				if !strings.HasPrefix(h, "/") {
+					return false
+				}
+			}
+		}
+	}
+	return hosts <= 1
+}
+
+// psqlPin reads a -f file once, checks those bytes, and gives psql `-f -` with them on standard input: psql opens
+// the path again after the check, so the file could be swapped in between (RT-11).
+func psqlPin(args []string, cwd string) ([]string, []byte, string) {
+	opts, _ := psqlScan(args)
+	var f *psqlOpt
+	for i := range opts {
+		if opts[i].name == "file" {
+			f = &opts[i]
+		}
+	}
+	if f == nil {
+		return args, nil, ""
+	}
+	p := f.value
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	text, err := readRegularFileBounded(p, 1<<20)
+	if err != nil {
+		return nil, nil, "psql -f: the file cannot be read to check it"
+	}
+	if psqlMeta(string(text)) {
+		return nil, nil, "psql -f: the file holds a meta-command that runs a program, reads another file or opens an editor"
+	}
+	out := append([]string{}, args[:f.at]...)
+	if f.short > 1 {
+		out = append(out, args[f.at][:f.short])
+	}
+	out = append(out, "-f", "-")
+	out = append(out, args[f.end+1:]...)
+	return out, text, ""
+}
+
 type runRefusal struct{ code, detail string }
 
 type runPlan struct {
 	program, argv0 string
 	args, env      []string
 	keys           []*runKey
+	stdin          []byte // a psql -f file's checked bytes, or nil
 }
 
 // decideRun decides one run: a refusal, or what to start.
@@ -600,7 +868,7 @@ func decideRun(keys map[string]*runKey, names, argv []string, env map[string]str
 		}
 	}
 	var path []string
-	for _, d := range append(append([]string{}, systemPath...), filepath.Dir(found), filepath.Dir(real)) {
+	for _, d := range append(append([]string{}, systemPath...), filepath.Dir(real)) {
 		if !contains(path, d) {
 			path = append(path, d)
 		}
@@ -619,7 +887,15 @@ func decideRun(keys map[string]*runKey, names, argv []string, env map[string]str
 	for _, k := range ks {
 		out[k.name] = string(k.value)
 	}
-	plan := &runPlan{program: real, argv0: typed, args: append(leadingArgs(name), args...), keys: ks}
+	var pinned []byte
+	if name == "psql" {
+		a, data, why := psqlPin(args, cwd)
+		if why != "" {
+			return nil, &runRefusal{"command-refused", why}
+		}
+		args, pinned = a, data
+	}
+	plan := &runPlan{program: real, argv0: typed, args: append(leadingArgs(name), args...), keys: ks, stdin: pinned}
 	for k, v := range out {
 		plan.env = append(plan.env, k+"="+v)
 	}
@@ -708,6 +984,9 @@ func runMain(cfgPath string, names, argv []string, stdout, stderr io.Writer) int
 	}
 	sc := newScrubber(ks)
 	cmd := &exec.Cmd{Path: plan.program, Args: append([]string{plan.argv0}, plan.args...), Env: plan.env, Dir: cwd, Stdin: os.Stdin}
+	if plan.stdin != nil {
+		cmd.Stdin = bytes.NewReader(plan.stdin)
+	}
 	outR, _ := cmd.StdoutPipe()
 	errR, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {

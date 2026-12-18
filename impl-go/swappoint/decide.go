@@ -191,7 +191,7 @@ func exactTarget(rest string) bool {
 
 func plainPath(p string) bool {
 	l := strings.ToLower(p)
-	for _, bad := range []string{"%2e", "%2f", "%5c", "%25", "//"} {
+	for _, bad := range []string{"%2e", "%2f", "%5c", "%25", "%3b", "//"} {
 		if strings.Contains(l, bad) {
 			return false
 		}
@@ -520,6 +520,9 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	// 2. Method, target and binding. TRACE echoes the request, value and all;
 	// CONNECT is a tunnel no rule sees into; a body on GET or HEAD has no
 	// meaning (RFC 9110 9.3.1) and is how requests get smuggled.
+	if req.Method == "" || strings.Trim(req.Method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return 0, refuse("bad-request", "method must be uppercase ASCII letters")
+	}
 	if req.Method == "TRACE" || req.Method == "CONNECT" {
 		return 0, refuse("bad-request", req.Method+" is not forwarded")
 	}
@@ -530,6 +533,9 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	if (req.Method == "GET" || req.Method == "HEAD") && len(req.Body) > 0 {
 		return 0, refuse("bad-request", "a "+req.Method+" request has no body")
+	}
+	if _, nct := req.get("Content-Type"); nct > 1 {
+		return 0, refuse("bad-request", "Content-Type is sent more than once")
 	}
 	if rest == "" {
 		rest = "/"

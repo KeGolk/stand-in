@@ -7,7 +7,9 @@ import { join } from 'node:path'
 
 const [reports, receipts, self, ...args] = process.argv.slice(2)
 const lines = existsSync(receipts) ? readFileSync(receipts, 'utf8').split('\n').filter(Boolean).length : 0
-writeFileSync(join(reports, `run-${Date.now()}-${process.pid}.json`), JSON.stringify({ self, args, env: process.env, cwd: process.cwd(), receiptLines: lines }), { mode: 0o600 })
+// psql -f - reads its SQL from standard input: the runner hands over the file's checked bytes there (7.8).
+const stdin = self.endsWith('/psql') && args.some((a, i) => a === '-f' && args[i + 1] === '-') ? readFileSync(0, 'utf8') : undefined
+writeFileSync(join(reports, `run-${Date.now()}-${process.pid}.json`), JSON.stringify({ self, args, env: process.env, cwd: process.cwd(), receiptLines: lines, stdin }), { mode: 0o600 })
 const act = JSON.parse(readFileSync(join(reports, 'act.json'), 'utf8'))
 const fill = s => s.replace(/\{(PLAIN|B64|PCT|NUL|SLICE):([A-Z0-9_]+)(?::(\d+):(\d+))?\}/g, (_, how, name, a, b) => {
   const v = process.env[name] ?? ''

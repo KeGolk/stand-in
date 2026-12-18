@@ -4,5 +4,5 @@
   "type": "module",
   "description": "Stand-in 0.1 reference swap point and conformance cases. Node 22, no dependencies, no keychain.",
   "engines": { "node": ">=22" },
-  "scripts": { "test": "node --test test/handle.mjs test/gate.mjs test/grant.mjs test/v02.mjs test/review.mjs test/gaps.mjs test/egress.mjs test/realegress.mjs test/policy.mjs test/sigv4.mjs test/fuzz.mjs test/e2e.mjs" }
+  "scripts": { "test": "node --test test/handle.mjs test/gate.mjs test/grant.mjs test/v02.mjs test/review.mjs test/gaps.mjs test/egress.mjs test/realegress.mjs test/policy.mjs test/sigv4.mjs test/fuzz.mjs test/e2e.mjs test/security_v101.mjs test/security_v110.mjs test/listed_v101.mjs" }
 }

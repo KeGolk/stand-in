@@ -644,11 +644,13 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 		return errors.New("the receipts file is gone or was replaced")
 	}
 	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
+		_ = sp.rf.Truncate(sp.rsize)
 		return err
 	}
 	// A relay's receipts reach the disk before the request leaves (section 9).
 	if sp.cfg.Relay || sp.cfg.SyncReceipts {
 		if err := sp.rf.Sync(); err != nil {
+			_ = sp.rf.Truncate(sp.rsize)
 			return err
 		}
 	}
@@ -689,14 +691,21 @@ func (sp *SwapPoint) writeNotice(d *dec, fd found) {
 	}
 	o.raw("notices", strArrayJSON(notices)).str("prev", sp.rprev)
 	line := o.bytes()
+	if sp.rf == nil {
+		return
+	}
 	if fi, err := os.Stat(sp.cfg.ReceiptsPath); err != nil || !os.SameFile(fi, sp.rfi) {
 		return
 	}
 	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
+		_ = sp.rf.Truncate(sp.rsize)
 		return
 	}
 	if sp.cfg.Relay || sp.cfg.SyncReceipts {
-		sp.rf.Sync()
+		if err := sp.rf.Sync(); err != nil {
+			_ = sp.rf.Truncate(sp.rsize)
+			return
+		}
 	}
 	sp.roffs = append(sp.roffs, sp.rsize)
 	sp.rsize += int64(len(line)) + 1

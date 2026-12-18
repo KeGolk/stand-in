@@ -61,7 +61,7 @@ const ESCAPE = /&#x0*([0-9a-f]{1,6});?|&#0*([0-9]{1,7});?|&([a-z]{2,8});|\\u([0-
 const PCT_NUL = /(?<!\\)%00/g
 const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(PCT_NUL, '\0').replace(ESCAPE, (m, hx, dec, named, u, x, any, pct) =>
   hx ? c(parseInt(hx, 16)) : dec ? c(Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
-    : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? any : String.fromCharCode(parseInt(pct, 16)))
+    : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? (any === '0' ? '\0' : any) : String.fromCharCode(parseInt(pct, 16)))
 // A numeric entity padded with 32 or more zeros, plainly or after one round of decoding, is how a value is spread over
 // more text than a stream window holds (one character per 60 KB of zeros, say). No real page pads an entity like
 // that, so a streamed body that does is cut like one holding a value (section 7.5).
@@ -195,9 +195,24 @@ export class Scrubber {
     const raw = [...new Set(secrets.map(s => view(s.value)))]
     this.longestValue = Math.max(0, ...raw.map(v => v.length))
     this.raw = raw.length ? new RegExp(raw.map(escapeRe).join('|')) : /(?!)/
+    // Encoded forms (base64 cores + hex >= 8 chars) checked on decoded / CRLF-stripped views
+    // so composed encodings (JSON-escaped base64 `\/`, URL-encoded base64, MIME-wrapped base64)
+    // cannot slip past raw-only post-scrub verification.
+    const encSet = new Set()
+    for (const { value } of secrets) {
+      const buf = Buffer.from(value)
+      for (const e of [buf.toString('hex'), buf.toString('hex').toUpperCase(), ...base64Cores(buf)]) {
+        const ve = view(e)
+        if (ve.length >= 8) encSet.add(ve)
+      }
+    }
+    const encList = [...encSet].sort((a, b) => b.length - a.length)
+    // Use plain literal substring checks (V8 SIMD memmem) instead of compiling giant regexes over RSA PEM keys.
+    this.encodedList = encList
     this.#values = raw
     // For text whose case is not kept, such as header names: any form or value, in any case.
-    this.anyCase = list.length ? new RegExp([...list, ...raw].map(escapeRe).join('|'), 'i') : null
+    // Plain lowercased literal array avoids V8's multi-second JIT compile of giant case-insensitive regexes over RSA PEM keys.
+    this.anyCaseList = [...new Set([...list, ...raw].map(s => s.toLowerCase()))]
   }
   // Any 8 characters in a row of a value (the whole of a shorter one): what a stream that had to let a held-back tail
   // go before a value could be told from it is checked for (StreamScrub). Built the first time it is needed.
@@ -213,9 +228,33 @@ export class Scrubber {
 
   // Does `text` hold a form or a value in any letter case, plainly or in its decoded view?
   holdsAnyCase(text) {
-    if (!this.anyCase) return false
+    if (!this.anyCaseList.length) return false
     const s = String(text)
-    return this.anyCase.test(s) || this.anyCase.test(decodedView(s, this.bytes))
+    const has = t => {
+      const low = t.toLowerCase()
+      return this.anyCaseList.some(f => low.includes(f))
+    }
+    if (has(s)) return true
+    const d = decodedView(s, this.bytes)
+    if (d !== s && has(d)) return true
+    if (/[\r\n]/.test(d) && has(d.replace(/[\r\n]+/g, ''))) return true
+    return false
+  }
+
+  // Does the decoded or MIME-unwrapped view still expose an encoded (base64/hex) form?
+  holdsEncodedIn(out, d) {
+    if (!this.encodedList.length) return false
+    const has = s => this.encodedList.some(e => s.includes(e))
+    if (d !== out && has(d)) return true
+    if (out.includes('\r') || out.includes('\n') || out.includes('\\r') || out.includes('\\n')) {
+      const flatOut = out.replace(/(?:\\r|\\n|\r|\n)+/g, '')
+      if (flatOut !== out && has(flatOut)) return true
+    }
+    if (d !== out && (d.includes('\r') || d.includes('\n') || d.includes('\\r') || d.includes('\\n'))) {
+      const flatD = d.replace(/(?:\\r|\\n|\r|\n)+/g, '')
+      if (flatD !== d && has(flatD)) return true
+    }
+    return false
   }
 
   // The same keys, for bodies read as bytes. Built once.
@@ -229,8 +268,9 @@ export class Scrubber {
     const s = String(text)
     const out = this.re.replace(s, m => { const k = this.markOf(m); if (seen) seen[k === CREDENTIAL ? 'credential' : 'value'] = true; return k })
     const left = this.re.test(out), d = decodedView(out, this.bytes)
-    if (left || this.raw.test(d) || escapedShape(out, d)) { if (seen) seen.withheld = true; return WITHHELD }
-    if (PRIVATE_KEY.test(out) || PRIVATE_KEY.test(decodedView(out, this.bytes))) { if (seen) seen.withheld = true; return WITHHELD_KEY }
+    if (left || this.raw.test(d) || this.holdsEncodedIn(out, d) || escapedShape(out, d)) { if (seen) seen.withheld = true; return WITHHELD }
+    const dFlat = /[\r\n]/.test(d) ? d.replace(/[\r\n]+/g, '') : d
+    if (PRIVATE_KEY.test(out) || PRIVATE_KEY.test(d) || (dFlat !== d && PRIVATE_KEY.test(dFlat))) { if (seen) seen.withheld = true; return WITHHELD_KEY }
     return out
   }
 }
@@ -278,10 +318,11 @@ export class StreamScrub {
     // The held-back text is read too, with its forms marked as they will be: a value that has arrived whole in an
     // encoding only the decoded view reads is found before any of it goes out.
     const held = re.replace(this.pending, m => this.s.markOf(m))
-    const view = { padded: false }, d = decodedView(seen + held, this.s.bytes, view)
+    const view = { padded: false }, combined = seen + held, d = decodedView(combined, this.s.bytes, view)
+    const dFlat = /[\r\n]/.test(d) ? d.replace(/[\r\n]+/g, '') : d
     // A tail that reached 1 MiB before it held a value's worth of characters went out anyway; then 8 characters of
     // a value in a row are enough to cut, so no more than that goes out however thinly the value is spread.
-    if (left || this.s.raw.test(d) || view.padded || PRIVATE_KEY.test(seen + held) || PRIVATE_KEY.test(d) || escapedShape(seen + held, d) || (!final && this.#capped && this.s.runs?.test(d))) {
+    if (left || this.s.raw.test(d) || this.s.holdsEncodedIn(combined, d) || view.padded || PRIVATE_KEY.test(combined) || PRIVATE_KEY.test(d) || (dFlat !== d && PRIVATE_KEY.test(dFlat)) || escapedShape(combined, d) || (!final && this.#capped && this.s.runs?.test(d))) {
       this.seen.withheld = true
       throw new Error('a secret was still readable in a streamed response')
     }
