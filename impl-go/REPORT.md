@@ -498,3 +498,15 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   refused; `psqlPin` reads the one `-f` file once and the run gets `-f -` with those bytes on stdin. mysql refuses a
   second host or port and the TLS-off spellings. Tests `TestV101ListedDatabaseHostsTLSAndOutput` and
   `TestV101PsqlFileIsPinned` failed first on 21 cases and the pin.
+
+## Daily review, 2026-12-18 (SPEC 7.7, Go 1.28)
+
+- Go 1.28rc1 builds the package and passes its tests, but built from `go 1.26.0` the binary runs with Go 1.26's
+  defaults for the TLS settings 1.28 changed: `tlsupki=0` (no UPKI revocation check of server certificates),
+  `tlsechgrease=0` and `tlssigalgscert=1`. `oldDefaults` now holds those three and `rsa1024min=0`, 18 in all;
+  `TestRealEgressRefusesABuildWithOldTLSDefaults` failed first on the four.
+- `debug_go128.go` (`//go:build go1.28`, so Go 1.27 never reads names it does not know) sets the three back to
+  today's values with `//go:debug` lines, and `swappoint/debug_go128_test.go` does the same for the package's tests.
+  Under go1.28rc1 the new `TestCommandBuildKeepsCurrentTLSDefaults` (the command's own build) and
+  `TestBuildKeepsCurrentTLSDefaults` failed first and pass now; the full Go tests pass under both go1.27.5 and
+  go1.28rc1. A product with its own main package (Hushporter's gate) needs the same three lines before Go 1.28.
