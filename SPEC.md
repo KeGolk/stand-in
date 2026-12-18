@@ -828,7 +828,8 @@ point `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; the reference those two and
 `OPENSSL_CONF`. Both also stop it when the way they were built or started puts TLS back to an old behaviour: the Go
 swap point when its build's default `GODEBUG` holds an old TLS, certificate or URL setting (a `go.mod` that names an
 older Go than the toolchain does this; the 1.0.0 binary, built by Go 1.27.5 from `go 1.24`, allowed SHA-1 signatures
-in TLS 1.2), the reference when Node was started with any flag of its own (`--tls-min-v1.0`, `--tls-keylog`,
+in TLS 1.2; built by Go 1.28 from `go 1.26.0`, a build skips UPKI revocation checks unless its main package sets
+`//go:debug tlsupki=1`, as `impl-go/debug_go128.go` does), the reference when Node was started with any flag of its own (`--tls-min-v1.0`, `--tls-keylog`,
 `--use-openssl-ca` and `--import` among them). Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
 certificate) and checks the certificate for that host against the first system bundle that only root can change:
 the file, every directory above it and any link on the way belong to root and are not writable by group or others.
@@ -1997,6 +1998,20 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-18, daily review: full check green on main `822345f` (unchanged since 15 December; the runs of 16 and 17
+  December were green and found nothing). No Go or Node security release since 8 and 9 December. Go 1.28rc1 (out
+  this week) builds and passes the Go tests, but its build of `go 1.26.0` code runs with Go 1.26's defaults for the
+  four TLS settings 1.28 changed: `tlsupki=0` (no check of server certificates against a local UPKI revocation
+  cache), `tlsechgrease=0`, `tlssigalgscert=1`, and the swap point's list of old defaults also lacked `rsa1024min=0`
+  (RSA keys under 1024 bits). Real egress now refuses all four, and `impl-go/debug_go128.go` (read only by Go 1.28
+  and newer) sets today's values, so a Go 1.28 build of `standin-go` starts. A product with its own main package
+  adds the same lines. `TestRealEgressRefusesABuildWithOldTLSDefaults` failed first on the four, and under go1.28rc1
+  `TestBuildKeepsCurrentTLSDefaults` and the new `TestCommandBuildKeepsCurrentTLSDefaults` failed first on three.
+  The reference has no build defaults. A start-up refusal is out of reach over HTTP, so no case or mutant. Agent
+  incidents of 14 to 17 December add no class: credentials that fall back to the operator's when a session token is
+  missing (mcp-atlassian CVE-2026-152979), declared auth never enforced (MCP Toolbox CVE-2026-115487), keys pasted
+  into prompts and kept in LLM traces (PostHog PSA-2026-00003, 329 keys). A request with no handle carries no value
+  (7.4 step 4), and a transcript or trace here holds handles.
 - 2026-12-15, daily review (the runs of 13 and 14 December were cut off before they started): full check green on
   main `d2bd733` with Go 1.27.5. No Go or Node release since 8 and 9 December (Go 1.27.6 and 1.26.13 are open
   milestones, no date). Agent incidents of 9 to 14 December add no class: Pydantic AI 2.57 to 2.79 put credentials

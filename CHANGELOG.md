@@ -7,6 +7,8 @@
 - Real egress (SPEC 7.7) stops the start of a Go build whose default `GODEBUG` holds an old TLS, certificate or URL
   setting, and of the reference when Node was started with any flag of its own (`--tls-keylog`, `--tls-min-v1.0`,
   `--import` and others). The wire format is unchanged.
+- The same check knows the TLS settings Go 1.28 changed (`tlsupki`, `tlsechgrease`, `tlssigalgscert`) and
+  `rsa1024min`, and `standin-go` built by Go 1.28 or newer sets their current values itself (`impl-go/debug_go128.go`).
 - `tools/package.mjs` builds the release archives: the same bytes on every run, a binary that rebuilds bit for bit
   from the commit, and nothing of the machine that made them (the 1.0.0 archives carried macOS `._` files, extended
   attributes and the maker's owner names). `--check` says what an archive carries.

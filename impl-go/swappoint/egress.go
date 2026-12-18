@@ -24,15 +24,18 @@ import (
 var egressEnv = []string{"GODEBUG", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 
 // oldDefaults lists the GODEBUG settings that put a TLS, certificate or URL
-// behaviour back to an old one (Go's internal/godebugs table, go1.27.5), each
-// with its old value. A build gets them by default when its go.mod names an
-// older Go than the toolchain that builds it, or from a godebug or //go:debug
-// line: the 1.0.0 binary, built by go1.27.5 from go 1.24, ran with tlssha1=1
-// (SHA-1 signatures in TLS 1.2), no P-256 ML-KEM and lax URL colons.
+// behaviour back to an old one (Go's internal/godebugs table, go1.27.5 and
+// go1.28rc1), each with its old value. A build gets them by default when its
+// go.mod names an older Go than the toolchain that builds it, or from a godebug
+// or //go:debug line: the 1.0.0 binary, built by go1.27.5 from go 1.24, ran
+// with tlssha1=1 (SHA-1 signatures in TLS 1.2), no P-256 ML-KEM and lax URL
+// colons; built by go1.28rc1 from go 1.26.0, the package runs with tlsupki=0
+// (no revocation check), tlsechgrease=0 and tlssigalgscert=1.
 var oldDefaults = map[string]string{
 	"tlssha1": "1", "tlsmlkem": "0", "tlssecpmlkem": "0", "tlsrsakex": "1", "tls3des": "1", "tls10server": "1",
 	"tlsunsafeekm": "1", "x509sha1": "1", "x509negativeserial": "1", "x509rsacrt": "0", "x509usepolicies": "0",
-	"x509usefallbackroots": "1", "urlstrictcolons": "0", "urlmaxqueryparams": "0",
+	"x509usefallbackroots": "1", "urlstrictcolons": "0", "urlmaxqueryparams": "0", "rsa1024min": "0",
+	"tlsupki": "0", "tlsechgrease": "0", "tlssigalgscert": "1",
 }
 
 // buildDebug returns the GODEBUG defaults this binary was built with, or

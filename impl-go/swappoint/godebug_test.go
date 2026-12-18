@@ -7,13 +7,17 @@ import (
 )
 
 // The settings a build's go.mod or a //go:debug line can turn back to an old
-// TLS, certificate or URL behaviour (Go's internal/godebugs table, go1.27.5),
-// each with its old value. Kept here apart from the code's own list, so the two
-// check each other.
+// TLS, certificate or URL behaviour (Go's internal/godebugs table, go1.27.5 and
+// go1.28rc1), each with its old value. Kept here apart from the code's own
+// list, so the two check each other. Go 1.28 adds four: a build from go 1.26
+// by Go 1.28 runs with tlsupki=0 (no UPKI revocation check of server
+// certificates), tlsechgrease=0, tlssigalgscert=1, and rsa1024min=0 was there
+// all along (RSA keys under 1024 bits accepted).
 var oldTLSDefaults = []string{
 	"tlssha1=1", "tlsmlkem=0", "tlssecpmlkem=0", "tlsrsakex=1", "tls3des=1", "tls10server=1", "tlsunsafeekm=1",
 	"x509sha1=1", "x509negativeserial=1", "x509rsacrt=0", "x509usepolicies=0", "x509usefallbackroots=1",
-	"urlstrictcolons=0", "urlmaxqueryparams=0",
+	"urlstrictcolons=0", "urlmaxqueryparams=0", "rsa1024min=0",
+	"tlsupki=0", "tlsechgrease=0", "tlssigalgscert=1",
 }
 
 // The 1.0.0 release binary was built by go1.27.5 from a go.mod that said
