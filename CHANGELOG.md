@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 (2026-12-15)
+## 1.0.1 (2026-12-18)
 
 Security release. The wire format (`sti1_` handles, `STI-*` headers, refusal codes, receipt lines, discovery) is
 unchanged; SPEC 16.15 has the details.
