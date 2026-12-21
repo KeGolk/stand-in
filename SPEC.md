@@ -2078,6 +2078,10 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   hides it), and looks for anything left beside a mark: it failed on both first; mutant `shape-max`. The other three were
   this text: 5.3 said a refusal at approval keeps the charge, against section 8, C25 and both implementations; 7.6 did
   not say which of three codes is the 400; the query-site request in appendix A had no `Host`.
+  The full check also showed C22 at its time limit on the Go swap point, 1.0.1 included: it decoded a window of up to
+  1 MiB again for every piece of a body that decodes to little, 1.1 to 1.5 seconds for 6 MiB of `%00` and 7.6 in pieces
+  of 4 KB. It now waits as the reference does, until what is pending is half the window: 0.2 seconds
+  (`TestEscapedNULBodyInSmallPieces`, which failed first). Nothing it finds or lets out changes.
   Incidents of 18 to 21 December: an MCP session id reused on another route carried the first route's credential
   (agentgateway GHSA-gghm-86rw-mm23), and an egress proxy gave its run's credentials to any caller on loopback
   (strands-agents/box, 17 December). Here no session or connection holds a credential: each request names its key with

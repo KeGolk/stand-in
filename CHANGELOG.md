@@ -14,6 +14,8 @@ Security fixes in the method-override check (SPEC 7.4 step 7; details in 16.15, 
   and in a body sent as JSON that does not parse.
 - A stream that arrived a few bytes at a time could let the last one to three characters of a new OpenAI service account or
   admin key out after its `[credential]` mark, in both implementations. The swapped value itself was not affected.
+- `standin-go` no longer slows down on a long response of escaped NULs that arrives in small pieces (6 MiB of `%00` in 4 KB
+  pieces: 7.6 seconds, now 0.2).
 - New conformance rows in C6, C6e and C32. An implementation that passed the suite before may fail them.
 - SPEC 7.7 states the refusal of addresses that are not public, checked on the address the connection uses. 1.0.1 did
   this already.

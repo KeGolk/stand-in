@@ -770,7 +770,7 @@ export function cases(ctx) {
       // all: one of every shape section 7.5 lists, made fresh from the pattern each run; longest: at its greatest length.
       // The longest ones go through a swap point whose one key is short, as a stream holds back as much as the longest
       // form of any value: a long value would hide a hold too short for the shapes.
-      const short = await ctx.fresh('S', { keys: [{ name: 'SHORT_KEY', value: 'v_' + randomBytes(5).toString('hex'), locations: ['https://short.example.com'] }] })
+      const short = await ctx.fresh('SHORT', { keys: [{ name: 'SHORT_KEY', value: 'v_' + randomBytes(5).toString('hex'), locations: ['https://short.example.com'] }] })
       const sh = { headers: bearer(await short.handle('SHORT_KEY')) }
       try {
         for (const form of ['json', 'stream', 'all', 'all-stream', 'longest', 'longest-stream']) {

@@ -826,6 +826,12 @@ func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 	if !final && st.held >= 4096 && len(st.pending)-st.held < st.held>>3 {
 		return nil, false
 	}
+	// A large window (text that decodes to little, such as a run of %00) is
+	// decoded again at every look, so the next look waits until the pending
+	// bytes are half its size, as in the reference: more held back, never less.
+	if !final && len(st.window) > 65536 && len(st.pending) < len(st.window)>>1 {
+		return nil, false
+	}
 	limit := len(st.pending)
 	if !final {
 		limit -= st.hold(st.pending)

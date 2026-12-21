@@ -195,6 +195,39 @@ func TestNULBodyStreams(t *testing.T) {
 	}
 }
 
+// A body that decodes to little, in small pieces: every piece used to decode a
+// window of 1 MiB again, so 6 MiB of %00 in 4 KiB pieces took 8 seconds, and
+// the same size of %20 a tenth of one.
+func TestEscapedNULBodyInSmallPieces(t *testing.T) {
+	sc := newScrubber([]*Key{{Name: "K", value: secret(randBase62(40))}})
+	run := func(body []byte) time.Duration {
+		st, got, t0 := sc.newStream(), []byte(nil), time.Now()
+		for p := body; ; {
+			n := min(4096, len(p))
+			out, cut := st.feed(p[:n], n == len(p))
+			if cut {
+				t.Fatal("the stream was cut")
+			}
+			got, p = append(got, out...), p[n:]
+			if len(p) == 0 {
+				break
+			}
+		}
+		if !bytes.Equal(got, body) {
+			t.Fatal("the body changed")
+		}
+		return time.Since(t0)
+	}
+	plain := run(bytes.Repeat([]byte("%20"), 2<<20))
+	for _, body := range [][]byte{bytes.Repeat([]byte("%00"), 2<<20), append([]byte("a"), bytes.Repeat([]byte("%00"), 2<<20)...)} {
+		if el := run(body); el > 6*plain+500*time.Millisecond*raceSlowdown {
+			t.Errorf("6 MiB starting %q took %v, the same size of %%20 %v", body[:4], el, plain)
+		} else {
+			t.Logf("6 MiB starting %q took %v, the same size of %%20 %v", body[:4], el, plain)
+		}
+	}
+}
+
 // The window still sees a value spread out by NULs or zero-padded entities
 // across chunks.
 func TestStreamStillCatchesSpreadValues(t *testing.T) {

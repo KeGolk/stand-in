@@ -522,4 +522,7 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   plain `go test` compares them all; it is in `check.sh` with the other targets.
 - `shapeMax` said 256 while `sk-svcacct-` reaches 259, so a stream that came one byte at a time let up to three characters of
   the longest credentials out. It is now taken from the list of shapes; C32 has a row at every shape's greatest length.
+- The stream scrub decoded its window (up to 1 MiB) again for every piece of a body that decodes to little: 6 MiB of `%00`
+  took 1.1 to 1.5 seconds, right at C22's limit, and 7.6 in 4 KB pieces. `feed` now waits until the pending bytes are half a
+  window larger than 64 KB, as the reference does: 0.2 seconds. `TestEscapedNULBodyInSmallPieces` failed first.
 - The reference's cubic regular expression has no counterpart here: Go's `regexp` is linear.
