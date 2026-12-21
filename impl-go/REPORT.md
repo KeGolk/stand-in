@@ -520,4 +520,6 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   sent as text passed before; rows in C6 and C6e failed first.
 - `FuzzMethodOverride` compares the two on bodies and queries built from 54 words, with a seed for each rule, so a
   plain `go test` compares them all; it is in `check.sh` with the other targets.
+- `shapeMax` said 256 while `sk-svcacct-` reaches 259, so a stream that came one byte at a time let up to three characters of
+  the longest credentials out. It is now taken from the list of shapes; C32 has a row at every shape's greatest length.
 - The reference's cubic regular expression has no counterpart here: Go's `regexp` is linear.

@@ -109,7 +109,12 @@ export const SHAPES = [
   // `tskey-k`). An API token creates auth keys and returns them as `key`.
   'tskey-[A-Za-z0-9_-]{20,245}',
 ]
-export const SHAPE_MAX = 256
+// The longest text a shape can match, taken from the list so the two cannot drift: a stream holds back one character
+// less. It said 256 until 2026-12-21, and `sk-svcacct-` with its longest run is 259: a stream that came one byte at a
+// time let the last three out after the mark.
+const longestMatch = sh => [...sh.matchAll(/(?:\\.|\(\?:([^)]*)\)|\[[^\]]*\]|[^\\])(?:\{(?:\d+,)?(\d+)\})?/g)]
+  .reduce((n, [, words, max]) => n + (words ? Math.max(...words.split('|').map(w => w.length)) : 1) * Number(max ?? 1), 0)
+export const SHAPE_MAX = Math.max(...SHAPES.map(longestMatch))
 // The shapes grouped by their first character (a leading class such as `[rs]` counts for each), in their order within
 // each group: at any place only one group can start, so the matches are the same, and V8 tries a few alternatives
 // there instead of 41 (1 MB of base64 text: 9.8 ms with the flat list, 6.0 ms grouped).

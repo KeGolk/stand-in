@@ -14,10 +14,10 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) d
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 159 of 159 (133 on 1.0.0, 148 on 1.0.1) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 160 of 160 (133 on 1.0.0, 148 on 1.0.1) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6 and C6e gained on 2026-12-21 (16.15) have not run against it yet |
+| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21 (16.15) have not run against it yet |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -357,7 +357,7 @@ Budgets are shared down a chain. A request counts against the key's own limits a
 of its grant. It passes only if all of them have room, and then all are charged at once. So ten sub-agents with a
 quota of 10 each spend at most their parent's quota between them, a holder cannot reset a quota by deriving a child
 for its own key, and a request one link refuses spends nothing from the others. A request is charged when it passes
-the limit checks (section 7.4 step 8); a refusal later on, at approval, does not give the charge back.
+the limit checks (section 7.4 step 8), and gets the charge back when it is not approved or never sent (section 8).
 
 ### 5.4 Grant (remote consumers)
 
@@ -784,7 +784,8 @@ decision and may still be served.
   shape, the body is withheld (a stream is cut) as for a value: the upstream wrote an escape inside a credential
   (PHP's `json_encode` writes `/` as `\/`, .NET's encoder `+` as `\u002B`, a reflecting upstream may escape the
   prefix), which the agent's parser undoes. No match is longer
-  than 256 characters, so a streamed body holds back at least 255 bytes whatever the values' forms. A PEM private
+  than 259 characters (`sk-svcacct-` and 248), so a streamed body holds back at least 258 bytes whatever the values'
+  forms: with less, the last characters of the longest credentials would follow the mark. A PEM private
   key header (`-----BEGIN ` and any words, then `PRIVATE KEY-----`), in the text or its decoded view, is treated
   like a value: its base64 lines have no prefix to find them by. So is `PRIVATE KEY-----` as base64 (standard or
   URL-safe, at any of the three alignments, the 20 or 21 characters whose six bits all come from it): Google's
@@ -824,7 +825,8 @@ with dashes as spaces. `detail` is for people and never holds a value.
 
 | Code | Status | The agent should |
 | --- | --- | --- |
-| `bad-host`, `host-not-bound`, `not-bound-here` | 400, 403 | Stop; the user decides where a key may go |
+| `bad-host` | 400 | Fix the host's name |
+| `host-not-bound`, `not-bound-here` | 403 | Stop; the user decides where a key may go |
 | `handle-outside-site`, `site-shape`, `one-handle`, `unknown-handle` | 403 | Fix the request from the manifest |
 | `expired` | 403 | Read the manifest again; if the key itself expired, ask the user |
 | `out-of-scope`, `path-not-plain`, `method-override`, `outside-hours`, `out-of-grant` | 403 | Stop, or ask the user to widen the rule |
@@ -1212,7 +1214,7 @@ a response header name; C27 a value in padded entities (60,000 and 600,000 zeros
 a time, or with its characters apart by runs of NUL (64 bytes, 200,000 and 300,000), does not stream out before the cut, on A and on a swap point whose longest value is about three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method,
 `#`, a default port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at
 the end (with the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST
-change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 42 in 7.5 made from the pattern each run, in
+change (Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 42 in 7.5 made from the pattern each run, at its shortest and its greatest length, in
 a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and inside base64 as
 Google and Kubernetes return one, whole and streamed, and credentials with a JSON escape inside, whole and streamed)
 never reach the agent; C33 WebSocket and h2c upgrades refused, never
@@ -2064,10 +2066,18 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
     ASCII, names encoded twice), and both missed a NUL inside a name (`_method%00x`, `_method` to PHP), a backslash in
     a quoted multipart name (Rack drops it) and every override field but `_method`. The rule is one now, written out in
     step 7.
-  Rows in C6 and C6e fail on both 1.0.1 implementations; `D16` times the reference; eleven new mutants (159 in all). The
+  Rows in C6 and C6e fail on both 1.0.1 implementations; `D16` times the reference; eleven new mutants, `shape-max` below the twelfth (160 in all). The
   Go fuzz target `FuzzMethodOverride` asks both implementations about the same bodies and queries, built from the
   words that matter: no difference in 570,000, and each of 16 rules taken out of the reference is caught by its seeds.
   The HTTP fuzzer reached this check about 20 times in 3,000 requests, which is why it never saw any of this.
+  Checking 1.0.1 against this text for the IETF draft found four more. A stream could let the end of a new credential
+  out: 7.5 and both implementations said no shape matches more than 256 characters, and `sk-svcacct-` with its longest
+  run is 259 (`sk-admin-` 257), so when it came one byte at a time beside keys whose values are short, up to three
+  characters followed the `[credential]` mark. Both now take the limit from the list of shapes. C32 sends every shape at
+  its greatest length, through a swap point whose one key is short (a long value makes the stream hold back more and
+  hides it), and looks for anything left beside a mark: it failed on both first; mutant `shape-max`. The other three were
+  this text: 5.3 said a refusal at approval keeps the charge, against section 8, C25 and both implementations; 7.6 did
+  not say which of three codes is the 400; the query-site request in appendix A had no `Host`.
   Incidents of 18 to 21 December: an MCP session id reused on another route carried the first route's credential
   (agentgateway GHSA-gghm-86rw-mm23), and an egress proxy gave its run's credentials to any caller on loopback
   (strands-agents/box, 17 December). Here no session or connection holds a credential: each request names its key with
@@ -2188,6 +2198,7 @@ A query-site key (Google's `key=`), as the consumer sends it and as upstream rec
 
 ```http
 GET /maps.googleapis.com/maps/api/geocode/json?address=Belgrade&key=<the MAPS_KEY handle> HTTP/1.1
+Host: 127.0.0.1:8899
 ```
 
 ```http

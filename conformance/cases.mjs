@@ -767,14 +767,23 @@ export function cases(ctx) {
     }],
     ['C32', 'a credential the upstream mints comes back as [credential]: in a body, streamed, as a cookie or token header; a private key withholds the body', async () => {
       const h = { headers: bearer(await A.handle('GITHUB_TOKEN')) }
-      // all: one of every shape section 7.5 lists, made fresh from the pattern each run.
-      for (const form of ['json', 'stream', 'all', 'all-stream']) {
-        const r = await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
-        const kept = up.minted.filter(t => r.view.includes(t)).length
-        const missed = up.minted.filter(t => r.view.includes(t)).map(t => t.slice(0, 8)).slice(0, 5).join(', ')
-        check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status}): ${missed}`)
-        check(r.text.split('[credential]').length - 1 === up.minted.length, `${form}: the [credential] marks do not match what was minted`)
-      }
+      // all: one of every shape section 7.5 lists, made fresh from the pattern each run; longest: at its greatest length.
+      // The longest ones go through a swap point whose one key is short, as a stream holds back as much as the longest
+      // form of any value: a long value would hide a hold too short for the shapes.
+      const short = await ctx.fresh('S', { keys: [{ name: 'SHORT_KEY', value: 'v_' + randomBytes(5).toString('hex'), locations: ['https://short.example.com'] }] })
+      const sh = { headers: bearer(await short.handle('SHORT_KEY')) }
+      try {
+        for (const form of ['json', 'stream', 'all', 'all-stream', 'longest', 'longest-stream']) {
+          const r = form.startsWith('longest') ? await short.call('POST', `/short.example.com/mint?form=${form}`, sh) : await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
+          const kept = up.minted.filter(t => r.view.includes(t)).length
+          const missed = up.minted.filter(t => r.view.includes(t)).map(t => t.slice(0, 8)).slice(0, 5).join(', ')
+          check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status}): ${missed}`)
+          check(r.text.split('[credential]').length - 1 === up.minted.length, `${form}: the [credential] marks do not match what was minted`)
+          // Nothing of a credential is left beside its mark, not even its last character.
+          const rest = r.text.match(/\[credential\][^"]+"/g) ?? []
+          check(rest.length === 0, `${form}: the end of ${rest.length} credentials came back after the mark (${rest.map(x => x.length - 13).join(', ')} characters)`)
+        }
+      } finally { short.stop() }
       const hd = await A.call('POST', '/api.github.com/repos/kegolk/mint?form=headers', h)
       check(!hd.view.includes(up.minted[0]), 'a cookie or token header came back')
       check(hd.headers.get('x-request-id') === 'kept', 'an ordinary header was dropped')

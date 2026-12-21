@@ -12,7 +12,9 @@ Security fixes in the method-override check (SPEC 7.4 step 7; details in 16.15, 
 - Both now refuse a method carried in `_HttpMethod` (Salesforce), `$httpMethod`, `$httpHeaders`, `x-tunneled-method` and
   the override headers' names sent as fields; in a name with a NUL or a backslash in it, encoded twice, or after `;`;
   and in a body sent as JSON that does not parse.
-- New conformance rows in C6 and C6e. An implementation that passed the suite before may fail them.
+- A stream that arrived a few bytes at a time could let the last one to three characters of a new OpenAI service account or
+  admin key out after its `[credential]` mark, in both implementations. The swapped value itself was not affected.
+- New conformance rows in C6, C6e and C32. An implementation that passed the suite before may fail them.
 - SPEC 7.7 states the refusal of addresses that are not public, checked on the address the connection uses. 1.0.1 did
   this already.
 

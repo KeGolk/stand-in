@@ -100,6 +100,7 @@ mutate sigv4-scope    gate.mjs  's/m\[3\] !== region \|\| m\[4\] !== service/fal
 mutate sigv4-date     gate.mjs  's/const drop = new Set\(\[\x27authorization\x27, \x27x-amz-date\x27, /const drop = new Set([\x27authorization\x27, /'
 mutate sigv4-query    gate.mjs  's/\.some\(x => QUERY_AUTH\.test\(x\.split\(\x27=\x27\)\[0\]\)\)\) return/.some(x => false)) return/'
 mutate shape-dropped  scrub.mjs 's/\x27sntrys_[^\x27]*\x27, //'
+mutate shape-max      scrub.mjs 's/^export const SHAPE_MAX = .*$/export const SHAPE_MAX = 256/m'
 mutate mint-cache     mint.mjs  's/if \(this\.token && this\.until - MARGIN > now\) return this\.token/if (false) return this.token/'
 mutate mint-rotate    gate.mjs  's/if \(refresh\) \{ key\.retired/if (false) { key.retired/'
 mutate mint-scrub     gate.mjs  's/key\.retired = \[\.\.\.key\.retired, token\]\.slice\(-8\)/void token/'

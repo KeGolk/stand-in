@@ -90,8 +90,17 @@ var shapes = []shape{
 	{[]string{"tskey-"}, alnumUD, 20, 245},
 }
 
-// shapeMax is the longest a shape match can be; a stream holds back one less.
-const shapeMax = 256
+// shapeMax is the longest a shape match can be, taken from the list so the two
+// cannot drift; a stream holds back one byte less.
+var shapeMax = func() int {
+	n := 0
+	for _, sh := range shapes {
+		for _, p := range sh.prefixes {
+			n = max(n, len(p)+sh.max)
+		}
+	}
+	return n
+}()
 
 var credentialMark = []byte("[credential]")
 
