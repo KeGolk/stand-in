@@ -510,3 +510,14 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   Under go1.28rc1 the new `TestCommandBuildKeepsCurrentTLSDefaults` (the command's own build) and
   `TestBuildKeepsCurrentTLSDefaults` failed first and pass now; the full Go tests pass under both go1.27.5 and
   go1.28rc1. A product with its own main package (Hushporter's gate) needs the same three lines before Go 1.28.
+
+## Daily review, 2026-12-21 (SPEC 7.4 step 7)
+
+- The override check reads as the reference does, by the rule now written out in step 7: names split at `&` and `;`
+  after one leading `?`, a NUL in a name read both ways, backslashes in a multipart name dropped, `A` to `Z` folded and
+  nothing else, a body that is not UTF-8 read with U+FFFD, and the override fields beyond `_method`. A continuation
+  counts only with its `=` (`name *3 times` in a text no longer does). `/x??_method=DELETE` and `{"_method":"DELETE"} x`
+  sent as text passed before; rows in C6 and C6e failed first.
+- `FuzzMethodOverride` compares the two on bodies and queries built from 54 words, with a seed for each rule, so a
+  plain `go test` compares them all; it is in `check.sh` with the other targets.
+- The reference's cubic regular expression has no counterpart here: Go's `regexp` is linear.

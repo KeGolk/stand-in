@@ -1,10 +1,12 @@
 # Stand-in 1.0
 
-Version 1.0.0, frozen and public on 2026-12-11 under the Apache License 2.0.
+Version 1.0.1, a security release of 18 December 2026. The wire format is the one frozen in 1.0.0, public since
+2026-12-11 under the Apache License 2.0. Changes after 1.0.1 are in `CHANGELOG.md` under Unreleased and in 16.15.
 
 ## 0. Status
 
-Version 1.0.0 is frozen (2026-12-11). The 1.0 wire format (handles `sti1_`, headers `STI-*`, refusal codes, receipt lines and discovery manifest) is fixed; incompatible changes require 2.0 (`sti2_`). All freeze conditions hold:
+The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) did not change it: handles
+(`sti1_`), headers (`STI-*`), refusal codes, receipt lines and the discovery manifest are fixed; incompatible changes require 2.0 (`sti2_`). All freeze conditions hold:
 
 | Condition | State |
 | --- | --- |
@@ -12,10 +14,10 @@ Version 1.0.0 is frozen (2026-12-11). The 1.0 wire format (handles `sti1_`, head
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 133 of 133 |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 158 of 158 (133 on 1.0.0, 148 on 1.0.1) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls) |
+| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6 and C6e gained on 2026-12-21 (16.15) have not run against it yet |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -45,13 +47,13 @@ them today. Every vendor that solves this (Infisical Agent Vault, Docker Sandbox
 API Stronghold, OneCLI, Fly tokenizer, Hushporter) has invented its own placeholder format, its own refusal behaviour
 and its own approval prompt. None interoperate, and secret scanners cannot tell a placeholder from a key.
 
-| Work | Status (checked 2026-10-28) | Covers | Leaves open for this problem |
+| Work | Status (checked 2026-10-28; draft revisions 2026-12-21) | Covers | Leaves open for this problem |
 | --- | --- | --- | --- |
 | MCP authorization 2026-07-28 | Current spec | OAuth 2.1 for remote MCP servers, RFC 8707 audience, no token passthrough | Stdio servers "retrieve credentials from the environment"; nothing on upstream API keys |
 | MCP ext-auth | Enterprise-Managed Authorization stable, Client Credentials draft | Enterprise IdP approves a client | Same gap |
-| draft-sweeney-wimse-credential-delegation-02 | Individual draft, 30 Oct 2026 (checked 2026-11-25), not adopted | Delegation Server holds a vault, agent calls `/exercise`, DPoP, RAR, narrowing chains | Agent must speak a new exercise API; no handle in place for unmodified SDKs, no refusal codes. Its guarantee does not cover "upstream responses that reflect a credential or mint a new one, logs, or redirects"; Stand-in's scrub (7.5) covers the first |
-| draft-ietf-wimse-aims-01 | WG draft, Informational, 2 Nov 2026 (checked 2026-12-01) | Agents as workloads; "static API keys are an antipattern"; LLM must not hold credentials | Defines no protocol; lists mid-execution user approval and policy format as gaps |
-| draft-hardt-oauth-aauth-protocol-09 | Individual draft, 4 Jul 2026 | Agent identity by HTTP message signatures, missions, person server consent | Needs the resource to adopt AAuth; legacy keys out of scope |
+| draft-sweeney-wimse-credential-delegation-02 | Individual draft, 30 Oct 2026, not adopted | Delegation Server holds a vault, agent calls `/exercise`, DPoP, RAR, narrowing chains | Agent must speak a new exercise API; no handle in place for unmodified SDKs, no refusal codes. Its guarantee does not cover "upstream responses that reflect a credential or mint a new one, logs, or redirects"; Stand-in's scrub (7.5) covers the first |
+| draft-ietf-wimse-aims-01 | WG draft, Informational, 2 Nov 2026 | Agents as workloads; "static API keys are an antipattern"; LLM must not hold credentials | Defines no protocol; lists mid-execution user approval and policy format as gaps |
+| AAuth (draft-hardt-oauth-aauth-protocol-12) | Individual draft, 6 Dec 2026, now only a pointer: the work moved to the OpenID Foundation as AAuth Protocol 1.0; row written from -09 | Agent identity by HTTP message signatures, missions, person server consent | Needs the resource to adopt AAuth; legacy keys out of scope |
 | draft-niyikiza-oauth-attenuating-agent-tokens-02 | Individual draft, 26 Oct 2026 | Offline narrowing of tool and argument limits, PoP per call | No hosts, no secret custody |
 | RFC 8693, 9396, 9449, 9635 (GNAP) | RFCs | Token exchange, rich authorization details, sender-constrained tokens, a full grant protocol | All assume the resource accepts the new token |
 | Macaroons, Biscuit, UCAN 1.0 | Papers and open specs | Attenuable capability tokens | Same: the resource must verify them |
@@ -60,22 +62,26 @@ and its own approval prompt. None interoperate, and secret scanners cannot tell 
 | 1Password for Agents | Launched 2026-10-22 | Human approves on their own device, 1Password fills the login | One `ops_` integration key and bearer token per user and client, shared by all of that person's agents, no DPoP, grants about 30 days; the partner SDK's `logins.read` returns raw values to partner code; no public protocol |
 | 1Password Environments for NVIDIA OpenShell | Docs, undated | Gateway outside the sandbox swaps placeholders, bound to host and port, read-only unless writes are allowed | Hushporter's shape, inside one sandbox product, no published format |
 | draft-das-agent-credential-privacy-00 | Individual, Informational, 26 Oct 2026 | Same goal: the agent never receives the raw secret; a credential custodian; use bound to operation, resource and recipient | Requirements, not a wire format |
-| draft-lee-wimse-local-tool-call-proof-01 | Individual, 12 Oct 2026 | A call authority outside the agent signs a single-use digest of each MCP tool call in `_meta` | Tool calls, not upstream secrets; a good fit for wrapped MCP servers |
+| draft-lee-wimse-local-tool-call-proof-02 | Individual, 15 Dec 2026 | A call authority outside the agent signs a single-use digest of each MCP tool call in `_meta` | Tool calls, not upstream secrets; a good fit for wrapped MCP servers |
 | Agent payments: AP2 v0.2, Mastercard Verifiable Intent v0.1, ACP, Stripe `spt_`, Visa | Specs and previews, 2026 | The card number never reaches the agent; the user's device key signs a mandate whose `cnf` is the agent's key; constraints on merchant, amount, expiry | Payment-shaped; the closest working analogue of Stand-in's grants |
 | Cedar (AWS AgentCore Policy) | Open source language, in use for agent tool calls | Expressive policy | A language for the policy, not for using a key |
-| draft-hartman-credential-broker-4-agents-00 (CB4A) | Individual, Informational, 29 Mar 2026, expired 30 Sep 2026 (checked 2026-10-29) | Broker with a separate decision point, proxy gateway model, DPoP, eleven threats with severities | No placeholder format and no response scrub; prefers minting short-lived tokens the agent holds |
-| draft-izmaylov-agent-permission-receipts-01 | Individual, 24 Oct 2026 | A passkey-signed permission, then a chained receipt per action, checked offline | Evidence after the fact, not enforcement; no secrets at all. Stand-in's receipts could be exported to it |
-| draft-asor-wimse-agent-delegation-chain-03, draft-chen-oauth-agent-intent-token-00 | Individual, 27 and 19 Oct 2026 | Hash-linked RAR delegation tokens with offline attenuation; a signed intent exchanged for narrow tokens | Both need the resource to accept the new token; no legacy keys |
+| draft-hartman-credential-broker-4-agents-00 (CB4A) | Individual, Informational, 29 Mar 2026, expired 30 Sep 2026, no successor | Broker with a separate decision point, proxy gateway model, DPoP, eleven threats with severities | No placeholder format and no response scrub; prefers minting short-lived tokens the agent holds |
+| draft-izmaylov-agent-permission-receipts-02 | Individual, 31 Oct 2026 | A passkey-signed permission, then a chained receipt per action, checked offline | Evidence after the fact, not enforcement; no secrets at all. Stand-in's receipts could be exported to it |
+| draft-asor-wimse-agent-delegation-chain-04, draft-chen-oauth-agent-intent-token-05 | Individual, 7 and 11 Dec 2026 | Hash-linked RAR delegation tokens with offline attenuation; a signed intent exchanged for narrow tokens | Both need the resource to accept the new token; no legacy keys |
 | Google Cloud Agent Compute Engine | Announced 23 Oct 2026 | The microVM never holds backend credentials; the Agent Gateway swaps a token in flight | One cloud, no published format, scrub not described |
 | nono (open source sandbox), Vercel v0's Snowflake proxy | 2026 | "Phantom" or fixed public placeholders swapped by a proxy outside the sandbox; v0 refuses a placeholder outside its field | v0's first proxy swapped blindly and the token came back in a query result, the case Stand-in's refusal rule and scrub exist for; neither publishes a format |
 | NVIDIA OpenShell AWS provider ([docs](https://docs.nvidia.com/openshell/providers/aws-sigv4)) | Docs, checked 2026-10-29 | The sandbox holds placeholder AWS keys; the proxy drops its Authorization and signs again with the real ones; `credential_signing` picks how the payload is hashed | The closest prior art for Stand-in's SigV4 site (5.2). Chunk-signed uploads are not supported there either; the agent's signature is not described as checked; one sandbox product, no published format |
-| draft-pandey-agent-identity-00 | Individual, Informational, 17 Nov 2026 | Per-tool-call decision at a PEP; an approval bound to the tool target and a hash of the arguments, never standing; an append-only receipt per call with the argument hash | Short-lived sender-constrained tokens only; no static keys, so no custody, placeholder or scrub. Its approval binding is Stand-in's card digest (7.6) |
+| draft-pandey-agent-identity-03 | Individual, Informational, 16 Dec 2026 | Per-tool-call decision at a PEP; an approval bound to the tool target and a hash of the arguments, never standing; an append-only receipt per call with the argument hash | Short-lived sender-constrained tokens only; no static keys, so no custody, placeholder or scrub. Its approval binding is Stand-in's card digest (7.6) |
 | draft-kavian-aep-api-key-session-credential-05 | Individual, Standards Track, 15 Nov 2026 | An enrollment service hands the agent an expiring opaque API key, sent unchanged in a header | The agent holds the key; the case Stand-in exists to avoid |
-| draft-carleton-workload-authz-grant-01 (Workload Authorization Grant) | Individual, Informational, 22 Sep 2026; Anthropic, OpenAI, Okta, Defakto, Ping; beta in Claude Managed Agents (checked 2026-12-08) | A platform signs a short-lived RFC 7523 assertion per agent; the server issues a token with no per-agent registration | The server must adopt it; no proof of possession yet. Stand-in's `oauth_jwt_bearer` with `audience` and `subject` (5.2) can act as the platform for such a server |
+| draft-carleton-workload-authz-grant-02 (Workload Authorization Grant) | Individual, Informational, 2 Nov 2026; Anthropic, OpenAI, Okta, Defakto, Ping; beta in Claude Managed Agents (checked 2026-12-08) | A platform signs a short-lived RFC 7523 assertion per agent; the server issues a token with no per-agent registration | The server must adopt it; no proof of possession yet. Stand-in's `oauth_jwt_bearer` with `audience` and `subject` (5.2) can act as the platform for such a server |
 | Infisical Agent Proxy | GA 30 Jul 2026 (checked 2026-12-08) | Placeholder swapped at a proxy for a host pattern and injection point, 30 presets | Refusal, response scrub, approval and audit not described; no published format |
 | Docker Sandboxes, CVE-2026-136998 | Fixed in 0.55.0, 30 Nov 2026 | Host proxy overwrites the auth header for a service's hosts | 0.43 to 0.54 never read the approved destinations back, so a changed kit got the real key at its own host: G10 (section 5) |
 | keys-on-the-wire, wardn | Open source proxies, 2026 | Placeholders swapped by a local proxy; host binding; wardn scrubs the value and tracks budgets; keys-on-the-wire signs SigV4 and HMAC | A denied host may get the placeholder forwarded (keys-on-the-wire); neither scrubs new credentials or writes a record before the request |
-| draft-fane-opena2a-aap-01 (OpenA2A Agent Authorization Protocol) | Individual, Standards Track, checked 2026-10-29 | Agent identity tokens, capability grants with tiered lifetimes, delegation with `act` chains, behavioural attestation; "no secret should reach the agent" | The broker that keeps a static key from the agent is left to a separate profile; no receipt format, no placeholder, no response scrub |
+| draft-fane-opena2a-aap-02 (OpenA2A Agent Authorization Protocol) | Individual, Standards Track, 30 Sep 2026 | Agent identity tokens, capability grants with tiered lifetimes, delegation with `act` chains, behavioural attestation; "no secret should reach the agent" | The broker that keeps a static key from the agent is left to a separate profile; no receipt format, no placeholder, no response scrub |
+
+Where a draft moved on after its row was written (AAuth, lee, izmaylov, asor, chen, pandey, carleton, fane), only the
+abstract of the new revision was read: the other columns describe the revision read before. No working group has
+adopted the individual drafts.
 
 The gap is narrow and real: **using a secret that the upstream will never stop asking for, from a client that will
 never change, without the client holding it.** That is what Stand-in specifies. Everything else it borrows.
@@ -116,7 +122,7 @@ the value, and side channels in response timing or size.
 | Goal | Control | Section |
 | --- | --- | --- |
 | G1 The value never reaches the agent, consumer, transcript, log, argv or a plaintext file | Only handles leave the custodian; swap point holds values in memory; response scrub | 5.1, 7.5 |
-| G2 The value goes only to the hosts its policy names | Host normalised, then matched against the key's locations; refuse otherwise | 7.4 |
+| G2 The value goes only to the hosts its policy names | Host normalised, then matched against the key's locations; refuse otherwise. The connection goes over TLS to that host, at a public address, checked on the address it really uses | 7.4, 7.7 |
 | G3 The value goes only in its site | A handle anywhere but its site, or in another shape, is refused, never swapped | 7.4 |
 | G4 A stolen handle is worthless off its swap point | A handle only means something to the swap point that minted it; loopback or a grant is needed | 5.1, 7.2 |
 | G5 A stolen grant is worthless without the holder's key | Grants are bound to a key; every remote request carries a one-time DPoP proof for its method, URL, query and body | 5.4, 7.2 |
@@ -138,6 +144,8 @@ the value, and side channels in response timing or size.
   secret access key, a password an API sets. G9 cuts the listed shapes, cookies, token headers and private keys only.
   A key that can make keys of another kind should get `deny_paths` for those endpoints, and `withhold_fields` for
   the fields its upstream puts them in (5.3, 7.5).
+- An API that takes its real method from an ordinary-looking parameter (`method=delete`): only the names listed in 7.4
+  step 7 count as an override. `deny_paths` or an approval is the answer.
 - A server-side proxy or webhook at a bound host that sends requests on, headers and all, to a URL the agent names.
   The value then leaves for a host the policy never named, from the upstream's side. `paths` or `deny_paths` is the
   answer.
@@ -617,13 +625,38 @@ decision and may still be served.
    upstream would read another way could hide what they look for. On a Basic site, one `Content-Encoding: gzip` is
    taken when the body is a gzip member step 3 reads (`encoded-body` otherwise); the checks of this step then read
    what it decompresses to, and the body goes upstream as it was sent.
-   Method override, on every request that carries a handle, whatever the key's rules (`method-override`): any
-   header whose name contains `method` in any case, except `Access-Control-Request-Method`; a field named `_method`
-   in the query, a form body or a multipart `name=`, or an RFC 2231 `name*=` that percent-decodes to it (Go's mime
-   package reads those; a continuation such as `name*0=` counts as an override outright); a `_method` key at any depth of a JSON body (after JSON
-   unescaping; a body nested deeper than 64 levels counts as an override). Field names are compared the way PHP reads them: percent-decoded, leading spaces dropped, a `[...]`
-   suffix dropped, then space, `.` and `[` read as `_`, any case, so `.method` and `+.method` are `_method`. The body
-   is searched as UTF-8 and again with NUL bytes removed, which is how UTF-16 text with ASCII names reads.
+   Method override, on every request that carries a handle, whatever the key's rules (`method-override`). Any of
+   these counts:
+   - a header whose name contains `method` in any case, except `Access-Control-Request-Method`;
+   - an override field in the query (everything after the first `?`, whatever other `?` it holds) or in the body read
+     as a form: after one leading `?`, the names split at `&` and at `;`;
+   - an override field as a multipart `name=`, as it stands or with each backslash before a character dropped (Rack
+     unquotes it so), or as an RFC 2231 `name*=` (Go's mime package reads those). An RFC 2231 continuation, `name*0=`
+     or `name*1*=`, counts outright, and so does a `name*=` that does not percent-decode to UTF-8;
+   - a `_method` key at any depth of a JSON body, after JSON unescaping, or `"_method"` and a colon anywhere in a body;
+   - a body that looks like JSON (after one BOM and JSON white space it opens `{` or `[`) and nests deeper than 64
+     levels, counted on the text whether it parses or not;
+   - a body that looks like JSON, does not parse, holds what could spell an override (`method`, `httpheaders`, `%`,
+     `\`, a NUL, or `name` and `*`), and is sent as JSON: with no Content-Type, an empty one, or one that contains
+     `json` in any case. A lenient reader (Jackson stops after the first value) could still take a key from it.
+
+   The override fields are the names servers are known to take a method from: `_method` (Rack, Laravel, Symfony),
+   `_HttpMethod` (Salesforce), `$httpMethod` and `$httpHeaders` (Google's Closure RPC client),
+   `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` as fields (ASP.NET MVC writes the first as a
+   hidden field) and `x-tunneled-method` (Catalyst, Plack). A plain `method` or `httpMethod` does not count: too many
+   APIs mean something else by it (JSON-RPC, AWS API Gateway). An API that takes its method from such a parameter needs
+   a `deny_paths` entry or an approval (4.4).
+
+   Field names are compared the way PHP reads them: percent-decoded, `+` as a space, again until nothing changes and at
+   most four times; white space at the start dropped; a `[...]` suffix dropped; white space other than a space dropped at
+   the end; then space, `.` and `[` read as `_`; `A` to `Z` in any case. So `.method`, `+.method` and `%255Fmethod` are `_method`. A name with a NUL in it is read both cut
+   at the NUL, as PHP does (`_method%00x` is `_method`), and with the NUL dropped. The body is read as UTF-8 (a byte
+   that is no part of a character stands for U+FFFD) and again with NUL bytes removed, which is how UTF-16 text with
+   ASCII names reads. White space in these checks is one set: U+0009 to U+000D, space, U+0085, U+00A0, U+1680, U+2000 to
+   U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF.
+   Every check on a request MUST take time in proportion to the request's length, whatever is in it: one swap point
+   serves many agents, and a regular expression that backtracks lets one of them stop it for all (the reference stood
+   still for 28 seconds on 4 KB of `name*` and spaces, 16.15).
    Then the key's paths and deny paths (`out-of-scope`), and every link of the grant: each link must have a detail
    for this key that allows the origin, method and path, the path under none of that detail's deny paths
    (`out-of-grant`). Every detail of a link that allows the request applies, not
@@ -821,6 +854,15 @@ proxy setting the user made is the user's choice; one the agent could have made 
 upstream (section 11.1) is the only exception, under `test_control`. The suite cannot test this clause over HTTP;
 a swap point states how it meets it (Hushporter: section 12; the Go swap point and the reference: below).
 
+A swap point MUST refuse to connect to an address that is not public: loopback, private (RFC 1918, unique local),
+shared (CGNAT, `100.64.0.0/10`), link-local (cloud metadata lives at `169.254.169.254`), documentation, benchmarking,
+multicast, reserved and unspecified addresses, NAT64 prefixes, and an IPv4-mapped IPv6 address whose IPv4 address is
+one of these. A host with several addresses is refused when any of them is not public. The check MUST be made on the
+address the connection really uses, not on an earlier lookup of the name: a host can resolve to a public address when
+it is checked and to a private one when it is connected (DNS rebinding). A refused connection is an `upstream` error,
+after the receipt. A swap point that must reach a private host gets no exception in 1.0; the harness's upstream is
+not affected.
+
 With no `upstream` in its config, the Go swap point and the reference reach the real hosts. Both stop their start
 while the environment sets a variable their runtime reads a trust root, a proxy or a TLS setting from: the Go swap
 point `GODEBUG`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; the reference those two and `NODE_OPTIONS`,
@@ -831,10 +873,13 @@ older Go than the toolchain does this; the 1.0.0 binary, built by Go 1.27.5 from
 in TLS 1.2; built by Go 1.28 from `go 1.26.0`, a build skips UPKI revocation checks unless its main package sets
 `//go:debug tlsupki=1`, as `impl-go/debug_go128.go` does), the reference when Node was started with any flag of its own (`--tls-min-v1.0`, `--tls-keylog`,
 `--use-openssl-ca` and `--import` among them). Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
-certificate) and checks the certificate for that host against the first system bundle that only root can change:
-the file, every directory above it and any link on the way belong to root and are not writable by group or others.
-On macOS and Windows, whose verifiers also trust roots a user-level process can add, it offers only the harness
-upstream so far. The reference uses fetch with Node's built-in roots. A launcher (systemd, a LaunchAgent) gives the
+certificate) and checks the certificate for that host against roots a user-level process cannot add to. On Linux that
+is the first system bundle that only root can change: the file, every directory above it and any link on the way
+belong to root and are not writable by group or others. On macOS it is the system's anchor certificates, never the
+trust settings or a keychain (a build without cgo reads `/etc/ssl/cert.pem` under the Linux rule). On Windows it is the
+Local Machine root store, never the current user's. On any other system real egress does not start. It dials only
+addresses it has checked, and checks again as the socket connects. The reference uses fetch with Node's built-in roots,
+and checks every address of the lookup its connection uses. A launcher (systemd, a LaunchAgent) gives the
 swap point a clean environment. The case is not far-fetched: the cloud container these tests ran in sets
 `NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS` and `SSL_CERT_FILE` for its own TLS-reading proxy, and a swap point started
 there and taking them would have trusted that proxy with every value.
@@ -1141,8 +1186,10 @@ on the same log, so state that must survive a restart (key quotas) has to come f
 ### 11.2 Cases
 
 The black-box suite, run over HTTP: C1 site and origin; C2 unbound host; C3 host spellings; C4 handle placement, shape,
-vendor prefix, header sites; C4d a second site header; C4q query sites and a second site parameter; C5 cross-key hosts; C6 methods, segment scopes, plain paths, overrides;
-C6e overrides in PHP-mangled names, deep JSON and UTF-16, compressed and non-UTF-8 bodies; C7 rate and quota; C8
+vendor prefix, header sites; C4d a second site header; C4q query sites and a second site parameter; C5 cross-key hosts; C6 methods, segment scopes, plain paths, overrides
+in headers, the whole query and a body; C6e overrides in PHP-mangled names, multipart names, JSON that is deep or does
+not parse, and UTF-16, compressed and non-UTF-8 bodies, and an answer within two seconds to a body made to stall a
+regular expression; C7 rate and quota; C8
 hours and key expiry; C9 eighteen reflected forms for two values, one holding `/`, `+` and `=`; C9s a streamed body
 with the value split across chunks; C9p zero-padded entities, whole and streamed in 16-character pieces; C9g no
 `Range` upstream; C9r redirects and `STI-Notice`; C10 grants and proofs (replay,
@@ -1998,6 +2045,33 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-21, daily review (the run of 19 December stopped halfway; those of 20 and 21 December did not start): full
+  check green on main `508049e`, the 1.0.1 release (148 of 148 mutants). The override check (7.4 step 7) had three
+  faults, found by probing both implementations with the class of LiteLLM's GHSA-6g5v-v6mm-qqfv (18 December: body
+  checks skipped for a Content-Type in capitals):
+  - The reference could be stopped. The regular expression for RFC 2231 names backtracked in cubic time: 2 KB of
+    `name*` and spaces, in a body of any type with a handle, held the process for 4 seconds and 4 KB for 28, for every
+    agent it serves. Two more trims went over a run of spaces or dots in a header value or a host again and again (0.2
+    seconds for one 15 KB header). All are linear now: 1 MB of the worst body found takes under half a second. Go's
+    regular expressions are linear and the Go swap point was never affected. A product that uses a backtracking engine
+    should time the C6e body.
+  - The reference read the query only up to a second `?`, so `POST /x?a=1?&_method=DELETE` passed as a POST; PHP reads
+    `_method` there. The Go swap point read the whole query, but not a name after a leading `?` (`/x??_method=DELETE`),
+    which PHP's own server reads as `_method`.
+  - The two read odd bodies differently (JSON with text after it, JSON sent as `text/plain`, white space outside
+    ASCII, names encoded twice), and both missed a NUL inside a name (`_method%00x`, `_method` to PHP), a backslash in
+    a quoted multipart name (Rack drops it) and every override field but `_method`. The rule is one now, written out in
+    step 7.
+  Rows in C6 and C6e fail on both 1.0.1 implementations; `D16` times the reference; ten new mutants (158 in all). The
+  Go fuzz target `FuzzMethodOverride` asks both implementations about the same bodies and queries, built from the
+  words that matter: no difference in 570,000, and each of 16 rules taken out of the reference is caught by its seeds.
+  The HTTP fuzzer reached this check about 20 times in 3,000 requests, which is why it never saw any of this.
+  Incidents of 18 to 21 December: an MCP session id reused on another route carried the first route's credential
+  (agentgateway GHSA-gghm-86rw-mm23), and an egress proxy gave its run's credentials to any caller on loopback
+  (strands-agents/box, 17 December). Here no session or connection holds a credential: each request names its key with
+  its own handle, and one without a handle gets no value (7.4 step 4). No Go or Node security release since 8 and 9
+  December. Sections 0, 4.3, 7.7 and 2 are brought up to date: 1.0.1, the refusal of addresses that are not public
+  (until now only in this log), the trust roots on macOS and Windows, and the drafts' current revisions.
 - 2026-12-18, daily review: full check green on main `822345f` (unchanged since 15 December; the runs of 16 and 17
   December were green and found nothing). No Go or Node security release since 8 and 9 December. Go 1.28rc1 (out
   this week) builds and passes the Go tests, but its build of `go 1.26.0` code runs with Go 1.26's defaults for the
