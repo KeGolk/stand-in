@@ -162,10 +162,16 @@ function generate() {
   const target = clean ? pick(cleanTargets) : pick(targets), method = clean ? pick(['GET', 'GET', 'POST', 'PUT', 'DELETE']) : pick(methods)
   const where = clean ? 'site' : pick(['site', 'site', 'site', 'lower', 'other', 'twice', 'query', 'body', 'two-keys', 'bad-check', 'none', 'space', 'basic-other'])
   const ov = !clean && rnd() < 0.12 ? [pick(overrides), pick(['DELETE', 'delete', 'GET', 'PUT', ' DELETE'])] : null
-  const bodyKind = clean ? (['GET', 'HEAD'].includes(method) ? 'none' : pick(['none', 'json'])) : pick(['none', 'none', 'none', 'json', 'json-method', 'form-method', 'multipart-method', 'bad-json', 'rfc2231', 'text', 'gzip-json', 'gzip-method', 'gzip-handle', 'gzip-two', 'gzip-zeros', 'gzip-name', 'gzip-twice'])
+  const bodyKind = clean ? (['GET', 'HEAD'].includes(method) ? 'none' : pick(['none', 'json'])) : pick(['none', 'none', 'none', 'json', 'json-method', 'form-method', 'multipart-method', 'bad-json', 'rfc2231', 'text', 'gzip-json', 'gzip-method', 'gzip-handle', 'gzip-two', 'gzip-zeros', 'gzip-name', 'gzip-twice', 'odd-method'])
   const second = pick(names)
   // Drawn here, once, so both sides get the same request.
   const basicAt = [pick(['x-token', 'Proxy-Authorization', 'authorization']), pick(['Basic ', 'basic  ', 'BASIC\t']), pick(['x-access-token', 'u', ''])]
+  // Bodies the two swap points once read differently (SPEC 16.15, 2026-12-21): trailing data after JSON, escapes, deep
+  // nesting, NUL bytes and white space outside ASCII, each under a type picked at random.
+  const oddBody = pick(['{"_method":"DELETE"} x', '{"_meth\\u006fd":"DELETE"} x', 'x "_method"\u00a0: 1', '['.repeat(65) + ']'.repeat(65),
+    '{"a":"me\u0000thod"}', '{\u0000"a":1}', 'a=1&name\u000b*0=x', '[note] the method is fine', '\ufeff{"_method":1', 'use the name *3 times',
+    '--b\r\ncontent-disposition: form-data; name="_method\u0085"\r\n\r\nDELETE\r\n--b--\r\n'])
+  const oddType = pick(['application/json', 'Application/JSON', 'text/plain', '', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=b'])
   const coding = pick(['gzip', 'gzip', ' GZIP', 'x-gzip', 'gzip\xa0'])
   // Headers Connection names are dropped before the decision (16.15): a handle's header, the site's, or another.
   const named = pick([null, null, null, null, 'x-token', 'authorization', 'x-api-key, keep-alive', 'x-second'])
@@ -198,6 +204,7 @@ function generate() {
     if (bodyKind === 'rfc2231') { body = Buffer.from("--b\r\ncontent-disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nDELETE\r\n--b--\r\n"); type = 'multipart/form-data; boundary=b' }
     if (bodyKind === 'bad-json') { body = Buffer.from('{"_method":'); type = 'application/json' }
     if (bodyKind === 'text') { body = Buffer.from('_method=DELETE'); type = 'text/plain' }
+    if (bodyKind === 'odd-method') [body, type] = [Buffer.from(oddBody), oddType]
     // gzip bodies: a Basic site reads one plain gzip member as it decompresses; anything else is encoded-body.
     const gz = x => gzipSync(Buffer.from(x))
     if (bodyKind === 'gzip-json') { body = gz('{"a":1}'); type = 'application/json' }

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { inflateRawSync, crc32 } from 'node:zlib'
 import { find, mint } from './handle.mjs'
 import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
-import { ProofChecker, fieldText } from './dpop.mjs'
+import { ProofChecker, fieldText, trimEnds } from './dpop.mjs'
 import { verifyJWS, newKey, thumbprint } from './jose.mjs'
 import { Scrubber, FIELD_NAME } from './scrub.mjs'
 import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
@@ -33,7 +33,7 @@ export function normalizeHost(raw) {
   let h = String(raw).toLowerCase()
   if (/[@/\\%]/.test(h)) return null
   const m = h.match(/^(.*?)(:\d+)?$/)
-  h = m[1].replace(/\.+$/, '')
+  h = trimEnds(m[1], c => c === '.', { start: false })
   if (!h || !/^[a-z0-9.-]+$/.test(h) || h.startsWith('.') || h.includes('..')) return null
   return h + (m[2] ?? '')
 }
@@ -63,18 +63,78 @@ export function plainPath(p) {
 // body, a multipart part or a JSON body at any depth. Field names are read the way PHP reads them (leading spaces
 // dropped, space, dot and an unclosed `[` turned into `_`, `name[...]` taken as `name`), so `.method` counts. The body
 // is read as UTF-8 and again with NUL bytes dropped, which is how UTF-16 text with ASCII names reads.
-const fieldName = k => {
-  let n = String(k).replace(/^\s+/, '')
-  const b = n.indexOf('[')
-  if (b > 0 && n.indexOf(']', b) > b) n = n.slice(0, b)
-  return n.replace(/[ .[]/g, '_').trim().toLowerCase()
+// White space in these checks is one set in both implementations: JavaScript's \s and Go's unicode.IsSpace together
+// (\s has U+FEFF, IsSpace has U+0085), so neither reads `name\v*0=` or `"_method"\u00a0:` differently from the other.
+const WS = '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff'
+const IS_WS = new RegExp(`^[${WS}]$`)
+const MAY_HOLD = new RegExp(`method|httpheaders|%|\\\\|name[${WS}]*\\*`, 'i')
+const VALUE = `[${WS}]*=[${WS}]*(?:"([^"]*)"|([^;${WS}]+))`
+const NAME = new RegExp(`name${VALUE}`, 'gi')
+const NAME_EXT = new RegExp(`name[${WS}]*\\*${VALUE}`, 'gi')
+const NAME_CONT = new RegExp(`name[${WS}]*\\*[${WS}]*[0-9]+(?:[${WS}]*\\*)?[${WS}]*=`, 'i')
+const METHOD_KEY = new RegExp(`"_method"[${WS}]*:`, 'i')
+// The fields a server is known to take a method from: `_method` (Rack, Laravel, Symfony), `_HttpMethod` (Salesforce),
+// `$httpMethod` and `$httpHeaders` (Google's Closure RPC client), and the header names some servers read as a field too
+// (ASP.NET MVC and Catalyst write a hidden field).
+const OVERRIDES = new Set(['_method', '_httpmethod', '$httpmethod', '$httpheaders', 'x-http-method-override', 'x-http-method', 'x-method-override', 'x-tunneled-method'])
+// Percent-decoded, `+` as a space, until nothing changes and at most four times: an upstream behind a proxy may decode
+// a name that was encoded twice. On bytes, so an escape split over two rounds reads the same in both implementations.
+function decodeName(s) {
+  if (!/[%+]/.test(s)) return s
+  let b = Buffer.from(s).toString('latin1')
+  for (let i = 0; i < 4; i++) {
+    const n = b.replace(/\+|%[0-9a-f]{2}/gi, m => (m === '+' ? ' ' : String.fromCharCode(parseInt(m.slice(1), 16))))
+    if (n === b) break
+    b = n
+  }
+  return Buffer.from(b, 'latin1').toString('utf8')
 }
-const isOverride = k => fieldName(k) === '_method'
-// Deeper than 64 levels counts as an override: too deep to search is too deep to trust.
+const LONGEST = Math.max(...[...OVERRIDES].map(n => n.length))
+const isWS = c => IS_WS.test(c)
+const phpName = k => {
+  let a = 0
+  while (a < k.length && isWS(k[a])) a++
+  let n = k.slice(a)
+  const b = n.indexOf('[')
+  if (b >= 0 && n.indexOf(']', b) > b) n = n.slice(0, b)
+  // A space at the end reads as `_`, any other white space there is dropped. What is still longer than every name on
+  // the list is none of them, so a body is not rewritten to be compared with a word.
+  n = trimEnds(n, c => c !== ' ' && isWS(c), { start: false })
+  return n.length > LONGEST ? '' : n.replace(/[ .[]/g, '_').replace(/[A-Z]+/g, c => c.toLowerCase())
+}
+// PHP ends a name at a NUL (`_method%00x` is `_method`), and other readers drop the NUL: both readings count.
+const readsAs = (n, hit) => hit(phpName(n)) || (n.includes('\0') && (hit(phpName(n.slice(0, n.indexOf('\0')))) || hit(phpName(n.replaceAll('\0', '')))))
+const isOverride = n => readsAs(decodeName(n), x => OVERRIDES.has(x))
+const isMethodKey = k => readsAs(k, x => x === '_method')
+// The names of a query or a form body: after one leading `?`, split at `&` and at `;`, which HTML 4.01 told servers to
+// take as well and some still do.
+const formOverride = t => (t.startsWith('?') ? t.slice(1) : t).split(/[&;]/).some(p => isOverride(p.split('=', 1)[0]))
 function jsonKeys(v, depth = 0) {
   if (!v || typeof v !== 'object') return false
   if (depth > 64) return true
-  return Object.entries(v).some(([k, x]) => isOverride(k) || jsonKeys(x, depth + 1))
+  return Object.entries(v).some(([k, x]) => isMethodKey(k) || jsonKeys(x, depth + 1))
+}
+// A body looks like JSON when, after one BOM and JSON white space, it opens an object or an array.
+const looksJSON = t => /^[ \t\r\n]*[{[]/.test(t.startsWith('\ufeff') ? t.slice(1) : t)
+// Deeper than 64 levels counts as an override: too deep to search is too deep to trust. Counted on the text, so a
+// body that does not parse is measured too.
+function tooDeep(t) {
+  let depth = 0
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i)
+    if (c === 0x22) {
+      // To the end of the string: the next quote with an even number of backslashes before it.
+      for (let from = i + 1; ; from = i + 1) {
+        i = t.indexOf('"', from)
+        if (i < 0) return false
+        let k = i
+        while (k > from && t.charCodeAt(k - 1) === 0x5c) k--
+        if ((i - k) % 2 === 0) break
+      }
+    } else if (c === 0x7b || c === 0x5b) { if (++depth > 64) return true }
+    else if ((c === 0x7d || c === 0x5d) && depth > 0) depth--
+  }
+  return false
 }
 // A header that rewrites the path upstream, on every request that carries a handle: a name that is `url`, `uri` or
 // `path`, or ends in one after `-` or `_`, in any case. Symfony and Zend Framework routed on X-Original-URL and
@@ -83,27 +143,39 @@ function jsonKeys(v, depth = 0) {
 export const rewritesPath = headers => headers.some(([k]) => /(?:^|[-_])(?:url|uri|path)$/i.test(k))
 export function overridesMethod(headers, path, body) {
   if (headers.some(([k]) => /method/i.test(k) && k.toLowerCase() !== 'access-control-request-method')) return true
-  const fieldNames = q => { try { return [...new URLSearchParams(q).keys()] } catch { return [] } }
-  if (fieldNames(path.split('?')[1] ?? '').some(isOverride)) return true
-  const utf8 = body.toString('utf8'), bare = utf8.replace(/\0/g, '')
+  // The whole query: `a=1?&_method=DELETE` is a second parameter to every server, whatever its `?`.
+  const q = path.indexOf('?')
+  if (q >= 0 && formOverride(path.slice(q + 1))) return true
+  const utf8 = body.toString('utf8'), bare = utf8.replace(/\0/g, ''), texts = [...new Set([utf8, bare])]
+  if (texts.some(t => looksJSON(t) && tooDeep(t))) return true
   // Every spelling of `_method` that a form, multipart or JSON reader would take holds "method" in some case, or an
-  // escape (`%5F`, `\u005f`) that could make it, or is an RFC 2231 name (`name*0=`, which splits the word): a body
-  // with none of these cannot override, and most bodies skip the parsing (and the exception JSON.parse throws).
-  if (!/method|%|\\|name\s*\*/i.test(bare)) return false
-  for (const text of new Set([utf8, bare])) {
-    if (fieldNames(text).some(isOverride)) return true
-    for (const m of text.matchAll(/name\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) if (isOverride(m[1] ?? m[2])) return true
+  // escape (`%5F`, `\u005f`) or NUL that could make it, or is an RFC 2231 name (`name*0=`, which splits the word): a
+  // body with none of these cannot override, and most bodies skip the parsing (and the exception JSON.parse throws).
+  if (!utf8.includes('\0') && !MAY_HOLD.test(bare)) return false
+  const type = headers.find(([h]) => h.toLowerCase() === 'content-type')?.[1] ?? ''
+  const jsonType = type === '' || /json/i.test(type)
+  for (const text of texts) {
+    if (formOverride(text)) return true
+    // A multipart name as it stands and with its backslashes dropped, which is how Rack unquotes it.
+    for (const m of text.matchAll(NAME)) { const n = m[1] ?? m[2]; if (isOverride(n) || (n.includes('\\') && isOverride(n.replace(/\\(.)/gs, '$1')))) return true }
     // RFC 2231 parameter names, which Go's mime package decodes: `name*=utf-8''%5Fmethod` is a field named _method.
     // Continuations (`name*0=`, `name*1*=`) are refused outright: no form needs them, and reassembling them is a
-    // second parser to get right.
-    for (const m of text.matchAll(/name\s*\*\s*(\d*)\s*\*?\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) {
-      if (m[1] !== '') return true
-      let v = (m[2] ?? m[3]).replace(/^[^']*'[^']*'/, '')
-      try { v = decodeURIComponent(v) } catch { return true }
+    // second parser to get right. So is a name that does not decode as UTF-8.
+    if (NAME_CONT.test(text)) return true
+    for (const m of text.matchAll(NAME_EXT)) {
+      const v = (m[1] ?? m[2]).replace(/^[^']*'[^']*'/, '')
+      try { decodeURIComponent(v) } catch { return true }
       if (isOverride(v)) return true
     }
-    if (/"_method"\s*:/i.test(text)) return true
-    try { if (jsonKeys(JSON.parse(text))) return true } catch { /* not JSON */ }
+    if (METHOD_KEY.test(text)) return true
+    // A body that looks like JSON and does not parse counts when it is sent as JSON (no Content-Type, an empty one or
+    // one with `json` in it, in any case): a lenient reader upstream (Jackson stops at the end of the first value)
+    // could still take a _method key in it.
+    if (looksJSON(text)) {
+      let v
+      try { v = JSON.parse(text) } catch { if (jsonType) return true; continue }
+      if (jsonKeys(v)) return true
+    }
   }
   return false
 }
@@ -116,7 +188,7 @@ function encodedBody(headers) {
   const get = n => headers.filter(([h]) => h.toLowerCase() === n).map(([, v]) => String(v))
   if (get('content-encoding').some(v => v.split(',').map(fieldText).some(c => c !== '' && c !== 'identity'))) return true
   const cs = get('content-type').flatMap(v => v.split(';').slice(1).map(p => p.split(/=(.*)/s)).filter(([k]) => fieldText(k) === 'charset'))
-  return cs.some(([, c = '']) => !['utf-8', 'utf8', 'us-ascii'].includes(fieldText(c).replace(/^"+|"+$/g, '')))
+  return cs.some(([, c = '']) => !['utf-8', 'utf8', 'us-ascii'].includes(trimEnds(fieldText(c), x => x === '"')))
 }
 
 // A Basic credential is searched as what it decodes to (section 7.4 step 3): git and curl send a handle that way.

@@ -205,6 +205,17 @@ export function cases(ctx) {
         ['path-not-plain', 'GET', '/repos/kegolk/..;/..;/orgs/x'],
         ['path-not-plain', 'GET', '/repos/%252e%252e/orgs'],
         ['method-override', 'GET', '/repos/kegolk/x?_method=DELETE'],
+        // The whole query, not only what comes before a second `?`; a NUL ends a name in PHP; HTML 4.01 told servers to
+        // take `;` as `&`. Then the other fields servers take a method from (SPEC 7.4 step 7).
+        ['method-override', 'GET', '/repos/kegolk/x?a=1?&_method=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x??_method=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x?_method%00x=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x?a=1;_method=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x?%255Fmethod=DELETE'],
+        ['method-override', 'POST', '/repos/kegolk/x?_HttpMethod=DELETE'],
+        ['method-override', 'POST', '/repos/kegolk/x?$httpMethod=DELETE'],
+        ['method-override', 'POST', '/repos/kegolk/x?%24httpHeaders=X-A%3A1'],
+        ['method-override', 'POST', '/repos/kegolk/x?x-tunneled-method=DELETE'],
       ]
       // Sent byte for byte: a fetch client would clean up dot segments and encoded dots before the IUT saw them.
       for (const [code, m, t] of tries) {
@@ -229,6 +240,9 @@ export function cases(ctx) {
         const r = await raw(A.url, 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, `${hname}: /orgs/x`])
         check(r.status === 200, `${hname}, which rewrites nothing, got ${r.status} ${r.refusal ?? ''}`)
       }
+      // The controls: parameters that only look like one of them.
+      const plain = await A.call('GET', '/api.github.com/repos/kegolk/x?method=x&httpMethod=y&a_method=z&q=a?b;c')
+      check(plain.status === 200, `a query with method and httpMethod in it: got ${plain.status} ${plain.refusal}`)
       for (const [ct, body] of [['application/x-www-form-urlencoded', '%5Fmethod=DELETE'], ['application/json', '{"_method":"DELETE"}'], ['application/json', '{"\\u005fmethod":"DELETE"}']]) {
         const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': ct }, body })
         check(r.refusal === 'method-override', `override in a ${ct} body: got ${r.status} ${r.refusal}`)
@@ -248,6 +262,23 @@ export function cases(ctx) {
         ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name=".method"\r\n\r\nDELETE\r\n--b--'],
         ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, "--b\r\nContent-Disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nDELETE\r\n--b--"],
         ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name*0="_met"; name*1="hod"\r\n\r\nDELETE\r\n--b--'],
+        // One reading whatever the declared type (LiteLLM GHSA-6g5v-v6mm-qqfv skipped its body checks on a type in
+        // capitals): a body that looks like JSON and does not parse counts, as a lenient reader upstream (one that
+        // stops at the end of the first value) could take a _method key in it; so does one nested deeper than 64
+        // levels, and a "_method" key followed by a colon anywhere. White space is one set in both implementations.
+        ['method-override', { 'content-type': 'Application/JSON' }, '{"_method":"DELETE"}'],
+        ['method-override', { 'content-type': 'text/plain' }, '{"_method":"DELETE"} x'],
+        ['method-override', { 'content-type': 'application/json' }, '{"_meth\\u006fd":"DELETE"} x'],
+        ['method-override', { 'content-type': 'text/plain' }, 'x "_method"\u00a0: 1'],
+        ['method-override', { 'content-type': 'application/json' }, '['.repeat(65) + ']'.repeat(65)],
+        ['method-override', { 'content-type': 'application/json' }, '{"a":"me\u0000thod"}'],
+        ['method-override', { 'content-type': form }, 'a=1&name\u000b*0=x'],
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method\u000b"\r\n\r\nDELETE\r\n--b--'],
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method\u0085"\r\n\r\nDELETE\r\n--b--'],
+        // Rack drops a backslash in a quoted name; PHP ends a name at a NUL; ASP.NET MVC reads the header's name as a field.
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_meth\\od"\r\n\r\nDELETE\r\n--b--'],
+        ['method-override', { 'content-type': form }, 'a=1&_method%00x=DELETE'],
+        ['method-override', { 'content-type': form }, 'a=1&X-HTTP-Method-Override=DELETE'],
       ]) {
         up.clear()
         const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), ...headers }, body })
@@ -256,6 +287,18 @@ export function cases(ctx) {
       }
       const ok = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': 'application/json; charset=UTF-8' }, body: '{"title":"ok"}' })
       check(ok.status === 200, `a UTF-8 JSON POST: got ${ok.status} ${ok.refusal}`)
+      // The controls: deep but not too deep, text that is not JSON with "method" in it, and text that opens like JSON
+      // but is not sent as JSON.
+      for (const [type, body] of [['application/json', '['.repeat(64) + ']'.repeat(64)], ['text/plain', 'the method is { open'], ['text/plain', '[note] the method is fine']]) {
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': type }, body })
+        check(r.status === 200, `${type} ${body.slice(0, 12)}: got ${r.status} ${r.refusal}`)
+      }
+      // A body that makes a backtracking regular expression go over one run of white space again and again: 3 KB of it
+      // held the reference for 12 seconds, for every agent it serves (SPEC 16.15, 2026-12-21).
+      for (const start of ['name*', 'name*1', 'name="_method']) {
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': 'text/plain' }, body: start + ' '.repeat(3000), timeout: 2000 })
+        check(!r.cut, `${start} and 3000 spaces: no answer in 2 seconds`)
+      }
     }],
     ['C7', 'rate and quota answer 429, with Retry-After for the rate', async () => {
       const r1 = []

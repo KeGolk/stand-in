@@ -40,9 +40,9 @@ async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL 
   const proc = await launch(command, config, work.dir)
   const inst = {
     name, config, url: proc.url, audience: config.audience, publicURL: config.public_url, stop: proc.stop,
-    async call(method, path, { headers = {}, body, quiet = false } = {}) {
+    async call(method, path, { headers = {}, body, quiet = false, timeout } = {}) {
       let r
-      try { r = await fetch(proc.url + path, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' }) } catch { return { status: 0, headers: new Headers(), text: '', view: '', cut: true } }
+      try { r = await fetch(proc.url + path, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual', signal: timeout ? AbortSignal.timeout(timeout) : undefined }) } catch { return { status: 0, headers: new Headers(), text: '', view: '', cut: true } }
       let text = '', cut = false, bytes = Buffer.alloc(0)
       try { bytes = Buffer.from(await r.arrayBuffer()); text = new TextDecoder().decode(bytes) } catch { cut = true }
       const view = `${r.status}\n${[...r.headers].map(([h, v]) => `${h}: ${v}`).join('\n')}\n\n${text}`

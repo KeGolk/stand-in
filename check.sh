@@ -28,7 +28,7 @@ step() { # name command...
 # The Go swap point also builds for Windows, so a stand-alone release can ship it there (the run binding is Unix's).
 gotest() { (cd impl-go && go vet ./... && go test -count=1 ./... && go build -o standin-go . && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null .); }
 # Each Go fuzz target, checked against the reference, for GOFUZZ (default 15s).
-gofuzz() { (cd impl-go && for t in FuzzDenied FuzzHandles FuzzFieldCut FuzzCanonicalTarget FuzzTokenURL FuzzTokenOf FuzzListedRefusal FuzzBasicCredential FuzzGunzip; do go test -run '^$' -fuzz "^$t\$" -fuzztime "${GOFUZZ:-15s}" ./swappoint || exit 1; done); }
+gofuzz() { (cd impl-go && for t in FuzzDenied FuzzHandles FuzzFieldCut FuzzCanonicalTarget FuzzTokenURL FuzzTokenOf FuzzListedRefusal FuzzBasicCredential FuzzGunzip FuzzMethodOverride; do go test -run '^$' -fuzz "^$t\$" -fuzztime "${GOFUZZ:-15s}" ./swappoint || exit 1; done); }
 # The fuzz splits FUZZ requests over seeds so a failure names a small reproducible run.
 fuzz() {
   local seeds=(20261028 7 101 202 303 404 505 606) per k=2

@@ -25,7 +25,15 @@ function sameHtu(claim, mine) {
 // A header value as every implementation reads it (section 5): its bytes as Latin-1, spaces and tabs removed at each
 // end, A to Z folded. Not String.trim or toLowerCase: they also take a no-break space and fold Latin-1 capitals,
 // which a byte-wise reader does not, so a proof or a check would read one value two ways.
-export const fieldText = v => String(v).replace(/^[ \t]+|[ \t]+$/g, '').replace(/[A-Z]+/g, c => c.toLowerCase())
+export const fieldText = v => trimEnds(String(v), c => c === ' ' || c === '\t').replace(/[A-Z]+/g, c => c.toLowerCase())
+// Drops characters from both ends, or from the end only. By hand: a regular expression for the end of a string
+// (`/ +$/`) goes over a long run in the middle again and again, and 4 KB of one held this process for seconds (16.15).
+export function trimEnds(s, drop, { start = true } = {}) {
+  let a = 0, b = s.length
+  if (start) while (a < b && drop(s[a])) a++
+  while (b > a && drop(s[b - 1])) b--
+  return s.slice(a, b)
+}
 
 export function requestHash(method, url, body = Buffer.alloc(0), contentType = '') {
   const u = new URL(url)
