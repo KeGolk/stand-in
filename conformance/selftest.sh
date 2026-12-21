@@ -58,6 +58,7 @@ mutate nul-ends-name  gate.mjs  's/hit\(phpName\(n\.slice\(0, n\.indexOf\(\x27\\
 mutate other-fields   gate.mjs  's/, \x27_httpmethod\x27.*?\x27x-tunneled-method\x27//'
 mutate rack-unquote   gate.mjs  's/ \|\| \(n\.includes\(\x27\\\\\x27\) \&\& isOverride\(n\.replace\(\/\\\\\(\.\)\/gs, \x27\$1\x27\)\)\)//'
 mutate slow-regex     gate.mjs  's/^const NAME_CONT = .*$/const NAME_CONT = \/name\\s*\\*\\s*(\\d*)\\s*\\*?\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))\/i/m'
+mutate slow-long-run  gate.mjs  's/if \(METHOD_KEY\.test\(text\)\)/if (\/\\s+method\\s*=\/.test(text) || METHOD_KEY.test(text))/'
 mutate first-detail   gate.mjs  's/for \(const \[ld, i\] of lds\) linked\.push/for (const [ld, i] of lds.slice(0, 1)) linked.push/'
 mutate no-range-drop  gate.mjs  's/ \&\& !\/\^\(range\|if-range\)\$\/i\.test\(h\)//'
 mutate one-site       gate.mjs  's/\.length !== 1\) return this\.#refuse\(\x27site-shape\x27, `\$\{k\.site\.header\} is sent more than once`/.length > 9) return this.#refuse(\x27site-shape\x27, `${k.site.header} is sent more than once`/'

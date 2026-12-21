@@ -14,7 +14,7 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) d
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 158 of 158 (133 on 1.0.0, 148 on 1.0.1) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 159 of 159 (133 on 1.0.0, 148 on 1.0.1) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6 and C6e gained on 2026-12-21 (16.15) have not run against it yet |
@@ -2053,8 +2053,10 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
     `name*` and spaces, in a body of any type with a handle, held the process for 4 seconds and 4 KB for 28, for every
     agent it serves. Two more trims went over a run of spaces or dots in a header value or a host again and again (0.2
     seconds for one 15 KB header). All are linear now: 1 MB of the worst body found takes under half a second. Go's
-    regular expressions are linear and the Go swap point was never affected. A product that uses a backtracking engine
-    should time the C6e body.
+    regular expressions are linear and the Go swap point was never affected. C6e also sends 200 KB bodies of one
+    repeated piece, because a pattern that is only quadratic answers 3 KB in time: ICU's engine, which Apple's
+    Foundation uses, needs half a minute for 64 KB of spaces with a pattern as plain as `\s+method\s*=` (measured with
+    ICU 74). A product on a backtracking engine should run these rows before anything else.
   - The reference read the query only up to a second `?`, so `POST /x?a=1?&_method=DELETE` passed as a POST; PHP reads
     `_method` there. The Go swap point read the whole query, but not a name after a leading `?` (`/x??_method=DELETE`),
     which PHP's own server reads as `_method`.
@@ -2062,7 +2064,7 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
     ASCII, names encoded twice), and both missed a NUL inside a name (`_method%00x`, `_method` to PHP), a backslash in
     a quoted multipart name (Rack drops it) and every override field but `_method`. The rule is one now, written out in
     step 7.
-  Rows in C6 and C6e fail on both 1.0.1 implementations; `D16` times the reference; ten new mutants (158 in all). The
+  Rows in C6 and C6e fail on both 1.0.1 implementations; `D16` times the reference; eleven new mutants (159 in all). The
   Go fuzz target `FuzzMethodOverride` asks both implementations about the same bodies and queries, built from the
   words that matter: no difference in 570,000, and each of 16 rules taken out of the reference is caught by its seeds.
   The HTTP fuzzer reached this check about 20 times in 3,000 requests, which is why it never saw any of this.

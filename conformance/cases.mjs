@@ -299,6 +299,14 @@ export function cases(ctx) {
         const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': 'text/plain' }, body: start + ' '.repeat(3000), timeout: 2000 })
         check(!r.cut, `${start} and 3000 spaces: no answer in 2 seconds`)
       }
+      // The same for a pattern that is only quadratic, which 3 KB does not show: 64 KB of spaces holds such a
+      // pattern for half a minute in ICU's engine. "method" is there so that no shortcut skips the work. The answer is free, its time is not.
+      const long = [['text/plain', ' ', 200000], [form, '.', 200000], ['application/json', '{', 200000],
+        ['multipart/form-data; boundary=b', 'content-disposition:', 10000], ['multipart/form-data; boundary=b', 'name="', 33000]]
+      for (const [type, unit, n] of long) {
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': type }, body: 'method' + unit.repeat(n), timeout: 2000 })
+        check(!r.cut, `${n} times ${JSON.stringify(unit)} as ${type}: no answer in 2 seconds`)
+      }
     }],
     ['C7', 'rate and quota answer 429, with Retry-After for the rate', async () => {
       const r1 = []

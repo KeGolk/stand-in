@@ -51,7 +51,7 @@ For a worked API request, the test adapter contract and one-command checks for e
 - Two independent implementations, each judged `CONFORMS` by every suite.
 - 6,000 random requests per run through both, compared byte for byte (decision, upstream bytes, signatures,
   responses and receipts).
-- 158 deliberately broken copies of the reference, each caught by the suite.
+- 159 deliberately broken copies of the reference, each caught by the suite.
 - A planted random value never shows up on the agent side or in transcripts, with a positive control proving the
   check can see it.
 
