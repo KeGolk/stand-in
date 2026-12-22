@@ -14,7 +14,7 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) a
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 62/62, MCP 8/8, run binding 10/10 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 62/62, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 184 of 184 (133 on 1.0.0, 148 on 1.0.1) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 185 of 185 (133 on 1.0.0, 148 on 1.0.1) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21, those C11, C16 and C18 gained on 2026-12-22, and C48 and C49 (16.15) have not run against it yet |
@@ -144,7 +144,7 @@ the value, and side channels in response timing or size.
   secret access key, a password an API sets. G9 cuts the listed shapes, cookies, token headers and private keys only.
   A key that can make keys of another kind should get `deny_paths` for those endpoints, and `withhold_fields` for
   the fields its upstream puts them in (5.3, 7.5).
-- An API that takes its real method from an ordinary-looking parameter (`method=delete`): only the names listed in 7.4
+- An API that takes its real method from an ordinary-looking parameter (`method=delete`): only the names listed in section 7.4
   step 7 count as an override. `deny_paths` or an approval is the answer.
 - A server-side proxy or webhook at a bound host that sends requests on, headers and all, to a URL the agent names.
   The value then leaves for a host the policy never named, from the upstream's side. `paths` or `deny_paths` is the
@@ -399,7 +399,7 @@ The custodian changes what a running swap point trusts with signed statements, s
 `POST {swap point}/.well-known/stand-in/statements`. Each is an ES256 compact JWS by the trust anchor with claims
 `iss` (the custodian id), `aud` (the swap point's audience), `iat` (within 300 seconds of the swap point's clock) and
 `seq` (an integer above the last `seq` taken for that type). The body is the compact JWS as text; whitespace around
-it is ignored. The answer is 200 `{"taken": "<typ>"}`, or a refusal as in 7.6: 400 `bad-statement`. A swap
+it is ignored. The answer is 200 `{"taken": "<typ>"}`, or a refusal as in section 7.6: 400 `bad-statement`. A swap
 point without a custodian refuses every statement. So does a statement with a claim other than these four and its
 type's own, with a time or a `seq` that is not a whole number, or with a device that is not exactly a `name` (text)
 and a `jwk` (closed world, section 13).
@@ -1041,7 +1041,7 @@ Unicode code points, never inside one.
   handle expired (`expired`) or rotated (`unknown-handle`), the key expired (`expired`), and the `hours` of the key and
   of every applying detail (`outside-hours`). Nothing goes upstream on a grant, a handle or a key that no longer
   holds, whatever the user said. A swap point that takes changes to a key's policy while it runs checks the request
-  against the new policy too, from step 5 of 7.4. The proof is not asked for again: it was fresh and was used up when
+  against the new policy too, from step 5 of section 7.4. The proof is not asked for again: it was fresh and was used up when
   the request came, and a person who reads the card for three minutes has not made it stale.
 - The approval link or token MUST NOT appear in any process's argv or environment.
 
@@ -1297,7 +1297,7 @@ identity` and two headers (`identity`, then `zstd`) withheld, the value readable
 answer: its id in the receipt, never remembered, so the next request asks again, a malformed id not written, and
 refused `approval-denied` for an `always_ask` key that a person's answer approves; a person's answer for that key
 with `remember` not remembered; `always_ask` with no `approval` or `none` stopping the start, with `writes` or
-`each` starting; C48 a card open while a link is revoked or runs out, the grant's or the key's hours end, the handle
+`each` starting; C48 a card open while a link is revoked or runs out, the grant's or the key's hours end (the key's in its own time zone), the handle
 expires or is rotated, or the key expires: refused after the yes, nothing upstream, the quota given back, the
 approval on the refusal's line; a yes after 130 seconds taken, and a SigV4 request approved after ten minutes signed
 for the time it goes out; C49 a restart: a revoked link, a removed device, a statement sent again, and a used
@@ -2104,13 +2104,16 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   Doing both showed more. In both: an answer whose `uses` was no whole number was remembered all the same, a signed
   denial left no trace on its receipt, a SigV4 request was signed for the time of asking, and a read that a device had
   approved for the next hour stayed approved after the custodian removed the device. In the reference: a person who
-  took more than two minutes was refused, since the signature was judged by the time of the request; a `jws` nobody had
-  checked was written to the receipt as an approval; `remember: "600"`, times given as text, and statements with claims
-  it did not know were taken; and a refused statement had no `STI-Refusal`. In the Go swap point: any answer but `allow` was a denial, where section 8 says a
-  timeout, and a statement could carry `exp` and `jti` or come wrapped in JSON. Each is one rule now, in 5.5, 5.6, 8
-  and 9. C48 and C49 are new, C11, C16 and C18 gained rows, and all of them fail on 1.0.1 in one implementation or
-  both; twenty-four new mutants (184 in all), and unit tests for a statement the disk refuses. C18 also asks that a second
-  revocation list leaves the first in force: both did so, and nothing in the suite would have shown one that did not.
+  took more than two minutes was refused, since the signature was judged by the time of the request; a `jws` nobody
+  had checked was written to the receipt as an approval; `remember: "600"`, times given as text, and statements with
+  claims it did not know were taken; and a refused statement had no `STI-Refusal`. In the Go swap point: any answer
+  but `allow` was a denial, where section 8 says a timeout, and a statement could carry `exp` and `jti` or come
+  wrapped in JSON. Each is one rule now, in 5.5, 5.6, 8 and 9. C48 and C49 are new, C11, C16 and C18 gained rows, and
+  all of them fail on 1.0.1 in one implementation or both; twenty-five new mutants (185 in all), and unit tests for a
+  statement the disk refuses. C18 also asks that a second revocation list leaves the first in force: both did so, and
+  nothing in the suite would have shown one that did not. The mutant run then found a hole in the new case: the second
+  look at the hours reads like the first, so the old mutant that forgets the key's time zone moved there, and nothing
+  noticed it. The key in C48 has its hours in Tokyo now, and each of the two looks has its own mutant.
   Half of the answers `diff.mjs` gives to a card are now odd (another word, another shape, a cut text, another status, the clock
   moved on), and one request in five goes to a key that asks. That found one more: the reference took an answer with
   a byte order mark in front, which is not JSON. 20,000 requests over four seeds then agreed.

@@ -1386,7 +1386,7 @@ export function cases(ctx) {
       const noon = (Math.floor(Date.now() / 86400_000) + 1) * 86400 + 12 * 3600
       const L = await ctx.fresh('L', {
         deviceKeys: [device.jwk], handleTTL: 600,
-        keys: [{ name: 'LATE_KEY', ...at('late') }, { name: 'LATE_ONE', ...at('one', { limits: { quota: 1 } }) }, { name: 'LATE_EXP', ...at('exp', { exp: noon + 300 }) }, { name: 'LATE_HOURS', ...at('hours', { limits: { hours: '09-13', tz: 'UTC' } }) },
+        keys: [{ name: 'LATE_KEY', ...at('late') }, { name: 'LATE_ONE', ...at('one', { limits: { quota: 1 } }) }, { name: 'LATE_EXP', ...at('exp', { exp: noon + 300 }) }, { name: 'LATE_HOURS', ...at('hours', { limits: { hours: '09-22', tz: 'Asia/Tokyo' } }) },
           { name: 'LATE_AWS', ...at('aws', { site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0001', region: 'eu-central-1', service: 'execute-api' } } }) }],
       })
       try {
@@ -1436,6 +1436,7 @@ export function cases(ctx) {
         const late = grant({ detail: { limits: { hours: '12-13', tz: 'UTC' } } })
         up.clear(); during(() => clock(noon + 3601))
         judge('the hours of the grant ended', await send('LATE_KEY', 'late', late), 'outside-hours')
+        // 22:00 in Tokyo (no summer time) is 13:00 UTC: the hours are read in the key's own time zone here too.
         await clock(noon + 3590)
         up.clear(); during(() => clock(noon + 3601))
         judge('the hours of the key ended', await send('LATE_HOURS', 'hours'), 'outside-hours')
