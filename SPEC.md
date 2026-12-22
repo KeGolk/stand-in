@@ -1046,7 +1046,9 @@ Unicode code points, never inside one.
   against the new policy too, from step 5 of section 7.4. The proof is not asked for again: it was fresh and was used up when
   the request came, and a person who reads the card for three minutes has not made it stale.
 - A client no longer waits when it closed its side of the connection (HTTP), or cancelled the request with
-  `notifications/cancelled` or closed the server's input (MCP over stdio). Many clients give up after a minute, and a
+  `notifications/cancelled` or closed the server's input (MCP over stdio). It may have sent its next requests first, or
+  not have read an earlier answer; it is gone all the same. A swap point that cannot see past what the client sent
+  ahead counts it as gone. Many clients give up after a minute, and a
   person may take longer. A client that left sees no answer and asks again, so a write sent after it left would be
   approved, and done, twice. The card stays until it is answered or times out, so hanging up brings no second card
   sooner. A read the user approved for a time stays approved.
@@ -1310,8 +1312,9 @@ approval on the refusal's line; a yes after 130 seconds taken, and a SigV4 reque
 for the time it goes out; C49 a restart: a revoked link, a removed device, a statement sent again, and a used
 approval or proof refused after it, sent or not, each statement in the log as signed, and another custodian's
 statements in the log not counting; C50 a client that closes, half-closes or resets its connection while its card is
-open: nothing upstream after the yes, `approval-timeout` with the approval on the receipt, the quota given back, and a
-read approved for ten minutes still approved; R4 targets
+open, also with its next request sent already or an earlier answer unread: nothing upstream after the yes,
+`approval-timeout` with the approval on the receipt, the quota given back, and a read approved for ten minutes still
+approved; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -2108,6 +2111,11 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   Section 8 now looks first whether the client still waits. C50 and M9 failed first on both. The reference answered MCP
   requests one after another, so it could not read a cancellation while a card was open; it answers each on its own now,
   as the Go swap point does. A line holding only `null` ended its MCP server; M1 has a row. Six new mutants (191 in all).
+  The first full run of the mutants missed one, and looking at why found two more ways to the same fault: the Go swap
+  point did not see that a client left when its next request was already in the buffer, and the reference did not when
+  an earlier answer on the connection was still unread (`node:http` stops reading then). Go looks past what it holds;
+  the reference takes one request of a connection at a time. C50 has a row for each. The missed mutant had shown as
+  caught before, on a machine busy with another check: `selftest.sh` now names the case that caught each one.
   Node 26.15.1 (17 December) fixes CVE-2026-143945: `JSON.parse` in Node 26.0 to 26.15.0 corrupts memory on a crafted
   text, a working exploit exists, and catching the error does not help. The reference parses JSON from agents and
   upstreams, so its real egress refuses those versions and pre-releases (7.7; `test/realegress.mjs` failed first). Node 22

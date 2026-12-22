@@ -7,6 +7,8 @@
   `approval-timeout` with the approval that was given.
 - The reference refuses to reach real hosts on Node 26 before 26.15.1 and on pre-releases of Node (CVE-2026-143945).
 - The reference's MCP server answers requests side by side, and a line that holds only `null` no longer ends it.
+- The reference handles one request of an HTTP connection at a time, as the Go swap point does.
+- `selftest.sh` names the case that caught each broken copy.
 - New conformance cases C50 and M9, and a row in M1. An implementation that passed the suite before may fail them.
 
 ## 1.0.2 (2026-12-22)

@@ -71,6 +71,8 @@ export class Upstream {
     const cred = ['authorization', 'x-api-key'].map(h => q.headers[h]).find(Boolean) ?? ''
     const path = rec.target.split('?')[0], form = new URLSearchParams(rec.target.split('?')[1] ?? '').get('form')
     if (path.endsWith('/status/401')) { s.writeHead(401, { 'content-type': 'application/json' }); return s.end('{"message":"Bad credentials"}') }
+    // More than the kernels keep for a client that does not read.
+    if (path.endsWith('/large')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end(Buffer.alloc(32 << 20, 'a line of plain text\n')) }
     if (path.endsWith('/redirect')) { s.writeHead(302, { location: `${this.url}/evil.example/stolen?k=${encodeURIComponent(cred)}` }); return s.end() }
     if (path.endsWith('/stream')) {
       // The credential split across chunks that arrive apart, in a long body.

@@ -342,13 +342,17 @@ func (sp *SwapPoint) serveConn(raw net.Conn) {
 }
 
 // hungUp says whether the client closed its side of the connection. It reads
-// ahead for a moment: a client that waits sends nothing, or its next request,
-// which stays in br.
+// ahead for a moment, past what the client sent already: one that waits sends
+// nothing, or its next requests, which stay in br. If those fill br, the end
+// of the connection may lie behind them: it counts as closed.
 func hungUp(raw net.Conn, br *bufio.Reader) bool {
 	raw.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
-	_, err := br.Peek(1)
-	raw.SetReadDeadline(time.Time{})
-	return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
+	defer raw.SetReadDeadline(time.Time{})
+	for {
+		if _, err := br.Peek(br.Buffered() + 1); err != nil {
+			return !errors.Is(err, os.ErrDeadlineExceeded)
+		}
+	}
 }
 
 // tooLarge answers 413 before any decision. The body is not kept; what the

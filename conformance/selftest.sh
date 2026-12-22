@@ -28,7 +28,9 @@ mutate() { # name file perl-expression
   ( if iut "$dir" > "$dir/out.txt" 2>&1; then echo "$1: NOT caught"
     else
       f=$(grep -c '^not ok' "$dir/out.txt"); leak=$(grep -q 'hits FOUND\|hits [1-9]' "$dir/out.txt" && echo yes)
-      if [ "$f" -gt 0 ] || [ -n "$leak" ]; then echo "$1: caught ($f cases failed${leak:+, leak found})"
+      # Which case caught it: one that has nothing to do with the mutant means the machine was too busy, not a catch.
+      by=$(sed -n 's/^not ok *\([A-Z][A-Za-z0-9]*\).*/\1/p' "$dir/out.txt" | paste -sd ' ' -)
+      if [ "$f" -gt 0 ] || [ -n "$leak" ]; then echo "$1: caught ($f cases failed${by:+: $by}${leak:+, leak found})"
       else echo "$1: ERROR, the run ended without a failed case: $(grep -v '^ok' "$dir/out.txt" | tail -1 | cut -c1-120)"; fi
     fi > "$work/r$i" ) &
 }
@@ -146,7 +148,7 @@ mutate mint-host         mint.mjs   's/  if \(!\/\^\[a-z0-9\.-\]\+\$\/\.test\(h\
 mutate dup-content-type  gate.mjs   's/filter\(\(\[h\]\) => h\.toLowerCase\(\) === \x27content-type\x27\)\.length > 1/filter(([h]) => h.toLowerCase() === \x27content-type\x27).length > 9/'
 mutate plain-3b          gate.mjs   's/\|%3b//'
 mutate late-gone         gate.mjs   's/^    if \(gone\?\.\(\)\) [^\n]*while the card was open[^\n]*\n//m'
-mutate late-gone-half    server.mjs 's/ \|\| req\.socket\.readableEnded//'
+mutate late-gone-queue   server.mjs 's/^    await before\n//m'
 mutate late-revoked      gate.mjs   's/^    if \(leaf\?\.links\.some\([^\n]*while the card was open[^\n]*\n//m'
 mutate late-grant        gate.mjs   's/^    if \(leaf && !\(leaf\.until > now\)\)[^\n]*while the card was open[^\n]*\n//m'
 mutate late-handle       gate.mjs   's/^    if \(h\.exp && now >= h\.exp\)[^\n]*while the card was open[^\n]*\n//m'

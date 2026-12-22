@@ -550,5 +550,7 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
 
 - `changed` first asks `Request.gone` whether the client still waits. Over HTTP that is `hungUp`: it peeks at the
   connection for 20 ms, so an end of input or a reset shows, and a next request that came early stays in the buffer.
+  It looks past what is buffered: the first version stopped at the first byte there, so a client that sent its next
+  request and left counted as waiting (C50 and `TestHungUp` failed first). More than the buffer holds counts as gone.
   Over MCP a request is marked by `notifications/cancelled` with its id, or by the end of the input. C50 and M9 failed
   first: the approved write went out.

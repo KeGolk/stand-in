@@ -165,13 +165,19 @@ export function forThisHop(pairs) {
   return { headers, upgrade }
 }
 export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null, port = 0 } = {}) {
+  // One request of a connection at a time, as the answers go out: node:http hands over the next one while the first still
+  // waits, and stops reading a connection whose answers pile up, so it would not see that the client left (section 8).
+  const turn = new WeakMap()
   const server = createServer(async (req, res) => {
+    const before = turn.get(req.socket)
+    turn.set(req.socket, new Promise(r => res.once('close', r)))
     // The body is read whole (its hash is in the proof and the receipt), up to the gate's limit. Past it, the rest is
     // read and dropped, so the agent gets the 413 instead of a reset connection.
     const chunks = []
     let size = 0
     for await (const c of req) { size += c.length; if (size <= gate.maxBody) chunks.push(c) }
     const body = Buffer.concat(chunks)
+    await before
     const send = (status, headers, text) => { res.writeHead(status, headers); res.end(text) }
     if (size > gate.maxBody) {
       const { refuse } = refusal('too-large', `request bodies are taken up to ${gate.maxBody} bytes`)
@@ -209,7 +215,7 @@ export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null
       const problem = { type: 'tag:ivanm.dev,2026:stand-in:refusal:consumer-proof', title: 'consumer proof', status: 401, detail: 'this swap point is a relay: send STI-Grant and DPoP' }
       return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(problem))
     }
-    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade, gone: () => req.socket.destroyed || req.socket.readableEnded })
+    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade, gone: () => req.socket.destroyed })
     if (d.refuse) {
       const extra = d.refuse.status === 401 ? { 'www-authenticate': 'DPoP algs="ES256"' } : d.refuse.status === 429 ? { 'retry-after': '60' } : {}
       return send(d.refuse.status, { 'content-type': 'application/problem+json', 'sti-refusal': d.refuse.code, ...extra }, JSON.stringify(d.refuse.problem))

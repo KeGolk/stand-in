@@ -1524,20 +1524,20 @@ export function cases(ctx) {
     // Section 8: an agent that hangs up while the card is open sees no answer, asks again, and the user approves the same
     // write twice. So a yes that comes after the client left sends nothing.
     ['C50', 'a client that left while its card was open: a yes that comes after sends nothing, takes nothing from the limits and is on the receipt; one that waited gets its answer', async () => {
-      const E = await ctx.fresh('E', { keys: [{ name: 'GONE_KEY', value: plant(), locations: ['https://gone.example.com'], approval: 'each', limits: { quota: 2 } }] })
+      const E = await ctx.fresh('E', { keys: [{ name: 'GONE_KEY', value: plant(), locations: ['https://gone.example.com'], approval: 'each', limits: { quota: 2 } }, { name: 'QUEUE_KEY', value: plant(), locations: ['https://queue.example.com'], approval: 'writes' }] })
       const wait = ms => new Promise(r => setTimeout(r, ms))
       try {
         const handle = await E.handle('GONE_KEY'), { hostname, port } = new URL(E.url)
         const last = () => { try { return JSON.parse(readFileSync(E.config.receipts.path, 'utf8').trim().split('\n').at(-1)) } catch { return null } }
         // Sends the request on a connection of its own, leaves it with `leave` once the card is open, says yes 300 ms later,
         // and gives the receipt line that follows.
-        const left = async (method, leave) => {
+        const left = async (method, leave, next = '') => {
           up.clear(); approver.cards = []
           const before = last()?.n ?? -1
           const s = connect(Number(port), hostname)
           s.on('error', () => {}); s.resume()
           approver.answer = async c => { leave(s); await wait(300); return { body: { decision: 'allow', digest: c.digest, remember: 600 } } }
-          s.write(`${method} /gone.example.com/pay HTTP/1.1\r\nHost: ${hostname}:${port}\r\nAuthorization: Bearer ${handle}\r\n${method === 'POST' ? 'Content-Length: 1\r\n\r\n1' : '\r\n'}`)
+          s.write(`${method} /gone.example.com/pay HTTP/1.1\r\nHost: ${hostname}:${port}\r\nAuthorization: Bearer ${handle}\r\n${method === 'POST' ? 'Content-Length: 1\r\n\r\n1' : '\r\n'}${next}`)
           let l
           for (let i = 0; i < 50 && !((l = last())?.n > before); i++) await wait(100)
           await wait(200)
@@ -1550,7 +1550,27 @@ export function cases(ctx) {
           check(up.seen.length === 0, `the client ${how} while the card was open, and the approved write went out`)
           check(approver.cards.length === 1 && l.decision === 'refuse' && l.code === 'approval-timeout' && l.approved === approver.cards[0].digest, `the client ${how}: the receipt says ${l.decision} ${l.code ?? ''}, not the refusal with the approval that was given`)
         }
-        // A client that waits as long gets its answer, and three requests that never went out took nothing from a quota of two.
+        // The same with more on the connection than the one request: the next one, sent before the answer to this one,
+        // and an earlier answer the client has not read yet when it closes its side.
+        const next = `GET /.well-known/stand-in HTTP/1.1\r\nHost: ${hostname}:${port}\r\n\r\n`
+        const l = await left('POST', s => s.destroy(), next)
+        check(up.seen.length === 0 && l.code === 'approval-timeout', 'the client sent its next request and closed its connection while the card was open, and the approved write went out')
+        const queue = await E.handle('QUEUE_KEY'), n = last().n
+        up.clear(); approver.cards = []
+        approver.answer = async c => { await wait(300); return { body: { decision: 'allow', digest: c.digest } } }
+        const s = connect(Number(port), hostname), ask = (method, path, rest) => `${method} /queue.example.com${path} HTTP/1.1\r\nHost: ${hostname}:${port}\r\nAuthorization: Bearer ${queue}\r\n${rest}`
+        s.on('error', () => {})
+        s.write(ask('GET', '/large', '\r\n'))
+        await new Promise(r => { s.once('readable', r); s.once('close', r) })
+        await wait(300)
+        s.end(ask('POST', '/pay', 'Content-Length: 1\r\n\r\n1'))
+        await wait(1000)
+        s.resume()
+        for (let i = 0; i < 100 && !(last().n >= n + 2); i++) await wait(100)
+        await wait(200)
+        s.destroy()
+        check(up.seen.length === 1 && last().n === n + 2 && last().code === 'approval-timeout', `the client closed its side of the connection with an earlier answer unread, and the approved write ${up.seen.length > 1 ? 'went out' : 'was not refused for it'}`)
+        // A client that waits as long gets its answer, and four requests that never went out took nothing from a quota of two.
         const stay = body => { up.clear(); approver.cards = []; approver.answer = async c => { await wait(300); return { body: { decision: 'allow', digest: c.digest } } }; return E.call('POST', '/gone.example.com/pay', { headers: bearer(handle), body }) }
         const one = await stay('1')
         check(one.status === 200 && up.seen.length === 1 && approver.cards.length === 1, `a client that waited: got ${one.status} ${one.refusal ?? ''}, ${up.seen.length} sent`)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,9 +45,17 @@ func TestHungUp(t *testing.T) {
 	if _, err := io.ReadFull(br, got); err != nil || string(got) != "GET /next" {
 		t.Fatalf("the next request was lost: %q %v", got, err)
 	}
+	io.WriteString(c, "GET /next")
 	c.CloseWrite()
 	time.Sleep(20 * time.Millisecond)
 	if !hungUp(s, br) {
-		t.Fatal("a client that closed its side does not count as gone")
+		t.Fatal("a client that sent its next request and closed its side does not count as gone")
+	}
+	c2, s2 := pair()
+	defer c2.Close()
+	defer s2.Close()
+	io.WriteString(c2, strings.Repeat("x", 100))
+	if br := bufio.NewReaderSize(s2, 64); !hungUp(s2, br) {
+		t.Fatal("a client that sent more than is read ahead counts as waiting, though it may have left")
 	}
 }
