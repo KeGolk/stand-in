@@ -1559,17 +1559,19 @@ export function cases(ctx) {
         up.clear(); approver.cards = []
         approver.answer = async c => { await wait(300); return { body: { decision: 'allow', digest: c.digest } } }
         const s = connect(Number(port), hostname), ask = (method, path, rest) => `${method} /queue.example.com${path} HTTP/1.1\r\nHost: ${hostname}:${port}\r\nAuthorization: Bearer ${queue}\r\n${rest}`
-        s.on('error', () => {})
+        let idle = 0, over = false
+        s.on('error', () => {}); s.once('close', () => { over = true })
         s.write(ask('GET', '/large', '\r\n'))
         await new Promise(r => { s.once('readable', r); s.once('close', r) })
         await wait(300)
         s.end(ask('POST', '/pay', 'Content-Length: 1\r\n\r\n1'))
         await wait(1000)
         s.resume()
-        for (let i = 0; i < 100 && !(last().n >= n + 2); i++) await wait(100)
+        // A swap point that closes the connection after an answer never sees the second request, so no card opens for it.
+        for (let i = 0; i < 100 && last().n < n + 2 && idle < 10; i++) { await wait(100); if (over && !approver.cards.length) idle++ }
         await wait(200)
         s.destroy()
-        check(up.seen.length === 1 && last().n === n + 2 && last().code === 'approval-timeout', `the client closed its side of the connection with an earlier answer unread, and the approved write ${up.seen.length > 1 ? 'went out' : 'was not refused for it'}`)
+        check(up.seen.length === 1 && (approver.cards.length ? last().n === n + 2 && last().code === 'approval-timeout' : last().n === n + 1), `the client closed its side of the connection with an earlier answer unread, and the approved write ${up.seen.length > 1 ? 'went out' : 'was not refused for it'}`)
         // A client that waits as long gets its answer, and four requests that never went out took nothing from a quota of two.
         const stay = body => { up.clear(); approver.cards = []; approver.answer = async c => { await wait(300); return { body: { decision: 'allow', digest: c.digest } } }; return E.call('POST', '/gone.example.com/pay', { headers: bearer(handle), body }) }
         const one = await stay('1')
