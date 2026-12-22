@@ -1,10 +1,10 @@
 # Roadmap
 
-Where Stand-in stands on 2026-12-21 (version 1.0.1) and what comes next, in order. Items marked **Ivan** wait for his decision; the rest can go ahead, each through the usual loop (fails first, both implementations, mutant, `./check.sh`, review log).
+Where Stand-in stands on 2026-12-22 (version 1.0.1) and what comes next, in order. Items marked **Ivan** wait for his decision; the rest can go ahead, each through the usual loop (fails first, both implementations, mutant, `./check.sh`, review log).
 
 ## Where it stands
 
-- Version 1.0.0 frozen and public (2026-12-11). Every condition in SPEC section 0 is met: both implementations conform (HTTP 60/60, MCP 8/8, run binding 10/10), 0 differences in differential fuzzing, every mutant caught (160 on main), leak check clean with its positive control, Hushporter's gate passes.
+- Version 1.0.0 frozen and public (2026-12-11). Every condition in SPEC section 0 is met: both implementations conform (HTTP 62/62, MCP 8/8, run binding 10/10), 0 differences in differential fuzzing, every mutant caught (184 on main), leak check clean with its positive control, Hushporter's gate passes.
 - Version 1.0.1, a security release, published 2026-12-18.
 - Own public repository at `KeGolk/stand-in`, Apache-2.0, full history from Hushporter's `protocol/`.
 - Research up to 2026-12-08 (SPEC section 2): nothing
@@ -37,7 +37,7 @@ Where Stand-in stands on 2026-12-21 (version 1.0.1) and what comes next, in orde
 
 ## Waiting for Ivan, nothing to do before
 
-- **Release 1.0.2.** Main holds security fixes for the reference since 2026-12-21 (`CHANGELOG.md`, Unreleased).
+- **Release 1.0.2.** Main holds security fixes for both implementations since 2026-12-22 (`CHANGELOG.md`, Unreleased).
 - Done 2026-12-11: public repository, `v1.0.0` tag, release binaries of the Go swap point.
 - Decided 2026-12-14 (Ivan): the 1.0.0 archives stay as published; the next release is made with
   `node tools/package.mjs --version X.Y.Z --out DIR`, which writes clean archives and `SHA256SUMS` (added 2026-12-15).

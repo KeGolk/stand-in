@@ -2,7 +2,25 @@
 
 ## Unreleased
 
-Security fixes in the method-override check (SPEC 7.4 step 7; details in 16.15, 2026-12-21). The wire format is unchanged.
+Security fixes (details in SPEC 16.15, 2026-12-21 and 2026-12-22). The wire format is unchanged; receipts gain the
+optional member `proof` and the line `statement`.
+
+Approvals and restarts (SPEC 5.5, 8 and 9), both implementations:
+
+- After an approval card is answered, the swap point checks again that the grant is not revoked or run out, that the
+  handle and the key still hold, and that the hours have not ended. Before, a request approved after one of these had
+  changed was still sent.
+- A restart no longer forgets revoked links, the custodian's device list, or approvals and proofs already used. They
+  are read back from the receipt log. A custodian statement is on disk before it counts; one that cannot be written is
+  answered 503 `audit-failed` and can be sent again.
+- A device list also ends the reads that a removed device had approved for later.
+- An approver's answer is only `allow` or `deny`, with whole numbers in `remember` and `uses`; a custodian statement
+  with a claim or a device member it cannot have is refused.
+- A SigV4 request is signed for the time it is sent, and a signed approval is judged by the time it arrives, so a
+  person may take longer than two minutes (the reference refused that).
+- New conformance cases C48 and C49, and rows in C11, C16 and C18.
+
+Method override (SPEC 7.4 step 7) and the scrub:
 
 - The reference (`poc/`) could be stopped for everyone it serves by one request: a 4 KB body of `name*` and spaces, sent
   with a valid handle, held it for 28 seconds, and the time grew with the cube of the length. `standin-go`, the binary in
@@ -15,7 +33,7 @@ Security fixes in the method-override check (SPEC 7.4 step 7; details in 16.15, 
 - A stream that arrived a few bytes at a time could let the last one to three characters of a new OpenAI service account or
   admin key out after its `[credential]` mark, in both implementations. The swapped value itself was not affected.
 - `standin-go` no longer slows down on a long response of escaped NULs that arrives in small pieces (6 MiB of `%00` in 4 KB
-  pieces: 7.6 seconds, now 0.2).
+  pieces: 7.6 seconds, now 0.2; with a letter in front, 5.5 and now 1.1).
 - New conformance rows in C6, C6e and C32. An implementation that passed the suite before may fail them.
 - SPEC 7.7 states the refusal of addresses that are not public, checked on the address the connection uses. 1.0.1 did
   this already.

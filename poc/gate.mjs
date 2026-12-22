@@ -5,7 +5,7 @@ import { inflateRawSync, crc32 } from 'node:zlib'
 import { find, mint } from './handle.mjs'
 import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
 import { ProofChecker, fieldText, trimEnds } from './dpop.mjs'
-import { verifyJWS, newKey, thumbprint } from './jose.mjs'
+import { verifyJWS, peekJWS, publicKey, newKey } from './jose.mjs'
 import { Scrubber, FIELD_NAME } from './scrub.mjs'
 import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
 import { Minter, mintPolicy } from './mint.mjs'
@@ -15,7 +15,7 @@ export const REFUSALS = {
   'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
   'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
   'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
-  'upstream': 502, 'too-large': 413, 'bad-request': 400,
+  'upstream': 502, 'too-large': 413, 'bad-request': 400, 'bad-statement': 400,
   // 7.4: a swap point whose values sit behind the device's lock; the reference has no such lock and never sends it.
   'locked': 423,
 }
@@ -323,11 +323,19 @@ export class Gate {
       }
       this.rotate(k.name)
     }
-    // A key's quota counts what was sent before a restart (section 9): one for each `forward` receipt with its name in
-    // the log, which the receipts checked against their chain (and head) when they opened it.
+    // What a swap point was told and has used outlives a restart (section 9). The log holds it, and the receipts
+    // checked the log against its chain (and head) when they opened it.
+    const started = this.clock().getTime() / 1000
     for (const e of receipts?.entries?.() ?? []) {
+      // One against the key's quota for each `forward` receipt with its name.
       const k = e.decision === 'forward' && this.#keys.get(e.name)
       if (k?.limits?.quota > 0) this.#sent.set(e.name, { n: (this.#sent.get(e.name)?.n ?? 0) + 1, until: Infinity })
+      // The custodian's statements, taken again in their order; one that is not by this custodian, or not for this
+      // swap point, does not count.
+      if (e.decision === 'statement') { let s = null; try { s = this.#readStatement(e.statement) } catch { /* another custodian's */ } if (s) this.#take(s) }
+      // Approvals and proofs that could still be fresh are used up.
+      if (typeof e.approval === 'string') { let c = {}; try { c = peekJWS(e.approval).claims } catch { /* not one: nothing to use up */ } if (c.exp > started) this.#approvals.set(c.jti, started * 1000) }
+      if (typeof e.proof === 'string') { const at = Math.min(Date.parse(e.ts) / 1000, started); if (started - at <= this.proofs.remember) this.proofs.used(e.proof, at) }
     }
     this.scrubber = new Scrubber(this.secrets())
     // Signs receipt exports (section 9.1). On a Mac this key would live in the keychain next to the values.
@@ -336,27 +344,44 @@ export class Gate {
 
   // Custodian statements (section 5.5): signed by the trust anchor, for this swap point, fresh, each type's `seq`
   // higher than the last one taken. A revocation list adds to the revoked set; a device list replaces the approver
-  // keys. Returns the type taken; throws the reason otherwise.
+  // keys. The statement is a line of the log, on the disk, before it counts, so a restart finds it there. Returns the
+  // type taken; throws the reason otherwise, with `code` when it is not the statement's fault.
   statement(jws) {
+    const s = this.#readStatement(jws)
+    const now = this.clock().getTime() / 1000
+    if (!(Math.abs(now - s.iat) <= 300)) throw new Error('statement is stale')
+    if (s.seq <= (this.#seq[s.typ] ?? -Infinity)) throw new Error('statement is older than one already taken')
+    try { this.receipts.write({ decision: 'statement', statement: jws }, { sync: true }) } catch { throw Object.assign(new Error('the statement could not be written down, so it was not taken; send it again'), { code: 'audit-failed' }) }
+    this.#take(s)
+    return s.typ
+  }
+
+  // Everything about a statement but its time and its place in the order. Closed world: a claim or a device member
+  // this does not know refuses it (section 13).
+  #readStatement(jws) {
     if (!this.anchor) throw new Error('this swap point has no custodian')
     const { header, claims } = verifyJWS(jws, this.anchor.jwk)
-    const now = this.clock().getTime() / 1000
-    if (!['sti-revocation+jwt', 'sti-devices+jwt'].includes(header.typ)) throw new Error('not a custodian statement')
+    const member = { 'sti-revocation+jwt': 'revoked', 'sti-devices+jwt': 'devices' }[header.typ]
+    if (!member) throw new Error('not a custodian statement')
     if (claims.iss !== this.anchor.id || claims.aud !== this.audience) throw new Error('statement is for another swap point')
-    if (!(Math.abs(now - claims.iat) <= 300)) throw new Error('statement is stale')
-    if (!Number.isInteger(claims.seq) || claims.seq <= (this.#seq[header.typ] ?? -1)) throw new Error('statement is older than one already taken')
-    if (header.typ === 'sti-revocation+jwt') {
-      if (!Array.isArray(claims.revoked) || claims.revoked.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti')
-      for (const j of claims.revoked) this.#revoked.add(j)
-    } else {
-      if (!Array.isArray(claims.devices)) throw new Error('devices is a list')
-      const keys = claims.devices.map(d => { if (!d?.jwk) throw new Error('a device needs a jwk'); return d.jwk })
-      keys.forEach(thumbprint)   // each must be a P-256 public key
-      this.approverKeys = keys
-      this.signedOnly = true
+    if (Object.keys(claims).some(c => !['iss', 'aud', 'iat', 'seq', member].includes(c))) throw new Error('a statement with a claim it cannot have')
+    if (!Number.isInteger(claims.iat) || !Number.isInteger(claims.seq)) throw new Error('iat and seq are whole numbers')
+    const list = claims[member]
+    if (!Array.isArray(list)) throw new Error(`${member} is a list`)
+    if (member === 'revoked') { if (list.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti') }
+    else for (const d of list) {
+      if (typeof d?.name !== 'string' || Object.keys(d).some(m => m !== 'name' && m !== 'jwk')) throw new Error('a device is a name and a jwk')
+      publicKey(d.jwk)   // a point on P-256
     }
-    this.#seq[header.typ] = claims.seq
-    return header.typ
+    return { typ: header.typ, iat: claims.iat, seq: claims.seq, [member]: list }
+  }
+
+  // Puts a statement into force. A device list also forgets the remembered approvals: the device that gave one may be the
+  // one taken away.
+  #take({ typ, seq, revoked, devices }) {
+    for (const j of revoked ?? []) this.#revoked.add(j)
+    if (devices) { this.approverKeys = devices.map(d => d.jwk); this.signedOnly = true; this.#remembered.clear() }
+    this.#seq[typ] = seq
   }
 
   // A new handle for `name`; the old one stops working at once. Returns the new handle.
@@ -445,14 +470,14 @@ export class Gate {
       let v
       try { v = verifyJWS(jws, jwk) } catch { continue }
       const c = v.claims
-      if (v.header.typ !== 'sti-approval+jwt') return 'not an approval'
+      if (v.header.typ !== 'sti-approval+jwt' || !['allow', 'deny'].includes(c.decision)) return 'not an approval'
       if (c.aud !== this.audience) return 'the approval is for another swap point'
-      if (!(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
+      if (!Number.isInteger(c.iat) || !Number.isInteger(c.exp) || !(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
       // Oldest first, by insertion: stop at the first one still fresh instead of walking them all.
       for (const [j, t] of this.#approvals) { if (now - t <= 600_000) break; this.#approvals.delete(j) }
-      if (typeof c.jti !== 'string' || this.#approvals.has(c.jti)) return 'the approval was already used'
+      if (typeof c.jti !== 'string' || !c.jti || this.#approvals.has(c.jti)) return 'the approval was already used'
       this.#approvals.set(c.jti, now)
-      return { decision: c.decision, digest: c.digest, remember: c.remember ?? 0, uses: c.uses, jws }
+      return { decision: c.decision, digest: c.digest, remember: c.remember, uses: c.uses }
     }
     return 'the approval is not signed by a device of the user'
   }
@@ -481,26 +506,47 @@ export class Gate {
     for (const [d, r] of this.#remembered) if (!(r.until > now) || !(r.uses > 0)) this.#remembered.delete(d)
   }
 
-  // Asks the approver about one card. Returns a refusal, or null when the user approved this digest.
-  async #ask(card, digest, method, now, ctx, alwaysAsk) {
-    let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
-    if ((this.signedOnly || this.approverKeys.length) && answer?.decision !== 'timeout') {
-      const signed = this.#signedApproval(answer?.jws, now)
+  // Asks the approver about one card. Returns a refusal, or null when the user approved this digest. The answer can
+  // take minutes, so it is judged by the clock at the time it comes.
+  async #ask(card, digest, method, ctx, alwaysAsk) {
+    let answer = this.approver ? await this.approver({ ...card, digest }) : null
+    const now = this.clock().getTime()
+    if (!answer) return this.#refuse('approval-timeout', 'no answer from the user', ctx)
+    if (this.signedOnly || this.approverKeys.length) {
+      const signed = this.#signedApproval(answer.jws, now)
       if (typeof signed === 'string') return this.#refuse('approval-denied', signed, ctx)
+      // On the receipt whatever it says: its jti is used up, and a restart reads that from the log (section 9).
+      ctx.approval = answer.jws
       answer = signed
     }
-    if (answer?.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
-    if (answer?.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
+    if (answer.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
+    if (answer.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
     if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
     // Section 8.2: an unsigned answer may name the pass (16 lowercase hex digits) that gave it. A pass never approves
     // an "always ask" key, and its answer is never remembered, so a pass revoked at the approver stops the next request.
     // No answer for an "always ask" key is remembered either.
-    const pass = !answer.jws && typeof answer.pass === 'string' && /^[0-9a-f]{16}$/.test(answer.pass) ? answer.pass : undefined
+    const pass = typeof answer.pass === 'string' && /^[0-9a-f]{16}$/.test(answer.pass) ? answer.pass : undefined
     if (pass && alwaysAsk) return this.#refuse('approval-denied', 'a pass cannot approve a key marked always ask', ctx)
     if (pass) ctx.pass = pass
-    // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
-    if (answer.jws) ctx.approval = answer.jws
-    if (SAFE.has(method) && answer.remember > 0 && !pass && !alwaysAsk) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+    ctx.approved = digest
+    // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most; an answer
+    // whose `remember` or `uses` is not a whole number is not remembered.
+    const { remember, uses = 20 } = answer
+    if (SAFE.has(method) && Number.isInteger(remember) && remember > 0 && Number.isInteger(uses) && !pass && !alwaysAsk) this.#remembered.set(digest, { until: now + Math.min(remember, 3600) * 1000, uses: Math.min(uses, 20) - 1 })
+    return null
+  }
+
+  // What can change while a card is open, looked at again when the answer is in and before the receipt (section 8): the
+  // request goes out under what is in force then (G10). The proof was fresh and used when the request came, and the
+  // limits have counted it, so neither is asked twice. Returns a refusal, or null.
+  #changed(handle, h, k, leaf, budgets, ctx) {
+    const at = this.clock(), now = at.getTime() / 1000
+    if (leaf?.links.some(l => this.#revoked.has(l.jti))) return this.#refuse('consumer-proof', 'the grant was revoked while the card was open', ctx)
+    if (leaf && !(leaf.until > now)) return this.#refuse('consumer-proof', 'the grant ran out while the card was open', ctx)
+    if (h.exp && now >= h.exp) return this.#refuse('expired', `this handle for ${k.name} expired while the card was open; read the manifest again`, ctx)
+    if (this.#handles.get(handle) !== h) return this.#refuse('unknown-handle', 'the handle was rotated while the card was open', ctx)
+    if (k.exp && now >= k.exp) return this.#refuse('expired', `${k.name} expired while the card was open`, ctx)
+    for (const [lim] of budgets) if (lim.hours && !withinHours(lim.hours, at, lim.tz)) return this.#refuse('outside-hours', `${k.name} only between ${lim.hours} ${lim.tz ?? 'local time'}`, ctx)
     return null
   }
 
@@ -558,7 +604,7 @@ export class Gate {
         leaf = this.#verified(req.remote.grant, now / 1000)
         // The URL the proof must name is the gate's own, built from what it checked, never one the caller passes.
         const contentType = req.headers.find(([h]) => h.toLowerCase() === 'content-type')?.[1] ?? ''
-        this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, contentType, now: now / 1000 })
+        ctx.proof = this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, contentType, now: now / 1000 })
       } catch (e) { return this.#refuse('consumer-proof', e.message, ctx) }
       ctx.consumer = `grant:${leaf.sub}:${leaf.jti}`
     }
@@ -662,7 +708,7 @@ export class Gate {
         if (this.#pending.has(slot)) { this.#refund(budgets, now); return this.#refuse('approval-timeout', `a card for ${name} is already waiting for the user`, ctx) }
         this.#pending.add(slot)
         let refused
-        try { refused = await this.#ask(card, digest, method, now, ctx, k.always_ask === true) } finally { this.#pending.delete(slot) }
+        try { refused = await this.#ask(card, digest, method, ctx, k.always_ask === true) ?? this.#changed(p.handle, h, k, leaf, budgets, ctx) } finally { this.#pending.delete(slot) }
         if (refused) { this.#refund(budgets, now); return refused }
       }
       ctx.approved = digest
@@ -684,7 +730,7 @@ export class Gate {
       const drop = new Set(['authorization', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'])
       const hs = kept.filter(([h]) => !drop.has(h.toLowerCase()))
       if (service === 's3' || kept.some(([h]) => h.toLowerCase() === 'x-amz-content-sha256')) hs.push(['X-Amz-Content-SHA256', sha(body)])
-      const when = amzDate(at)
+      const when = amzDate(this.clock())   // now: a card may have been open for minutes
       hs.push(['X-Amz-Date', when])
       const sign = hs.map(([h]) => h.toLowerCase()).filter(l => l.startsWith('x-amz-') || l === 'content-type' || l === 'content-md5')
       hs.push(['Authorization', signV4({ method, host: new URL(origin).host, target: req.path, headers: hs, body, accessKeyId: k.accessKeyId, secret: k.value, region, service, amzDate: when, sign })])

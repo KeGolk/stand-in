@@ -126,7 +126,8 @@ func (sp *SwapPoint) closeReceipts() {
 // line must hold its chain (its prev and n), and the head, when the config
 // gives one, must match: a log that does not verify stops the start, since
 // the key quotas rebuilt from it here could otherwise be reset by deleting
-// lines. Each forward receipt counts one against its key's quota.
+// lines. What a swap point was told and has used is in it and outlives a
+// restart (section 9): see recall.
 func (sp *SwapPoint) openReceipts() error {
 	f, err := os.OpenFile(sp.cfg.ReceiptsPath, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0600)
 	if err != nil {
@@ -144,19 +145,12 @@ func (sp *SwapPoint) openReceipts() error {
 		if len(line) > 0 {
 			l := bytes.TrimSuffix(line, []byte("\n"))
 			if len(l) > 0 {
-				var e struct {
-					N        *int64 `json:"n"`
-					Prev     string `json:"prev"`
-					Decision string `json:"decision"`
-					Name     string `json:"name"`
-				}
+				var e logLine
 				if json.Unmarshal(l, &e) != nil || e.Prev != sp.rprev || (e.N != nil && *e.N != sp.rn) {
 					f.Close()
 					return fmt.Errorf("the receipt log does not verify at line %d", sp.rn)
 				}
-				if k := sp.keys[e.Name]; e.Decision == "forward" && k != nil && k.Policy.Quota >= 0 {
-					sp.budget("key:"+e.Name, 0).used++
-				}
+				sp.recall(&e)
 				sp.roffs = append(sp.roffs, off)
 				sp.rprev = hmacHex(sp.cfg.ReceiptKey, l)
 				sp.rn++
@@ -173,6 +167,51 @@ func (sp *SwapPoint) openReceipts() error {
 	}
 	sp.rf, sp.rfi, sp.rsize = f, fi, off
 	return nil
+}
+
+// logLine is what a start reads of a receipt line.
+type logLine struct {
+	N         *int64 `json:"n"`
+	TS        string `json:"ts"`
+	Prev      string `json:"prev"`
+	Decision  string `json:"decision"`
+	Name      string `json:"name"`
+	Statement string `json:"statement"`
+	Approval  string `json:"approval"`
+	Proof     string `json:"proof"`
+}
+
+// recall takes from one line of the log what outlives a restart: one against
+// the key's quota for a forward, a statement the custodian made, and an
+// approval or a proof that could still be fresh, which is used up.
+func (sp *SwapPoint) recall(e *logLine) {
+	if k := sp.keys[e.Name]; e.Decision == "forward" && k != nil && k.Policy.Quota >= 0 {
+		sp.budget("key:"+e.Name, 0).used++
+	}
+	if sp.proofs == nil {
+		return // the run binding: no custodian, no approvals, no proofs
+	}
+	if e.Decision == "statement" {
+		// One that is not by this custodian, or not for this swap point, does
+		// not count.
+		if st, err := sp.readStatement(e.Statement); err == nil {
+			sp.take(st)
+		}
+	}
+	now := sp.now()
+	if e.Approval != "" {
+		if j, err := parseJWS(e.Approval); err == nil {
+			jti, _ := asStr(j.claims["jti"])
+			if exp, ok := asInt(j.claims["exp"]); ok && jti != "" && exp > now {
+				sp.useApprovalJTI(jti, exp, now)
+			}
+		}
+	}
+	if e.Proof != "" {
+		if at, err := time.Parse(time.RFC3339, e.TS); err == nil && at.Unix() > now-300 {
+			sp.proofs.use(e.Proof, min(at.Unix(), now))
+		}
+	}
 }
 
 func (sp *SwapPoint) nowMs() int64 { return time.Now().UnixMilli() + sp.offsetMs.Load() }
@@ -403,121 +442,126 @@ func writeRefusal(bw *bufio.Writer, req *Request, r *refusal) {
 	writeFull(bw, req, st, h, problem(r.code, st, r.detail))
 }
 
-// statement takes a custodian statement (section 5.5).
+// stmt is a custodian statement (section 5.5) by this custodian, for this swap
+// point, with nothing in it this does not know.
+type stmt struct {
+	typ      string
+	iat, seq int64
+	revoked  []string
+	devices  []*pubKey
+}
+
+// readStatement checks everything about a statement but its time and its place
+// in the order. Closed world: a claim or a device member it does not know
+// refuses it (section 13).
+func (sp *SwapPoint) readStatement(tok string) (*stmt, error) {
+	j, err := parseJWS(tok)
+	if err != nil || sp.cfg.Custodian == nil {
+		return nil, errors.New("not an ES256 compact JWS, or no trust anchor")
+	}
+	if !j.verify(sp.cfg.Custodian) {
+		return nil, errors.New("not signed by the trust anchor")
+	}
+	member := map[string]string{"sti-revocation+jwt": "revoked", "sti-devices+jwt": "devices"}[j.typ()]
+	if member == "" {
+		return nil, errors.New("unknown statement type")
+	}
+	c := j.claims
+	for k := range c {
+		if k != "iss" && k != "aud" && k != "iat" && k != "seq" && k != member {
+			return nil, errors.New("unknown claim " + k)
+		}
+	}
+	if s, _ := asStr(c["iss"]); s != sp.cfg.CustodianID {
+		return nil, errors.New("iss is not the custodian")
+	}
+	if s, _ := asStr(c["aud"]); s != sp.cfg.Audience {
+		return nil, errors.New("aud is not this swap point")
+	}
+	st := &stmt{typ: j.typ()}
+	var ok1, ok2 bool
+	st.iat, ok1 = asInt(c["iat"])
+	st.seq, ok2 = asInt(c["seq"])
+	if !ok1 || !ok2 {
+		return nil, errors.New("iat and seq are whole numbers")
+	}
+	if member == "revoked" {
+		l, ok := asStrList(c["revoked"])
+		if !ok {
+			return nil, errors.New("revoked is not a list of strings")
+		}
+		st.revoked = l
+		return st, nil
+	}
+	a, ok := c["devices"].([]any)
+	if !ok {
+		return nil, errors.New("devices is not a list")
+	}
+	for _, x := range a {
+		m, ok := x.(map[string]any)
+		if !ok {
+			return nil, errors.New("a device is not an object")
+		}
+		for k := range m {
+			if k != "name" && k != "jwk" {
+				return nil, errors.New("unknown device member " + k)
+			}
+		}
+		if _, ok := asStr(m["name"]); !ok {
+			return nil, errors.New("a device has no name")
+		}
+		pk, err := parseJWK(m["jwk"])
+		if err != nil {
+			return nil, errors.New("a device key is not a P-256 public key")
+		}
+		st.devices = append(st.devices, pk)
+	}
+	return st, nil
+}
+
+// take puts a statement into force. A device list also forgets the remembered
+// approvals: the device that gave one may be the one taken away. Caller holds
+// mu (or is the constructor).
+func (sp *SwapPoint) take(st *stmt) {
+	for _, x := range st.revoked {
+		sp.revoked[x] = true
+	}
+	if st.typ == "sti-devices+jwt" {
+		sp.devices = st.devices
+		sp.hadDevices = true
+		clear(sp.remember)
+	}
+	sp.stmtSeq[st.typ] = st.seq
+}
+
+// statement takes a custodian statement (section 5.5). It is a line of the
+// log, on the disk, before it counts, so a restart finds it there.
 func (sp *SwapPoint) statement(req *Request, bw *bufio.Writer) {
 	bad := func(why string) {
 		writeRefusal(bw, req, &refusal{code: "bad-statement", detail: why})
 	}
-	body := strings.TrimSpace(string(req.Body))
-	if strings.HasPrefix(body, "{") {
-		m, err := parseObj([]byte(body))
-		if err != nil {
-			bad("the body is neither a compact JWS nor a JSON object holding one")
-			return
-		}
-		s, _ := asStr(m["jws"])
-		if s == "" {
-			s, _ = asStr(m["statement"])
-		}
-		body = s
-	}
-	j, err := parseJWS(body)
-	if err != nil || sp.cfg.Custodian == nil {
-		bad("not an ES256 compact JWS, or no trust anchor")
-		return
-	}
-	if !j.verify(sp.cfg.Custodian) {
-		bad("not signed by the trust anchor")
-		return
-	}
-	typ := j.typ()
-	var member string
-	switch typ {
-	case "sti-revocation+jwt":
-		member = "revoked"
-	case "sti-devices+jwt":
-		member = "devices"
-	default:
-		bad("unknown statement type")
-		return
-	}
-	c := j.claims
-	for k := range c {
-		if k != "iss" && k != "aud" && k != "iat" && k != "seq" && k != member && k != "exp" && k != "jti" {
-			bad("unknown claim " + k)
-			return
-		}
-	}
-	if s, _ := asStr(c["iss"]); s != sp.cfg.CustodianID {
-		bad("iss is not the custodian")
-		return
-	}
-	if s, _ := asStr(c["aud"]); s != sp.cfg.Audience {
-		bad("aud is not this swap point")
+	tok := strings.TrimSpace(string(req.Body))
+	st, err := sp.readStatement(tok)
+	if err != nil {
+		bad(err.Error())
 		return
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	now := sp.now()
-	iat, ok := asInt(c["iat"])
-	if !ok || iat > now+300 || iat < now-300 {
+	if now := sp.now(); st.iat > now+300 || st.iat < now-300 {
 		bad("iat is not within 300 seconds")
 		return
 	}
-	seq, ok := asInt(c["seq"])
-	if !ok {
-		bad("seq is not an integer")
-		return
-	}
-	if last, had := sp.stmtSeq[typ]; had && seq <= last {
+	if last, had := sp.stmtSeq[st.typ]; had && st.seq <= last {
 		bad("seq is not above the last one taken")
 		return
 	}
-	switch member {
-	case "revoked":
-		l, ok := asStrList(c["revoked"])
-		if !ok {
-			bad("revoked is not a list of strings")
-			return
-		}
-		for _, x := range l {
-			sp.revoked[x] = true
-		}
-	case "devices":
-		a, ok := c["devices"].([]any)
-		if !ok {
-			bad("devices is not a list")
-			return
-		}
-		var keys []*pubKey
-		for _, x := range a {
-			m, ok := x.(map[string]any)
-			if !ok {
-				bad("a device is not an object")
-				return
-			}
-			for k := range m {
-				if k != "name" && k != "jwk" {
-					bad("unknown device member " + k)
-					return
-				}
-			}
-			if _, ok := asStr(m["name"]); !ok {
-				bad("a device has no name")
-				return
-			}
-			pk, err := parseJWK(m["jwk"])
-			if err != nil {
-				bad("a device key is not a P-256 public key")
-				return
-			}
-			keys = append(keys, pk)
-		}
-		sp.devices = keys
-		sp.hadDevices = true
+	if err := sp.appendLine(true, func(o *jobj) { o.str("decision", "statement").str("statement", tok) }); err != nil {
+		writeRefusal(bw, req, refuse("audit-failed", "the statement could not be written down, so it was not taken; send it again"))
+		return
 	}
-	sp.stmtSeq[typ] = seq
-	jsonResp(bw, req, 200, newObj().str("taken", typ).bytes())
+	sp.take(st)
+	jsonResp(bw, req, 200, newObj().str("taken", st.typ).bytes())
 }
 
 // control serves the /.sti-test/ routes (section 11.1).
@@ -589,6 +633,7 @@ func (sp *SwapPoint) control(req *Request, bw *bufio.Writer, name string) {
 type rcpt struct {
 	method, host, path, consumer, name string
 	bodySHA, approved, approval, pass  string
+	proof                              string // the mark of the proof taken
 	bodyHandles                        int
 	n                                  int64 // set when written
 }
@@ -607,37 +652,52 @@ func (sp *SwapPoint) cleanStr(s string) string {
 }
 
 func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
+	return sp.writeLine(func(o *jobj) {
+		r.n = sp.rn
+		o.str("method", sp.cleanStr(r.method)).str("host", sp.cleanStr(r.host)).str("path", sp.cleanStr(r.path))
+		if r.consumer != "" {
+			o.str("consumer", sp.cleanStr(r.consumer))
+		}
+		if r.proof != "" {
+			o.str("proof", r.proof)
+		}
+		if r.name != "" {
+			o.str("name", r.name)
+		}
+		if code == "" {
+			o.str("decision", "forward")
+		} else {
+			o.str("decision", "refuse").str("code", code)
+		}
+		o.str("exposure", "E0").str("body_sha256", r.bodySHA)
+		if code == "" && r.bodyHandles > 0 {
+			o.num("body_handles", int64(r.bodyHandles))
+		}
+		if r.approved != "" {
+			o.str("approved", r.approved)
+		}
+		if r.approval != "" {
+			o.str("approval", r.approval)
+		}
+		if r.pass != "" {
+			o.str("pass", r.pass)
+		}
+	})
+}
+
+// writeLine appends one receipt line: v, n and ts, what fill adds, and the
+// link to the line before. fill runs with the log locked, sp.rn the line's n.
+func (sp *SwapPoint) writeLine(fill func(o *jobj)) error { return sp.appendLine(false, fill) }
+
+// appendLine is writeLine for a line that may have to reach the disk whatever
+// the log does for the others (a custodian's statement, section 5.5).
+func (sp *SwapPoint) appendLine(sync bool, fill func(o *jobj)) error {
 	sp.rmu.Lock()
 	defer sp.rmu.Unlock()
 	o := newObj().str("v", "sti1").num("n", sp.rn).
-		str("ts", time.UnixMilli(sp.nowMs()).UTC().Format("2006-01-02T15:04:05.000Z")).
-		str("method", sp.cleanStr(r.method)).str("host", sp.cleanStr(r.host)).str("path", sp.cleanStr(r.path))
-	if r.consumer != "" {
-		o.str("consumer", sp.cleanStr(r.consumer))
-	}
-	if r.name != "" {
-		o.str("name", r.name)
-	}
-	if code == "" {
-		o.str("decision", "forward")
-	} else {
-		o.str("decision", "refuse").str("code", code)
-	}
-	o.str("exposure", "E0").str("body_sha256", r.bodySHA)
-	if code == "" && r.bodyHandles > 0 {
-		o.num("body_handles", int64(r.bodyHandles))
-	}
-	if r.approved != "" {
-		o.str("approved", r.approved)
-	}
-	if r.approval != "" {
-		o.str("approval", r.approval)
-	}
-	if r.pass != "" {
-		o.str("pass", r.pass)
-	}
-	o.str("prev", sp.rprev)
-	line := o.bytes()
+		str("ts", time.UnixMilli(sp.nowMs()).UTC().Format("2006-01-02T15:04:05.000Z"))
+	fill(o)
+	line := o.str("prev", sp.rprev).bytes()
 	// The log must still be the file at the path: one that was moved or
 	// deleted would take receipts no one reads, so that is a failed write.
 	if fi, err := os.Stat(sp.cfg.ReceiptsPath); err != nil || !os.SameFile(fi, sp.rfi) {
@@ -648,7 +708,7 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 		return err
 	}
 	// A relay's receipts reach the disk before the request leaves (section 9).
-	if sp.cfg.Relay || sp.cfg.SyncReceipts {
+	if sync || sp.cfg.Relay || sp.cfg.SyncReceipts {
 		if err := sp.rf.Sync(); err != nil {
 			_ = sp.rf.Truncate(sp.rsize)
 			return err
@@ -657,7 +717,6 @@ func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
 	sp.roffs = append(sp.roffs, sp.rsize)
 	sp.rsize += int64(len(line)) + 1
 	sp.rprev = hmacHex(sp.cfg.ReceiptKey, line)
-	r.n = sp.rn
 	sp.rn++
 	return nil
 }
@@ -679,38 +738,15 @@ func (sp *SwapPoint) writeNotice(d *dec, fd found) {
 	if len(notices) == 0 {
 		return
 	}
-	sp.rmu.Lock()
-	defer sp.rmu.Unlock()
-	o := newObj().str("v", "sti1").num("n", sp.rn).
-		str("ts", time.UnixMilli(sp.nowMs()).UTC().Format("2006-01-02T15:04:05.000Z")).
-		str("decision", "notice").num("of", d.rn)
-	if d.key != nil {
-		o.str("name", d.key.Name)
-	} else {
-		o.raw("name", []byte("null"))
-	}
-	o.raw("notices", strArrayJSON(notices)).str("prev", sp.rprev)
-	line := o.bytes()
-	if sp.rf == nil {
-		return
-	}
-	if fi, err := os.Stat(sp.cfg.ReceiptsPath); err != nil || !os.SameFile(fi, sp.rfi) {
-		return
-	}
-	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
-		_ = sp.rf.Truncate(sp.rsize)
-		return
-	}
-	if sp.cfg.Relay || sp.cfg.SyncReceipts {
-		if err := sp.rf.Sync(); err != nil {
-			_ = sp.rf.Truncate(sp.rsize)
-			return
+	_ = sp.writeLine(func(o *jobj) {
+		o.str("decision", "notice").num("of", d.rn)
+		if d.key != nil {
+			o.str("name", d.key.Name)
+		} else {
+			o.raw("name", []byte("null"))
 		}
-	}
-	sp.roffs = append(sp.roffs, sp.rsize)
-	sp.rsize += int64(len(line)) + 1
-	sp.rprev = hmacHex(sp.cfg.ReceiptKey, line)
-	sp.rn++
+		o.raw("notices", strArrayJSON(notices))
+	})
 }
 
 // receiptLines reads lines from to to (both included) back from the log.

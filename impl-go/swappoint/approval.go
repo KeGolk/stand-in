@@ -103,9 +103,7 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
-	var allow bool
-	var remember, uses int64 = 0, 20
-	hasRemember := false
+	said := ans // what decides: the answer, or with device keys the signed claims
 	pass := ""
 	if sp.hadDevices {
 		tok, _ := asStr(ans["jws"])
@@ -127,6 +125,9 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 			return refuse("approval-denied", "the approval is not an sti-approval+jwt")
 		}
 		c := j.claims
+		if dec, _ := asStr(c["decision"]); dec != "allow" && dec != "deny" {
+			return refuse("approval-denied", "the signed approval does not say allow or deny")
+		}
 		aud, _ := asStr(c["aud"])
 		iat, ok1 := asInt(c["iat"])
 		exp, ok2 := asInt(c["exp"])
@@ -136,35 +137,30 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 			return refuse("approval-denied", "the signed approval is not valid here and now")
 		}
 		sp.useApprovalJTI(jti, exp, now)
-		dec, _ := asStr(c["decision"])
-		dg, _ := asStr(c["digest"])
-		allow = dec == "allow" && dg == digest
-		if r, ok := asInt(c["remember"]); ok {
-			remember, hasRemember = r, true
-		}
-		if u, ok := asInt(c["uses"]); ok {
-			uses = u
-		}
-		if allow {
-			d.approval = tok
-		}
-	} else {
-		dec, _ := asStr(ans["decision"])
-		dg, _ := asStr(ans["digest"])
-		allow = dec == "allow" && dg == digest
-		if r, ok := asInt(ans["remember"]); ok {
-			remember, hasRemember = r, true
-		}
-		if u, ok := asInt(ans["uses"]); ok {
-			uses = u
-		}
+		// On the receipt whatever it says: its jti is used up, and a restart
+		// reads that from the log (section 9).
+		d.approval = tok
+		said = c
+	} else if p, ok := asStr(ans["pass"]); ok && passIDRe.MatchString(p) {
 		// Section 8.2: an unsigned answer may name the pass that gave it.
-		if p, ok := asStr(ans["pass"]); ok && passIDRe.MatchString(p) {
-			pass = p
-		}
+		pass = p
 	}
-	if !allow {
+	switch dec, _ := asStr(said["decision"]); dec {
+	case "allow":
+	case "deny":
 		return refuse("approval-denied", "the approver said no")
+	default:
+		return refuse("approval-timeout", "the answer was neither allow nor deny")
+	}
+	if dg, _ := asStr(said["digest"]); dg != digest {
+		return refuse("approval-denied", "the approval was for another request")
+	}
+	// An answer whose remember or uses is not a whole number is not remembered.
+	remember, keep := asInt(said["remember"])
+	uses := int64(20)
+	if u, has := said["uses"]; has {
+		n, ok := asInt(u)
+		uses, keep = n, keep && ok
 	}
 	// A pass never approves an "always ask" key, and its answer is never
 	// remembered: a pass revoked at the approver stops the next request. No
@@ -174,7 +170,7 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 	}
 	d.approved = digest
 	d.pass = pass
-	if read && hasRemember && remember > 0 && pass == "" && !d.key.AlwaysAsk {
+	if read && keep && remember > 0 && pass == "" && !d.key.AlwaysAsk {
 		if remember > 3600 {
 			remember = 3600
 		}

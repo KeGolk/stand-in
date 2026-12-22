@@ -15,7 +15,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -564,33 +563,4 @@ func (sp *SwapPoint) tokenPost(mt *MintSite, hs []Header, body []byte) (int, []b
 // token endpoint's host, and the forward it is for.
 func (sp *SwapPoint) writeMintLine(of int64, name, host string) error {
 	return sp.writeLine(func(o *jobj) { o.str("decision", "mint").num("of", of).str("name", name).str("host", host) })
-}
-
-// writeLine appends one receipt line: v, n and ts, what fill adds, and the
-// link to the line before.
-func (sp *SwapPoint) writeLine(fill func(o *jobj)) error {
-	sp.rmu.Lock()
-	defer sp.rmu.Unlock()
-	o := newObj().str("v", "sti1").num("n", sp.rn).
-		str("ts", time.UnixMilli(sp.nowMs()).UTC().Format("2006-01-02T15:04:05.000Z"))
-	fill(o)
-	line := o.str("prev", sp.rprev).bytes()
-	if fi, err := os.Stat(sp.cfg.ReceiptsPath); err != nil || !os.SameFile(fi, sp.rfi) {
-		return errors.New("the receipts file is gone or was replaced")
-	}
-	if _, err := sp.rf.Write(append(line, '\n')); err != nil {
-		_ = sp.rf.Truncate(sp.rsize)
-		return err
-	}
-	if sp.cfg.Relay || sp.cfg.SyncReceipts {
-		if err := sp.rf.Sync(); err != nil {
-			_ = sp.rf.Truncate(sp.rsize)
-			return err
-		}
-	}
-	sp.roffs = append(sp.roffs, sp.rsize)
-	sp.rsize += int64(len(line)) + 1
-	sp.rprev = hmacHex(sp.cfg.ReceiptKey, line)
-	sp.rn++
-	return nil
 }

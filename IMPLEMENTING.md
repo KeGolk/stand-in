@@ -30,7 +30,8 @@ exchange using a loopback server and synthetic values. The wire example is in
    component. Send approval requests to the supplied approver.
 3. Implement the harness clock, rotation and receipt controls in the test
    build only. The suite restarts a swap point on the same receipt log and
-   checks that quotas survive the restart.
+   checks that quotas, custodian statements and used approvals and proofs
+   survive the restart.
 4. For the optional MCP binding, speak JSON-RPC on standard input and output.
    For the optional run binding, accept the appended
    `run NAME... -- PROGRAM [ARGS...]` arguments. Its child programs and working

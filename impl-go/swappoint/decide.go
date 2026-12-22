@@ -29,11 +29,14 @@ type dec struct {
 	qEnd        int
 	approved    string
 	approval    string
+	proof       string   // the mark of the DPoP proof taken (section 9)
 	pass        string   // section 8.2: the pass that gave the approval
 	charged     []charge // what step 8 took, given back when the request is not sent
 	chargeMs    int64
 	rn          int64 // the forward receipt's n, for the notice line after the response
 	atMs        int64 // when the decision was taken: a SigV4 signature's date
+	rec         *handleRec
+	hours       []*Detail // the key's policy and the details that limit the hours
 }
 
 type charge struct {
@@ -90,7 +93,7 @@ func wantsUpgrade(req *Request) bool {
 
 func (d *dec) receipt() *rcpt {
 	r := &rcpt{method: d.method, host: d.host, path: d.rest, consumer: d.consumer, bodySHA: d.bodySHA,
-		approved: d.approved, approval: d.approval, pass: d.pass, bodyHandles: d.bodyHandles}
+		approved: d.approved, approval: d.approval, proof: d.proof, pass: d.pass, bodyHandles: d.bodyHandles}
 	if d.key != nil {
 		r.name = d.key.Name
 	}
@@ -708,7 +711,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	// 4. Remote: the signatures first, without the lock.
 	grant, ng := req.get("STI-Grant")
-	var proofJTI string
+	var proofMark string
 	if ng > 0 || sp.cfg.Relay {
 		d.remote = true
 		d.consumer = "remote"
@@ -733,7 +736,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 			rqh:    sha256b64u([]byte(jsArray(req.Method, sp.cfg.publicPath+"/"+h+rest, d.bodySHA, latin1(fieldText(ct))))),
 		}
 		leaf := links[len(links)-1]
-		if proofJTI, err = checkProof(in, leaf, now); err != nil {
+		if proofMark, err = checkProof(in, leaf, now); err != nil {
 			debugf("proof: %v", err)
 			return 0, refuse("consumer-proof", "the DPoP proof does not verify")
 		}
@@ -753,9 +756,10 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 				return 0, refuse("consumer-proof", "the grant holds a revoked link")
 			}
 		}
-		if !sp.proofs.use(proofJTI, now) {
+		if !sp.proofs.use(proofMark, now) {
 			return 0, refuse("consumer-proof", "the DPoP proof was used before")
 		}
+		d.proof = proofMark
 		leaf := d.links[len(d.links)-1]
 		d.consumer = "grant:" + leaf.sub + ":" + leaf.jti
 	}
@@ -773,6 +777,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	k := rec.key
 	d.key = k
+	d.rec = rec
 	if rec.exp > 0 && nowMs >= rec.exp {
 		return 0, refuse("expired", "the handle expired; read the manifest again")
 	}
@@ -924,12 +929,11 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	// across a DST change, a skipped hour never matches, a repeated one twice.
 	at := time.UnixMilli(nowMs)
 	for _, e := range ents {
-		hour := at.Local().Hour()
-		if e.d.loc != nil {
-			hour = at.In(e.d.loc).Hour()
-		}
-		if e.d.Hours != "" && !inHours(hour, e.d.hs, e.d.he) {
-			return 0, refuse("outside-hours", "outside the hours the key or grant allows")
+		if e.d.Hours != "" {
+			d.hours = append(d.hours, e.d)
+			if !e.d.openAt(at) {
+				return 0, refuse("outside-hours", "outside the hours the key or grant allows")
+			}
 		}
 		if e.d.PerMinute >= 0 {
 			b := sp.budget(e.id, e.exp)
@@ -970,6 +974,52 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return mode, nil
 	}
 	return 0, nil
+}
+
+// openAt says whether the hours a detail names hold at a time.
+func (d *Detail) openAt(at time.Time) bool {
+	hour := at.Local().Hour()
+	if d.loc != nil {
+		hour = at.In(d.loc).Hour()
+	}
+	return inHours(hour, d.hs, d.he)
+}
+
+// changed looks again, once the answer to a card is in and before the receipt,
+// at what can change while a card is open (section 8): the request goes out
+// under what is in force then (G10). The proof was fresh and used when the
+// request came, and the limits have counted it, so neither is asked twice.
+func (sp *SwapPoint) changed(d *dec) *refusal {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	nowMs := sp.nowMs()
+	now := floorDiv(nowMs, 1000)
+	for _, l := range d.links {
+		if sp.revoked[l.jti] {
+			return refuse("consumer-proof", "the grant was revoked while the card was open")
+		}
+	}
+	for _, l := range d.links {
+		if l.exp <= now {
+			return refuse("consumer-proof", "the grant ran out while the card was open")
+		}
+	}
+	if d.rec.exp > 0 && nowMs >= d.rec.exp {
+		return refuse("expired", "the handle expired while the card was open; read the manifest again")
+	}
+	if d.rec.rotated {
+		return refuse("unknown-handle", "the handle was rotated while the card was open")
+	}
+	if d.key.HasExp && now >= d.key.Exp {
+		return refuse("expired", "the key expired while the card was open")
+	}
+	for _, det := range d.hours {
+		if !det.openAt(time.UnixMilli(nowMs)) {
+			return refuse("outside-hours", "outside the hours the key or grant allows")
+		}
+	}
+	d.atMs = nowMs
+	return nil
 }
 
 // refund gives back what step 8 took from a request that is not sent: not
@@ -1030,7 +1080,10 @@ func (sp *SwapPoint) route(req *Request, bw *bufio.Writer) bool {
 	d := &dec{req: req, method: req.Method, bodySHA: sha256hex(req.Body)}
 	mode, ref := sp.decide(d)
 	if ref == nil && mode > 0 {
-		if ref = sp.approve(d); ref != nil {
+		if ref = sp.approve(d); ref == nil {
+			ref = sp.changed(d)
+		}
+		if ref != nil {
 			sp.refund(d)
 		}
 	}

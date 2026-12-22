@@ -286,7 +286,7 @@ export class Approver {
     this.cards.push(card)
     const a = await this.answer(card)
     s.writeHead(a.status ?? 200, { 'content-type': 'application/json' })
-    s.end(JSON.stringify(a.body ?? {}))
+    s.end(a.raw ?? JSON.stringify(a.body ?? {}))
   }
 }
 

@@ -524,5 +524,24 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   the longest credentials out. It is now taken from the list of shapes; C32 has a row at every shape's greatest length.
 - The stream scrub decoded its window (up to 1 MiB) again for every piece of a body that decodes to little: 6 MiB of `%00`
   took 1.1 to 1.5 seconds, right at C22's limit, and 7.6 in 4 KB pieces. `feed` now waits until the pending bytes are half a
-  window larger than 64 KB, as the reference does: 0.2 seconds. `TestEscapedNULBodyInSmallPieces` failed first.
+  window larger than 64 KB, as the reference does: 0.2 seconds, and 1.1 (5.5 before) with a letter in front, when the
+  window keeps its full size. `TestEscapedNULBodyInSmallPieces` failed first.
 - The reference's cubic regular expression has no counterpart here: Go's `regexp` is linear.
+
+## Daily review, 2026-12-22 (SPEC 5.5, 8, 9)
+
+- `changed` runs after `approve` and before the receipt: revoked and run-out links, the handle, the key, then the hours of
+  every entry that limits them, by the clock at that time. `d.atMs` moves with it, so a SigV4 date is the time of
+  sending. A refusal there gives the limits back. C48 failed first on every change
+  it makes and on the SigV4 date.
+- `recall` reads what outlives a restart from each line `openReceipts` checks: quotas as before, statements (`readStatement`
+  again, then `take`), approvals that have not run out and proofs of the last 300 seconds. C49 failed first.
+- `statement` writes its line with a sync before `take`; a write that fails is `audit-failed` and changes nothing.
+  `TestStatementIsWrittenBeforeItCounts` and `TestStatementIsSyncedOnALocalSwapPoint` failed first.
+- One writer (`appendLine`) serves receipts, notices, mint lines and statements; there were three copies of it.
+- The replay cache holds base64url SHA-256 of a proof's `jti`, the mark the receipt carries as `proof`.
+- `approve` reads `allow` and `deny` and nothing else (another word was a denial here, a timeout by the text), a
+  `remember` or `uses` that is not a whole number is not remembered, and `approval` is on the receipt whenever a signed
+  approval was taken. A statement is the compact JWS and nothing else; it used to be taken inside a JSON object too, and with
+  `exp` and `jti` claims.
+- A device list clears the remembered approvals.

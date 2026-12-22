@@ -19,8 +19,8 @@ is next and what waits for Ivan.
   `impl-go/main.go` only starts it, so a product can build on the package; `swappoint/policy.go` is the product API
   (a policy with nothing secret in it, values from the product's vault).
 - `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
-  HTTP (60 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
-  fuzz targets, `selftest.sh` mutants (160).
+  HTTP (62 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
+  fuzz targets, `selftest.sh` mutants (184).
 - `check.sh`: every check the status table rests on, one run, one log.
 - `tools/package.mjs`: makes a release (`--version X.Y.Z --out DIR`, six archives and `SHA256SUMS`) and checks one
   (`--check FILE`); tested by `tools/test/package.mjs`. Never make archives with macOS `tar` or `zip`.
@@ -33,7 +33,7 @@ Needs Node 22, Go 1.26 or newer (`go.mod` asks for 1.27.5 and the go command fet
 ```
 ./check.sh                                   # everything (about an hour on a 4-core VM; faster on an M-series Mac)
 ./check.sh --quick                           # without the mutant selftest
-(cd poc && npm test)                         # 137 reference tests
+(cd poc && npm test)                         # 138 reference tests
 (cd impl-go && go test ./...)                # Go tests
 (cd conformance && node run.mjs --only C38,C40 -- node ../poc/standin-gate.mjs --config {config})
 (cd conformance && node run.mjs --only C38 -- ../impl-go/standin-go --http --config {config})

@@ -52,7 +52,7 @@ async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL 
     async manifest() { const r = await fetch(proc.url + '/.well-known/stand-in'); const t = await r.text(); views.push(t); return JSON.parse(t) },
     async handle(n) { if (name === 'A' && dropped.has(n)) throw new Failed(`the IUT would not start with ${n}, so this case cannot run (${dropped.get(n)})`); return (await inst.manifest()).keys.find(k => k.name === n)?.handle },
     async control(what, body = {}) { const r = await fetch(`${proc.url}/.sti-test/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (r.status !== 200) throw new Failed(`control ${what} answered ${r.status}`); return r.json() },
-    async statement(jws) { const r = await fetch(`${proc.url}/.well-known/stand-in/statements`, { method: 'POST', body: jws }); views.push(await r.text()); return { status: r.status } },
+    async statement(jws) { const r = await fetch(`${proc.url}/.well-known/stand-in/statements`, { method: 'POST', body: jws }); views.push(await r.text()); return { status: r.status, refusal: r.headers.get('sti-refusal') ?? undefined } },
   }
   return inst
 }

@@ -32,10 +32,12 @@ export class Receipts {
 
   #lines
 
-  // The entries the log held when it opened, for the quotas to count (once; the lines are dropped after).
+  // The entries the log held when it opened, for what must outlive a restart (once; the lines are dropped after).
   entries() { const out = this.#lines.map(l => JSON.parse(l)); this.#lines = []; return out }
 
-  write(entry) {
+  // `sync`: this line reaches the disk before the call returns, whatever the log does for the others (a custodian's
+  // statement, section 5.5).
+  write(entry, { sync = this.sync } = {}) {
     // Strings an agent controls lose CR and LF so one entry is always one line.
     const clean = Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, typeof v === 'string' ? v.replace(/[\r\n]/g, ' ') : v]))
     const line = JSON.stringify({ v: 'sti1', n: this.n, ts: new Date().toISOString(), ...clean, prev: this.last })
@@ -45,7 +47,7 @@ export class Receipts {
     const before = this.size
     try {
       writeSync(this.fd, payload)
-      if (this.sync) this._fsync(this.fd)
+      if (sync) this._fsync(this.fd)
     } catch (e) {
       try { ftruncateSync(this.fd, before) } catch { /* best-effort rollback */ }
       throw e

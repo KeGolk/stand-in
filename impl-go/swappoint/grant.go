@@ -377,8 +377,8 @@ type proofInput struct {
 }
 
 // checkProof checks a DPoP proof against the leaf link (section 7.2) and
-// returns its jti. It reads nothing that changes, so it runs without the lock;
-// the caller checks the jti against the replay cache under the lock.
+// returns its mark (see replayCache). It reads nothing that changes, so it runs
+// without the lock; the caller checks the mark against the cache under it.
 func checkProof(in proofInput, leaf *Link, now int64) (string, error) {
 	j, err := parseJWS(in.proof)
 	if err != nil {
@@ -419,11 +419,12 @@ func checkProof(in proofInput, leaf *Link, now int64) (string, error) {
 	if s, _ := asStr(c["rqh"]); s != in.rqh {
 		return "", errors.New("rqh")
 	}
-	return jti, nil
+	return sha256b64u([]byte(jti)), nil
 }
 
-// replayCache remembers proof jti values for 300 seconds. Entries leave from
-// the front of a queue in the order they came, so a check never walks them all.
+// replayCache remembers proofs for 300 seconds, by the mark a receipt holds
+// (section 9): base64url SHA-256 of the jti. Entries leave from the front of a
+// queue in the order they came, so a check never walks them all.
 type replayCache struct {
 	seen map[string]int64
 	q    []jtiAt

@@ -6,18 +6,18 @@ Version 1.0.1, a security release of 18 December 2026. The wire format is the on
 ## 0. Status
 
 The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) did not change it: handles
-(`sti1_`), headers (`STI-*`), refusal codes, receipt lines and the discovery manifest are fixed; incompatible changes require 2.0 (`sti2_`). All freeze conditions hold:
+(`sti1_`), headers (`STI-*`), refusal codes, receipt lines and the discovery manifest are fixed; incompatible changes require 2.0 (`sti2_`), and section 13 says what a 1.x revision may add. All freeze conditions hold:
 
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 60/60, MCP 8/8, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 60/60, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 62/62, MCP 8/8, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 62/62, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 160 of 160 (133 on 1.0.0, 148 on 1.0.1) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 184 of 184 (133 on 1.0.0, 148 on 1.0.1) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21 (16.15) have not run against it yet |
+| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21, those C11, C16 and C18 gained on 2026-12-22, and C48 and C49 (16.15) have not run against it yet |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -295,7 +295,8 @@ a presigned URL would put the swap point's signature in a URL the upstream may e
 until it expires (`site-shape`; with the handle in `X-Amz-Credential` it is `handle-outside-site`). At
 step 11 the swap point drops the agent's `Authorization`, `X-Amz-Date`, `X-Amz-Content-SHA256` and
 `X-Amz-Security-Token`; adds `X-Amz-Content-SHA256` with the hex SHA-256 of the body for `s3`, or when the agent
-sent one; adds `X-Amz-Date` with the decision's time (`yyyymmddThhmmssZ`, UTC); and adds `Authorization` signed
+sent one; adds `X-Amz-Date` with the time of sending (`yyyymmddThhmmssZ`, UTC; an approval card may have been open
+for minutes, and AWS refuses a date more than a few minutes old); and adds `Authorization` signed
 with the access key id and the value over `host`, `content-type`, `content-md5` and every `x-amz-*` header it
 sends. The canonical request is the AWS one: the method; the path as sent for `s3`, encoded once more for any other
 service; the query parameters sorted by name then value, a name without `=` written `name=`; each signed header
@@ -398,19 +399,27 @@ The custodian changes what a running swap point trusts with signed statements, s
 `POST {swap point}/.well-known/stand-in/statements`. Each is an ES256 compact JWS by the trust anchor with claims
 `iss` (the custodian id), `aud` (the swap point's audience), `iat` (within 300 seconds of the swap point's clock) and
 `seq` (an integer above the last `seq` taken for that type). The body is the compact JWS as text; whitespace around
-it is ignored. The answer is 200 `{"taken": "<typ>"}`, or 400 with a problem object of type `bad-statement`. A swap
-point without a custodian refuses every statement.
+it is ignored. The answer is 200 `{"taken": "<typ>"}`, or a refusal as in 7.6: 400 `bad-statement`. A swap
+point without a custodian refuses every statement. So does a statement with a claim other than these four and its
+type's own, with a time or a `seq` that is not a whole number, or with a device that is not exactly a `name` (text)
+and a `jwk` (closed world, section 13).
+
+A statement MUST be a line of the receipt log, on stable storage, before it counts (section 9), on a local swap
+point too: a restart would otherwise bring a revoked link or a removed device back. When the line cannot be written
+the answer is 503 `audit-failed`, nothing has changed, and the custodian sends the same statement again. A statement
+counts from the next decision on, and for a request whose approval card is open (section 8); a request already
+forwarded is not called back.
 
 | `typ` | Further claims | Effect |
 | --- | --- | --- |
-| `sti-revocation+jwt` | `revoked`: a list of grant `jti` | Adds them to the revocation set. A revoked link refuses itself and every chain that contains it, at once |
-| `sti-devices+jwt` | `devices`: a list of `{ "name", "jwk" }`, P-256 public keys | Replaces the approver's device keys (section 8.1). Once a swap point has had device keys, only signed approvals count, even if a later list is empty |
+| `sti-revocation+jwt` | `revoked`: a list of grant `jti` | Adds them to the revocation set; a later list takes none out. A revoked link refuses itself and every chain that contains it, at once |
+| `sti-devices+jwt` | `devices`: a list of `{ "name", "jwk" }`, P-256 public keys | Replaces the approver's device keys (section 8.1), and forgets every remembered approval (section 8): the device that gave it may be the one taken away. Once a swap point has had device keys, only signed approvals count, even if a later list is empty |
 
 ### 5.6 Signed approval
 
 `{"typ":"sti-approval+jwt","alg":"ES256"}` (the `typ` is required) with claims `aud` (the swap point's audience), `digest` (the card digest,
-section 8), `decision` (`allow` or `deny`), `iat`, `exp` (`exp - iat` at most 300), `jti`, and for a remembered read
-`remember` (seconds) and `uses`. Section 8.1 says when it is required.
+section 8), `decision` (`allow` or `deny`, nothing else), `iat`, `exp` (whole seconds, `exp - iat` at most 300), `jti`
+(not empty), and for a remembered read `remember` (seconds) and `uses`. Section 8.1 says when it is required.
 
 ## 6. Discovery
 
@@ -518,7 +527,8 @@ The proof (RFC 9449) MUST be signed by the leaf's `cnf.jwk`, carry that key in i
   exactly; never a prefix or suffix match. The swap point builds the URL it compares from what it checked, never
   from a URL the caller hands it.
 - `iat` within 60 seconds of the swap point's clock, and a `jti` (at most 128 characters) not seen in the last 300
-  seconds. Swap points that serve one audience MUST share that memory of seen `jti` values.
+  seconds, a restart in between included (section 9). Swap points that serve one audience MUST share that memory of
+  seen `jti` values.
 - `ath`: base64url SHA-256 of the whole `STI-Grant` value.
 - `rqh`: Stand-in's addition, because RFC 9449 leaves the query and body unbound. It is base64url SHA-256 of the
   JSON array `[method, path and query of the proof URL, SHA-256 hex of the body, Content-Type]`. The proof URL is
@@ -668,7 +678,8 @@ decision and may still be served.
    detail of each link has counters of its own, named by the SHA-256 of the link's JWS signing input and the
    detail's position in it, so every chain that holds that link spends from them. Not by `jti`: a holder chooses its
    child's `jti`, and could pick a sibling's to spend that sibling's counters.
-9. Approval (section 8), when the key or any link asks for it: the strictest of them applies.
+9. Approval (section 8), when the key or any link asks for it: the strictest of them applies. A card can be open for
+   minutes, so once it is approved the swap point looks again at what can have changed (section 8).
 10. Write the receipt. If that fails, refuse (`audit-failed`) and send nothing.
 11. Put the value in the site (for a minted site, the token, minted now if need be: 5.2), literally (no template
     expansion of `$` or anything else in the value), drop every
@@ -837,7 +848,7 @@ with dashes as spaces. `detail` is for people and never holds a value.
 | `consumer-proof` | 401 | Make a new proof, or get a grant; never resend an old proof |
 | `approval-denied` | 403 | Do not retry; tell the user |
 | `approval-timeout` | 403 | Retry once later at most |
-| `audit-failed` | 503 | Stop; nothing was sent |
+| `audit-failed` | 503 | Stop; nothing was sent (for a custodian: the statement was not taken; send it again) |
 | `locked` | 423 | Wait until the user unlocks the swap point's store on their device, then retry |
 | `upstream` | 502 | The request was sent and written down; the upstream did not answer |
 | `bad-statement` | 400 | (custodian) Fix the statement |
@@ -998,8 +1009,8 @@ When the key or any link asks (`writes` and a method other than GET, HEAD or OPT
 holds the request and shows the approver a card.
 At most one card per consumer and key waits for the user at a time: a request that would open a second one is refused
 at once (`approval-timeout`), so an agent cannot bury the user in cards hoping one is approved unread. A request that
-is not approved (denied, timed out, or refused for a busy card) or never sent (`audit-failed`) gives back what it took
-from rate limits and quotas. The card:
+is not approved (denied, timed out, or refused for a busy card), refused after the answer (below) or never sent
+(`audit-failed`) gives back what it took from rate limits and quotas. The card:
 
 | Field | |
 | --- | --- |
@@ -1019,20 +1030,32 @@ Unicode code points, never inside one.
 - The approver MUST verify the user (Touch ID, a passkey with user verification). A click is not an approval.
 - The answer is `{decision, digest, remember?, uses?, pass?}`, or `{jws}` holding a signed approval (8.1). Any digest but
   the card's is a denial. No answer in time is `approval-timeout`; how long to wait is the swap point's choice (at
-  least 10 seconds under the harness). Without device keys, `jws` is not read and an answer with no `decision` is a
-  timeout.
+  least 10 seconds under the harness). Only `allow` and `deny` are answers: with any other `decision`, or none, or an
+  answer that is not a JSON object (one after a byte order mark is not JSON), it is a timeout. Without device keys
+  `jws` is not read, and not written to the receipt.
 - A write is approved once. A remembered approval is for GET, HEAD and OPTIONS only, for that digest only, for at
   most `min(remember, 3600)` seconds and `min(uses, 20)` requests counting the approved one (`uses` defaults to 20).
+  An answer whose `remember` or `uses` is not a whole number approves its request and is not remembered.
+- What was true when the card opened may not be when it is answered. Before the receipt the swap point MUST look again,
+  by the clock at that time, in this order: a link of the grant that was revoked or has run out (`consumer-proof`), the
+  handle expired (`expired`) or rotated (`unknown-handle`), the key expired (`expired`), and the `hours` of the key and
+  of every applying detail (`outside-hours`). Nothing goes upstream on a grant, a handle or a key that no longer
+  holds, whatever the user said. A swap point that takes changes to a key's policy while it runs checks the request
+  against the new policy too, from step 5 of 7.4. The proof is not asked for again: it was fresh and was used up when
+  the request came, and a person who reads the card for three minutes has not made it stale.
 - The approval link or token MUST NOT appear in any process's argv or environment.
 
 ### 8.1 Signed approvals
 
 When the swap point has device keys for the user (from its configuration or a `sti-devices+jwt` statement), or has
 had them, an answer counts only as a signed approval; an answer without a valid one is `approval-denied`. A signed
-approval (section 5.6) is valid when it is ES256 by one of those keys, with `aud` this swap point, `iat` within 120
-seconds, `exp` in the future and at most 300 seconds after `iat`, and a `jti` not used before; it approves only if
+approval (section 5.6) is valid when it is ES256 by one of those keys, with `aud` this swap point, `decision` one of the
+two words, `iat` within 120 seconds, `exp` in the future and at most 300 seconds after `iat`, and a `jti` not used
+before, a restart in between included (section 9). Keys and times are those of the moment the answer comes, not of
+the moment the card opened. It approves only if
 `decision` is `allow` and `digest` is the card's. The signed claims decide; unsigned fields next to the token count for nothing. The receipt carries
-the token, so a relay, an auditor or the custodian can check later that a person said yes to exactly this request.
+the token whenever it was valid, a denial's too, so a relay, an auditor or the custodian can check later what a person
+said to exactly this request.
 Device keys are non-exportable and verify the user on every use: the Secure Enclave behind Touch ID, or a passkey.
 
 ### 8.2 Named standing approvals (passes)
@@ -1073,13 +1096,17 @@ One JSON line per decision, refusals included, written before the request leaves
  "decision":"forward","exposure":"E0","body_sha256":"e3b0...","prev":"9d1f..."}
 ```
 
-`v`, `n`, `ts`, `decision` (`forward`, `refuse`, `notice` or `mint`, 5.2) and `prev` are always present; `method`, `host`, `path` (the
+`v`, `n`, `ts`, `decision` (`forward`, `refuse`, `notice`, `mint`, 5.2, or `statement`, 5.5) and `prev` are always present; `method`, `host`, `path` (the
 whole target, query included, as on the card) and `consumer` (`local`, `remote` when the grant or proof did not
 verify, or the card's `grant:` form; over HTTP it is known from the start, `remote` for a request with `STI-Grant`
-or on a relay) whenever they are known; `name` once the handle was looked up; `code` on a refusal; `approved` (the digest) and `approval`
-(a signed approval) when there was one; `pass` (the pass id, 8.2) when a pass gave the approval. `n` counts from 0. `prev` is the HMAC-SHA-256 hex, under the swap point's
+or on a relay) whenever they are known; `name` once the handle was looked up; `code` on a refusal; `approved` (the digest) when the request was approved; `approval` (a signed approval) whenever a
+valid one was taken, on a refusal too; `pass` (the pass id, 8.2) when a pass gave the approval; `proof` (base64url
+SHA-256 of the proof's `jti`) once a DPoP proof was taken, on a refusal too. `n` counts from 0. `prev` is the HMAC-SHA-256 hex, under the swap point's
 receipt key, of the previous line's bytes without its newline (`start` for the first line). Strings lose CR and LF.
 A receipt MUST NOT hold a value.
+
+A custodian's statement is a line of its own, `{"v":"sti1","n":N,"ts":...,"decision":"statement","statement":JWS,
+"prev":...}`, with the statement exactly as it was signed (5.5).
 
 Notices: when the response to a forward held something the scrub had to deal with, one more line follows once the
 response has gone (or was cut): `{"v":"sti1","n":N,"ts":...,"decision":"notice","of":M,"name":"GITHUB_TOKEN",
@@ -1092,14 +1119,23 @@ reaches the user's records and not only what the agent saw.
 
 Durability: a relay MUST have each line on stable storage (`fsync` or `fdatasync`; on macOS `F_FULLFSYNC`, since
 its `fsync` can leave the line in the drive's cache) before the request leaves; a write
-or sync that fails is `audit-failed`, and nothing is sent. A local swap point need not wait for the disk: a crash
-can then lose the last lines, which the head shows as a cut. The sync cost about 0.23 ms a receipt on the test machine, against about 1 us for the write alone.
+or sync that fails is `audit-failed`, and nothing is sent. A local swap point need not wait for the disk, a statement's line
+apart (5.5): a crash can then lose the last lines, which the head shows as a cut. The sync cost about 0.23 ms a receipt on the test machine, against about 1 us for the write alone.
 
 Restarts: when the swap point starts, it reads the log it will append to and checks it, with the receipt key and,
 when it has one, the head. A log that does not verify MUST stop the start: the next step rebuilds quotas from it, and
-deleting lines would otherwise give a quota back. Each `forward` receipt then counts one against the quota of the key
-it names. Rate windows and the budgets of grant links are not rebuilt: a window is a minute and a link lives at most
-an hour, and a consumer cannot cause a restart.
+deleting lines would otherwise give a quota back, a revoked link its life and a spent approval its use. From the log
+it MUST then take back what it was told and what was used up:
+
+- each `forward` line counts one against the quota of the key it names;
+- each `statement` line counts as it did when it was taken, in the order of the log, its `seq` too, whatever its age.
+  The signature, `iss` and `aud` are checked again, so after a change of custodian or audience the old statements
+  do not count. The last device list wins over the device keys in the configuration;
+- the `jti` of an `approval` that has not run out, and a `proof` of the last 300 seconds, are used up.
+
+What it does not take back: remembered approvals (the next read asks again), rate windows and the budgets of grant
+links (a window is a minute, a link lives at most an hour, and a consumer cannot cause a restart), and the proof of a
+manifest read, which writes no line: replayed within its minute after a restart, it shows the manifest once more.
 
 The receipt key is at least 32 random bytes held where the values are held. The swap point keeps the head, the line
 count and the last link (the HMAC over the last line, `start` when there is none), outside the log: in the custodian's store, or sent to the custodian. Verifying with the key
@@ -1183,7 +1219,8 @@ Test routes, each `POST {url}/.sti-test/NAME` with a JSON body, each answering 2
   included, each a string exactly as written, and `jws` their `sti-export+jwt`.
 
 The suite starts the implementation with `TZ=UTC`. C30 stops an instance and starts it again with the same config
-on the same log, so state that must survive a restart (key quotas) has to come from the log.
+on the same log, and C49 does the same, so state that must survive a restart (key quotas, statements, used approvals
+and proofs) has to come from the log.
 
 ### 11.2 Cases
 
@@ -1200,9 +1237,11 @@ in capitals taken and the path in other case refused); C10d narrowing,
 widening, depth, a child older than its parent, a root over an hour, an unknown member, a root with no `max_depth`,
 with one of -1 or 1.5, or with a fractional `exp`; C10m two matching details in
 either order; C11 approvals (digest, query,
-fields, `agent_says`, writes once, denial, timeout, remembered reads used up, another query asks again); C12 receipts
+fields, `agent_says`, writes once, denial, timeout, another word or shape for an answer, a `jws` nobody asked for,
+remembered reads used up, a `remember` or `uses` that is not a whole number, another query asks again); C12 receipts
 (chain under the key, head, value-free, export, an edited export refused); C13 manifest; C14 handle syntax, checksum,
-rotation; C16 signed approvals and device lists; C17 shared and unresettable budgets; C18 revocation lists; C19
+rotation; C16 signed approvals and device lists, what a removed device approved for later gone with it; C17 shared and
+unresettable budgets; C18 revocation lists, a later one leaving the earlier in force, and statements with a claim they cannot have or not sent as text; C19
 handle expiry; C20 the agent named on the card and in receipts; C21 a key policy with an unknown
 member, a typo, a zero limit, one-digit hours, a bad `tz` (none without `hours`, unknown, `Local`, an offset), a bad
 deny path or a bad `withhold_fields` stops the
@@ -1258,7 +1297,12 @@ identity` and two headers (`identity`, then `zstd`) withheld, the value readable
 answer: its id in the receipt, never remembered, so the next request asks again, a malformed id not written, and
 refused `approval-denied` for an `always_ask` key that a person's answer approves; a person's answer for that key
 with `remember` not remembered; `always_ask` with no `approval` or `none` stopping the start, with `writes` or
-`each` starting; R4 targets
+`each` starting; C48 a card open while a link is revoked or runs out, the grant's or the key's hours end, the handle
+expires or is rotated, or the key expires: refused after the yes, nothing upstream, the quota given back, the
+approval on the refusal's line; a yes after 130 seconds taken, and a SigV4 request approved after ten minutes signed
+for the time it goes out; C49 a restart: a revoked link, a removed device, a statement sent again, and a used
+approval or proof refused after it, sent or not, each statement in the log as signed, and another custodian's
+statements in the log not counting; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
@@ -1321,7 +1365,8 @@ GateCore is stricter than the reference on grants in places this text allows (16
 ## 13. Versioning
 
 The manifest says `"stand_in": "1.0"`. A 1.x revision may add optional manifest members, refusal codes, site kinds,
-statement types and MCP tools; a consumer ignores manifest members it does not know. Anything a swap point checks
+statement types, MCP tools, and receipt members and `decision` words; a consumer ignores manifest members it does not
+know, and a reader of the log ignores a member or a line it does not know but checks its chain like any other. Anything a swap point checks
 stays closed world: a `secret_use` detail, a limit or a statement with a member the swap point does not know is
 refused. A change to the handle syntax, the meaning of a claim, the decision order, or anything a 1.0 consumer
 relies on is 2.0, with a new handle prefix (`sti2_`) so scanners can tell them apart.
@@ -2047,6 +2092,30 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-22, daily review: what a swap point forgot. Running the refusal cases that other credential drafts for agents
+  list against both 1.0.1 implementations found two gaps, the same in both.
+  - Nothing was looked at again once a card was answered. A grant revoked, or run out, while the person read the card
+    still sent the request, and so did a rotated or expired handle, an expired key and hours that had ended. Section 8 now
+    lists what is looked at again and in which order (G10: the policy in force for that request).
+  - A restart forgot what the custodian had said and what was used up: a revoked link worked again, a removed device
+    could approve again, an old statement was taken a second time, and an approval or a proof could be used once more
+    within its life. The log now holds each statement and the mark of each proof, and a start reads them back (section
+    9). A statement is on the disk before it counts (5.5).
+  Doing both showed more. In both: an answer whose `uses` was no whole number was remembered all the same, a signed
+  denial left no trace on its receipt, a SigV4 request was signed for the time of asking, and a read that a device had
+  approved for the next hour stayed approved after the custodian removed the device. In the reference: a person who
+  took more than two minutes was refused, since the signature was judged by the time of the request; a `jws` nobody had
+  checked was written to the receipt as an approval; `remember: "600"`, times given as text, and statements with claims
+  it did not know were taken; and a refused statement had no `STI-Refusal`. In the Go swap point: any answer but `allow` was a denial, where section 8 says a
+  timeout, and a statement could carry `exp` and `jti` or come wrapped in JSON. Each is one rule now, in 5.5, 5.6, 8
+  and 9. C48 and C49 are new, C11, C16 and C18 gained rows, and all of them fail on 1.0.1 in one implementation or
+  both; twenty-four new mutants (184 in all), and unit tests for a statement the disk refuses. C18 also asks that a second
+  revocation list leaves the first in force: both did so, and nothing in the suite would have shown one that did not.
+  Half of the answers `diff.mjs` gives to a card are now odd (another word, another shape, a cut text, another status, the clock
+  moved on), and one request in five goes to a key that asks. That found one more: the reference took an answer with
+  a byte order mark in front, which is not JSON. 20,000 requests over four seeds then agreed.
+  New receipt members and the `statement` line are additions (section 13): a 1.0.1 swap point starts on a log that
+  has them, and the export and the chain are unchanged.
 - 2026-12-21, daily review (the run of 19 December stopped halfway; those of 20 and 21 December did not start): full
   check green on main `508049e`, the 1.0.1 release (148 of 148 mutants). The override check (7.4 step 7) had three
   faults, found by probing both implementations with the class of LiteLLM's GHSA-6g5v-v6mm-qqfv (18 December: body
@@ -2080,7 +2149,8 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   not say which of three codes is the 400; the query-site request in appendix A had no `Host`.
   The full check also showed C22 at its time limit on the Go swap point, 1.0.1 included: it decoded a window of up to
   1 MiB again for every piece of a body that decodes to little, 1.1 to 1.5 seconds for 6 MiB of `%00` and 7.6 in pieces
-  of 4 KB. It now waits as the reference does, until what is pending is half the window: 0.2 seconds
+  of 4 KB. It now waits as the reference does, until what is pending is half the window: 0.2 seconds, and 1.1 (5.5 before)
+  when a letter comes first and the window keeps its full size
   (`TestEscapedNULBodyInSmallPieces`, which failed first). Nothing it finds or lets out changes.
   Incidents of 18 to 21 December: an MCP session id reused on another route carried the first route's credential
   (agentgateway GHSA-gghm-86rw-mm23), and an egress proxy gave its run's credentials to any caller on loopback

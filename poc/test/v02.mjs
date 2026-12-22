@@ -6,9 +6,10 @@ import { readFileSync } from 'node:fs'
 import { setup, req, refused, truthy } from './helpers.mjs'
 import { issue, derive } from '../grant.mjs'
 import { prove } from '../dpop.mjs'
-import { newKey, peekJWS } from '../jose.mjs'
+import { newKey, peekJWS, signJWS } from '../jose.mjs'
 import { signApproval } from '../approve.mjs'
 import { verify } from '../receipts.mjs'
+import { serve } from '../server.mjs'
 
 const GH = { identifier: 'GITHUB_TOKEN', locations: ['https://api.github.com'], actions: ['GET'], paths: ['/repos/kegolk/'] }
 
@@ -65,6 +66,27 @@ test('C18 revoking a link stops it and everything derived from it, at once', asy
   gate.revoke(peekJWS(root).claims.jti)
   refused(await remote(gate, { chain: child, key: sub, h }), 'consumer-proof')
   refused(await remote(gate, { chain: root, key: cloud, h }), 'consumer-proof')
+})
+
+test('C49 a statement is on the disk before it counts, on a local swap point too: one that cannot be written is not taken, and can be sent again', async () => {
+  const { gate, custodian, handle } = setup()
+  const server = await serve(gate, { dial: () => 'http://127.0.0.1:9' })
+  try {
+    const send = async jws => { const r = await fetch(`http://127.0.0.1:${server.address().port}/.well-known/stand-in/statements`, { method: 'POST', body: jws }); return { status: r.status, code: r.headers.get('sti-refusal'), type: (await r.json()).type } }
+    const holder = newKey(), chain = issue({ custodian, audience: gate.audience, holder: holder.jwk, agent: 'cloud', details: [GH] })
+    const go = () => remote(gate, { chain, key: holder, h: handle('GITHUB_TOKEN') })
+    const jws = signJWS({ typ: 'sti-revocation+jwt' }, { iss: custodian.id, aud: gate.audience, iat: Math.floor(Date.now() / 1000), seq: 1, revoked: [peekJWS(chain).claims.jti] }, custodian.privateKey)
+    assert.ok((await go()).forward)
+    const synced = gate.receipts._fsync, before = readFileSync(gate.receipts.path, 'utf8')
+    gate.receipts._fsync = () => { throw new Error('EIO, a planted disk error') }
+    assert.deepEqual(await send(jws), { status: 503, code: 'audit-failed', type: 'tag:ivanm.dev,2026:stand-in:refusal:audit-failed' })
+    assert.equal(readFileSync(gate.receipts.path, 'utf8'), before, 'the line that did not reach the disk was left in the log')
+    assert.ok((await go()).forward, 'a revocation that was not written down counted')
+    gate.receipts._fsync = synced
+    assert.equal((await send(jws)).status, 200, 'the same statement was refused when the disk was back')
+    refused(await go(), 'consumer-proof')
+    assert.deepEqual(await send(jws), { status: 400, code: 'bad-statement', type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-statement' })
+  } finally { server.close() }
 })
 
 test('C19 a rotated handle stops at once; an expired handle is refused until the manifest is read again', async () => {
