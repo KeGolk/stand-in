@@ -58,7 +58,7 @@ test('P1 the manifest shows deny_paths and withhold_fields, so an agent knows th
   assert.deepEqual(k.withhold_fields, CF().withhold_fields)
 })
 
-const DET = { identifier: 'CF_PARENT', locations: ['https://api.cloudflare.com'] }
+const DET = { type: 'secret_use', identifier: 'CF_PARENT', locations: ['https://api.cloudflare.com'] }
 test('P2 a grant detail with deny_paths refuses those paths; a child may add deny paths, never drop one', async () => {
   const s = setup({ keys: [{ ...CF(), deny_paths: undefined }] })
   const cloud = newKey()

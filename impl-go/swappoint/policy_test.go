@@ -32,7 +32,7 @@ func rawGet(t *testing.T, e *env, target, auth string) (int, string) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
-	c.Write([]byte("GET " + target + " HTTP/1.1\r\nHost: x\r\nAuthorization: " + auth + "\r\nConnection: close\r\n\r\n"))
+	c.Write([]byte("GET " + target + " HTTP/1.1\r\nHost: " + c.RemoteAddr().String() + "\r\nAuthorization: " + auth + "\r\nConnection: close\r\n\r\n"))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		return 0, ""

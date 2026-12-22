@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,9 +17,7 @@ func cleanReason(s string) string {
 	var b strings.Builder
 	inRun := false
 	for _, r := range s {
-		bad := r <= 0x1f || r >= 0x7f && r <= 0x9f || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e ||
-			r >= 0x2060 && r <= 0x2069 || r == 0xfeff
-		if bad {
+		if unseen(r) {
 			if !inRun {
 				b.WriteByte(' ')
 			}
@@ -38,7 +37,7 @@ func cleanReason(s string) string {
 
 func agentSays(req *Request) *string {
 	v, n := req.get("STI-Reason")
-	if n == 0 {
+	if n == 0 || v == "" {
 		return nil
 	}
 	s, ok := decodeURIComponentStrict(v)
@@ -52,15 +51,48 @@ func agentSays(req *Request) *string {
 // passIDRe is a pass id as section 8.2 has it: 16 lowercase hex digits.
 var passIDRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
+// perRequest are headers that only say which try or trace a request is.
+var perRequest = map[string]bool{"traceparent": true, "tracestate": true, "sentry-trace": true, "x-request-id": true, "x-stainless-retry-count": true}
+
+// headersHash is what a remembered read is tied to besides its card (section
+// 8): the headers as they go upstream, which the card does not show. With one
+// more or another one ("Sudo: root", say) the same read can be answered as
+// another user or with more in it, so it is asked again. Left out are the ones
+// the swap point writes itself, the ones it never sends on, and perRequest.
+func headersHash(hs []Header, s *Site) string {
+	var lines []string
+	for _, h := range hs {
+		ln := strings.ToLower(h.Name)
+		switch {
+		case hopHeaders[ln], strings.HasPrefix(ln, "sti-"), ln == "range", ln == "if-range", perRequest[ln],
+			s.SigV4 != nil && sigv4Writes[ln], s.Basic != nil && ln == "authorization",
+			s.SigV4 == nil && s.Basic == nil && !s.isQuery() && strings.EqualFold(ln, s.Header):
+			continue
+		}
+		lines = append(lines, ln+":"+h.Value+"\n")
+	}
+	sort.Strings(lines)
+	return sha256hex([]byte(strings.Join(lines, "")))
+}
+
 // approve runs step 9: the card, the approver's answer, remembered reads. At
-// most one card per consumer and key waits at a time (section 8).
+// most one card per root grant (or for all local agents) and key waits at a
+// time (section 8), however many grants an agent derives. A remembered read is
+// its holder key's own, and with the same headers only.
 func (sp *SwapPoint) approve(d *dec) *refusal {
 	origin := "https://" + d.host
 	digest := sha256hex([]byte(jsArray(d.key.Name, d.consumer, d.method, origin, d.rest, d.bodySHA)))
 	read := isRead(d.method)
-	slot := d.consumer + "\x00" + d.key.Name
+	slot, holder := "local\x00"+d.key.Name, "local"
+	if d.remote {
+		slot, holder = d.links[0].id+"\x00"+d.key.Name, d.links[len(d.links)-1].cnf.thumb
+	}
+	rememberAs := ""
+	if read {
+		rememberAs = digest + " " + headersHash(d.req.Headers, &d.key.Site) + " " + holder
+	}
 	sp.mu.Lock()
-	if r := sp.remember[digest]; read && r != nil && r.until > sp.nowMs() && r.uses > 0 {
+	if r := sp.remember[rememberAs]; read && r != nil && r.until > sp.nowMs() && r.uses > 0 {
 		r.uses--
 		sp.mu.Unlock()
 		d.approved = digest
@@ -103,6 +135,9 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
+	if n := sp.names[d.consumer]; n != nil {
+		n.until = max(n.until, now+passLife)
+	}
 	said := ans // what decides: the answer, or with device keys the signed claims
 	pass := ""
 	if sp.hadDevices {
@@ -133,7 +168,7 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 		exp, ok2 := asInt(c["exp"])
 		jti, ok3 := asStr(c["jti"])
 		if aud != sp.cfg.Audience || !ok1 || !ok2 || !ok3 || jti == "" || iat > now+120 || iat < now-120 ||
-			exp <= now || exp-iat > 300 || sp.approvalJTIs[jti] != 0 {
+			exp <= now || exp-iat > 300 || !j.inTime(now) || sp.approvalJTIs[jti] != 0 {
 			return refuse("approval-denied", "the signed approval is not valid here and now")
 		}
 		sp.useApprovalJTI(jti, exp, now)
@@ -178,7 +213,7 @@ func (sp *SwapPoint) approve(d *dec) *refusal {
 			uses = 20
 		}
 		if uses > 1 {
-			sp.remember[digest] = &remembered{until: sp.nowMs() + remember*1000, uses: uses - 1}
+			sp.remember[rememberAs] = &remembered{until: sp.nowMs() + remember*1000, uses: uses - 1}
 		}
 	}
 	return nil

@@ -6,7 +6,7 @@
 // with a leak check over every tool result and the server's stderr. Never prints a value.
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
@@ -24,6 +24,8 @@ const allKeys = [
   { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
   { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0002', region: 'eu-central-1', service: 's3' } } },
   { name: 'ASK_KEY', value: plant(), locations: ['https://ask.example.com'], approval: 'writes' },
+  // Letters only, so that the value could stand where an HTTP method stands (M10).
+  { name: 'WORD_KEY', value: [...randomBytes(40)].map(b => String.fromCharCode(97 + b % 26)).join(''), locations: ['https://word.example.com'] },
 ]
 // Keys for features added after the first suite. A server that will not start with one (as it must refuse a member
 // it does not know) is started without it, so the rest can still be scored; the cases that need it fail.
@@ -185,6 +187,30 @@ const cases = [
     up.clear()
     const t = await call('http_request', { key: 'AWS_S3', url: 'https://s3.eu-central-1.amazonaws.com/my-bucket/m.json', headers: { 'x-amz-security-token': 'x' } })
     check(t.isError && t.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:site-shape' && up.seen.length === 0, 'a session token was not refused')
+  }],
+  ['M10', 'http_request takes the URL as it is written and only what its schema names: a fragment, a port or a dot segment is refused, and so is a body, a method or a header that is not a string; a value typed as the method is in no receipt', async () => {
+    const url = 'https://api.github.com/repos/kegolk/x'
+    for (const [what, args, code] of [
+      ['a fragment', { url: url + '#x' }, 'bad-host'], ['userinfo', { url: 'https://a@api.github.com/repos/x' }, 'bad-host'], ['http', { url: 'http://api.github.com/repos/x' }, 'bad-host'],
+      ['the default port, another origin than none (7.4)', { url: 'https://api.github.com:443/repos/x' }, 'host-not-bound'], ['a dot segment', { url: 'https://api.github.com/repos/a/../x' }, 'path-not-plain'], ['a space', { url: url + '?q=a b' }, 'path-not-plain'],
+      ['a body that is an object', { url, method: 'POST', body: { a: 1 } }, 'bad-request'], ['a method that is a number', { url, method: 5 }, 'bad-request'], ['a header that is a number', { url, headers: { 'x-a': 1 } }, 'bad-request'],
+      ['an argument it does not know', { url, timeout: '5' }, 'bad-request'],
+    ]) {
+      up.clear()
+      const r = await call('http_request', { key: 'GITHUB_TOKEN', ...args })
+      check(r.isError && r.structuredContent?.type === `tag:ivanm.dev,2026:stand-in:refusal:${code}`, `${what}: expected ${code}, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
+      check(up.seen.length === 0, `${what}: something reached the upstream`)
+    }
+    up.clear()
+    const blank = await call('http_request', { key: 'GITHUB_TOKEN', url, method: null, headers: null, body: null, reason: null })
+    check(!blank.isError && up.seen.length === 1, 'members that are null are not taken as left out')
+    // The tool raises a method to upper case, so a value typed there would stand in the receipt with only its case lost.
+    const lines = () => readFileSync(child.receiptsPath, 'utf8').trim().split('\n'), before = lines().length
+    const typed = keys.find(k => k.name === 'WORD_KEY').value
+    await call('http_request', { key: 'GITHUB_TOKEN', url, method: typed })
+    const after = lines().slice(before)
+    check(after.length === 1 && JSON.parse(after[0]).decision === 'refuse', 'a request with a method of its own has no line of its own in the receipt')
+    check(!after.join('').toLowerCase().includes(typed.toLowerCase()), 'a value typed as the method is in the receipt')
   }],
   ['M9', 'a client that gave up while its card was open (notifications/cancelled, or its input closed): a yes that comes after sends nothing; one that waited gets its answer (section 8)', async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms))

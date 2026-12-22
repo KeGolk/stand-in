@@ -67,7 +67,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 	if d.key != nil && d.key.Site.Mint != nil {
 		tok, err := sp.mintedToken(d.key, d.rn)
 		if err != nil {
-			debugf("mint %s: %s", d.key.Name, err.Error())
+			sp.debugf("mint %s: %s", d.key.Name, err.Error())
 			writeRefusal(bw, req, refuse("upstream", "the token endpoint gave no token for this key; nothing went to the upstream"))
 			return true
 		}
@@ -107,7 +107,7 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 
 	raw, before, err := sp.dialOrigin(d.host)
 	if err != nil {
-		debugf("egress %s: %s", d.host, err.Error())
+		sp.debugf("egress %s: %s", d.host, err.Error())
 		upstreamDown(bw, req)
 		return true
 	}

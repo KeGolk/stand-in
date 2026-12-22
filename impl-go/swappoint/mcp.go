@@ -244,6 +244,24 @@ func (sp *SwapPoint) currentHandle(name string) string {
 }
 
 func (sp *SwapPoint) mcpHTTP(a map[string]any, gone func() bool) ([]byte, bool) {
+	// What the schema says, and nothing else: a body that is not a string would
+	// otherwise go out as no body at all. A null is a member left out.
+	for n, v := range a {
+		_, isStr := v.(string)
+		_, isObj := v.(map[string]any)
+		switch n {
+		case "key", "url", "method", "body", "reason":
+			if v != nil && !isStr {
+				return mcpProblem("bad-request", 400, n+" must be a string")
+			}
+		case "headers":
+			if v != nil && !isObj {
+				return mcpProblem("bad-request", 400, "headers must be an object of strings")
+			}
+		default:
+			return mcpProblem("bad-request", 400, "http_request takes key, url, method, headers, body and reason")
+		}
+	}
 	name, _ := a["key"].(string)
 	k := sp.keys[name]
 	if k == nil {
@@ -262,7 +280,7 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any, gone func() bool) ([]byte, bool) 
 	}
 	rest := u[8:]
 	if strings.ContainsRune(rest, '#') {
-		return mcpProblem("path-not-plain", 403, "the url has a fragment")
+		return mcpProblem("bad-host", 400, "the url has a fragment")
 	}
 	cut := strings.IndexAny(rest, "/?")
 	authority, target := rest, ""
@@ -288,7 +306,7 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any, gone func() bool) ([]byte, bool) 
 		for _, n := range names {
 			v, ok := hm[n].(string)
 			if !ok || !isToken(n) || strings.ContainsAny(v, "\r\n\x00") {
-				return mcpProblem("site-shape", 403, "headers must be an object of strings")
+				return mcpProblem("bad-request", 400, "headers must be an object of strings")
 			}
 			if strings.HasPrefix(strings.ToLower(n), "sti-") {
 				return mcpProblem("site-shape", 403, "STI-* headers are set by the swap point, not the tool")

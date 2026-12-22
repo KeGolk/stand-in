@@ -3,11 +3,11 @@
 import { createHash } from 'node:crypto'
 import { inflateRawSync, crc32 } from 'node:zlib'
 import { find, mint } from './handle.mjs'
-import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
+import { verifyChain, allowing, under, denied, detail, zone, normalizeHost, UNSEEN } from './grant.mjs'
 import { ProofChecker, fieldText, trimEnds } from './dpop.mjs'
-import { verifyJWS, peekJWS, publicKey, newKey } from './jose.mjs'
-import { Scrubber, FIELD_NAME } from './scrub.mjs'
-import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
+import { verifyJWS, peekJWS, publicKey, newKey, thumbprint, inTime } from './jose.mjs'
+import { Scrubber, FIELD_NAME, RECEIPT_WITHHELD } from './scrub.mjs'
+import { signV4, canonicalTarget, amzDate, AGENT_AUTH, S3_FAMILY } from './sigv4.mjs'
 import { Minter, mintPolicy } from './mint.mjs'
 
 export const REFUSALS = {
@@ -22,21 +22,12 @@ export const REFUSALS = {
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
 const sha = b => createHash('sha256').update(b).digest('hex')
 
-export function refusal(code, detail) {
-  return { refuse: { status: REFUSALS[code], code, problem: { type: `tag:ivanm.dev,2026:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
+// `retry`: the seconds of Retry-After on a 429 (7.6).
+export function refusal(code, detail, retry) {
+  return { refuse: { status: REFUSALS[code], code, ...(retry ? { retry } : {}), problem: { type: `tag:ivanm.dev,2026:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
 }
 
-// Lowercase, no trailing dots, ASCII letters, digits, dots and dashes only, optional port. null = refuse.
-// ASCII is checked before lowercasing: JavaScript lowercases the Kelvin sign U+212A to "k".
-export function normalizeHost(raw) {
-  if (/[^\x21-\x7e]/.test(String(raw))) return null
-  let h = String(raw).toLowerCase()
-  if (/[@/\\%]/.test(h)) return null
-  const m = h.match(/^(.*?)(:\d+)?$/)
-  h = trimEnds(m[1], c => c === '.', { start: false })
-  if (!h || !/^[a-z0-9.-]+$/.test(h) || h.startsWith('.') || h.includes('..')) return null
-  return h + (m[2] ?? '')
-}
+export { normalizeHost }
 
 // The request target the gate forwards byte for byte: it starts with "/", holds printable ASCII only (no space, tab,
 // CR, LF, "#" or "\\"), and the URL parser gives it back unchanged, so what was checked is what goes out.
@@ -227,7 +218,11 @@ const SIGV4_MEMBERS = ['access_key_id', 'region', 'service']
 function keyPolicy(k) {
   const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
   if (bad.length) throw new Error(`${k.name}: unknown member ${bad[0]}`)
-  if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined || k.site.mint !== undefined)))) throw new Error(`${k.name}: bad site`)
+  if (k.site !== undefined && (k.site === null || typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined || k.site.mint !== undefined)))) throw new Error(`${k.name}: bad site`)
+  for (const m of ['header', 'template', 'prefix', 'query']) if (k.site?.[m] !== undefined && typeof k.site[m] !== 'string') throw new Error(`${k.name}: site.${m} is text`)
+  // The header goes on after every STI-* header was dropped (section 7.4 step 11), so it cannot be one of them.
+  if (k.site?.header !== undefined && (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(k.site.header) || /^sti-/i.test(k.site.header))) throw new Error(`${k.name}: site.header is the name of a header, not of an STI-* one`)
+  if (k.site?.template !== undefined && k.site.template.split('{secret}').length !== 2) throw new Error(`${k.name}: the site template holds {secret} once`)
   // A SigV4 site is the whole site: the access key id (not secret), the region and the service it signs for.
   const v4 = k.site?.sigv4
   if (v4 !== undefined && (Object.keys(k.site).length !== 1 || typeof v4 !== 'object' || Object.keys(v4).length !== 3 || !SIGV4_MEMBERS.every(m => typeof v4[m] === 'string') ||
@@ -236,7 +231,7 @@ function keyPolicy(k) {
   const basic = k.site?.basic
   if (basic !== undefined && (Object.keys(k.site).length !== 1 || typeof basic !== 'object' || basic === null || Object.keys(basic).length !== 1 || typeof basic.username !== 'string' ||
     !/^[\x20-\x39\x3b-\x7e]{1,256}$/.test(basic.username))) throw new Error(`${k.name}: bad basic site`)
-  if (k.exp !== undefined && !Number.isInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
+  if (k.exp !== undefined && !Number.isSafeInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
   if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
   // `always_ask` (section 8.2): the user marked the key so that no pass answer approves it.
   if (k.always_ask !== undefined && typeof k.always_ask !== 'boolean') throw new Error(`${k.name}: always_ask is true or false`)
@@ -247,11 +242,12 @@ function keyPolicy(k) {
   // `body_handles` (section 7.4) is the key's own too: whether a request using it may carry handles in its body.
   if (k.body_handles !== undefined && k.body_handles !== 'refuse' && k.body_handles !== 'pass') throw new Error(`${k.name}: body_handles is "refuse" or "pass"`)
   // The rest is exactly a secret_use detail's rules.
-  detail({ identifier: k.name, locations: k.locations, actions: k.actions, paths: k.paths, deny_paths: k.deny_paths, limits: k.limits, approval: k.approval })
+  detail({ type: 'secret_use', identifier: k.name, locations: k.locations, actions: k.actions, paths: k.paths, deny_paths: k.deny_paths, limits: k.limits, approval: k.approval })
 }
 
-// What the approval card shows the user as the agent's words: no control, zero-width or bidi characters, 500 at most.
-const plainWords = s => [...String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ')].slice(0, 500).join('')
+// What the approval card shows the user as the agent's words: no control, zero-width, bidi or tag character, 500 at most.
+const UNSEEN_RUN = new RegExp(`[${UNSEEN}]+`, 'gu')
+const plainWords = s => [...String(s).replace(UNSEEN_RUN, ' ')].slice(0, 500).join('')
 
 // The hour is the wall-clock hour at `at` in `tz` (section 5.3), or in the swap point's local time without one. Across
 // a DST change that is simply the hour the clock shows: a skipped hour never matches, a repeated one matches twice.
@@ -262,14 +258,29 @@ function withinHours(hours, at, tz) {
   return p[0] < p[1] ? h >= p[0] && h < p[1] : h >= p[0] || h < p[1]
 }
 
+// What a remembered read is tied to besides its card (section 8): the headers as they go upstream, which the card does not
+// show. With one more or another one (`Sudo: root`, say) the same read can be answered as another user or with more in it,
+// so it is asked again. Left out are the ones the swap point writes itself (the site's header, SigV4's four), the ones it
+// never sends on, and those that only say which try or trace this is. Exact names, in no order.
+const PER_REQUEST = new Set(['traceparent', 'tracestate', 'sentry-trace', 'x-request-id', 'x-stainless-retry-count'])
+const SIGV4_WRITES = new Set(['authorization', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'])
+const NOT_SENT = /^(?:sti-.*|dpop|range|if-range|accept-encoding|accept-charset|proxy-authorization)$/
+function headersHash(headers, site, siteHeader) {
+  const lines = headers.map(([h, v]) => [h.toLowerCase(), v])
+    .filter(([h]) => !NOT_SENT.test(h) && !PER_REQUEST.has(h) && !(site.sigv4 ? SIGV4_WRITES.has(h) : h === siteHeader?.toLowerCase()))
+    .map(([h, v]) => `${h}:${v}\n`)
+  return sha(lines.sort().join(''))
+}
+
 export class Gate {
   #keys = new Map()      // by name, each with its value
   #handles = new Map()   // { name, exp } by handle
   #recent = new Map()    // per-minute windows: request times by counter id, oldest first, never more than the limit
   #sent = new Map()      // quotas: { n: requests sent, until: when the counter can go (its grant link's expiry, ms) }
   #decisions = 0
-  #pending = new Set()   // consumer and key of each card waiting for the user
-  #remembered = new Map()
+  #pending = new Set()   // root grant (or local) and key of each card waiting for the user
+  #remembered = new Map() // by digest, the headers sent on and, for a remote consumer, its holder key
+  #names = new Map()     // the holder key behind each remote consumer name: { holder, root, until }
   #revoked = new Set()   // grant jti values
   #approvals = new Map() // approval jti values seen, with when
   #chains = new Map()    // verified grant chains by SHA-256, so a busy agent's chain is checked once, not per request
@@ -289,13 +300,6 @@ export class Gate {
     for (const k of keys) {
       keyPolicy(k)
       if (typeof k.value !== 'string' || k.value.length < 8) throw new Error(`${k.name}: value missing or shorter than 8 characters`)
-      if (!k.locations?.length) throw new Error(`${k.name}: a key with no locations is refused`)
-      const locations = k.locations.map(l => {
-        const u = new URL(l)
-        const h = normalizeHost(u.host)
-        if (u.protocol !== 'https:' || !h || u.pathname !== '/' || u.search || u.username) throw new Error(`${k.name}: bad location ${l}`)
-        return `https://${h}`
-      })
       // Two kinds of site (section 5.2): a header with a template, or one query parameter (Google's `key=`).
       // A minted site (section 5.2) is a header site whose secret is a token minted with the value; the manifest shows
       // only its kind.
@@ -304,20 +308,26 @@ export class Gate {
       if (k.site?.mint !== undefined) mintPolicy(k.name, k.site.mint, k.value)
       if ((site.sigv4 || site.basic) && /[\x00-\x1f\x7f]/.test(k.value)) throw new Error(`${k.name}: a value holds a control character`)
       if (site.query !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(site.query)) throw new Error(`${k.name}: a query site names one plain parameter`)
-      if (site.query === undefined && !site.sigv4 && !site.basic && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
       // A header carries no control character: CR or LF would start another header, and HTTP stacks that refuse them
       // would fail the request only after its receipt was written. A query site percent-encodes the value instead.
       if (site.query === undefined && !site.sigv4 && !site.basic && /[\x00-\x1f\x7f]/.test((site.mint ? '' : k.value) + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
-      if (!site.sigv4 && !site.basic && !/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
-      const key = { accessKeyId: k.site?.sigv4?.access_key_id, mint: k.site?.mint, retired: [], approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
+      if (!site.sigv4 && !site.basic && !/^(?:[A-Za-z0-9-]{0,15}[_-])?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits or -, the last one - or _`)
+      // The search (section 7.4 step 3) must find the handle where this site puts it. One it does not find would go out
+      // as it is, on a request no rule of the key has looked at.
+      if (!site.sigv4 && !site.basic) {
+        const h = mint(k.name), at = find(site.query !== undefined ? `/?${site.query}=${site.prefix}${h}` : site.template.replace('{secret}', () => site.prefix + h))
+        if (at.length !== 1 || at[0].handle !== h) throw new Error(`${k.name}: a handle in this site would not be found; put no letter or digit next to {secret}`)
+      }
+      const key = { accessKeyId: k.site?.sigv4?.access_key_id, mint: k.site?.mint, minted: [], retired: [], approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...Object.fromEntries(Object.entries(k).filter(([, v]) => v !== undefined)), site }
       this.#keys.set(k.name, key)
       if (key.mint) {
         if (!post) throw new Error(`${k.name}: a minted site needs a way to reach its token endpoint`)
         // A minted token, and a refresh token the endpoint rotated in, are scrubbed like the value from then on; the
-        // last eight of each are kept for that (section 7.5).
+        // last eight of each are kept for that (section 7.5), each in its own list: in one, a run of rotations pushed
+        // out tokens that still work.
         key.minter = new Minter(key, { post, clock: this.clock, log: e => this.#log(e), onToken: ({ token, refresh }) => {
-          key.retired = [...key.retired, token].slice(-8)
-          if (refresh) { key.retired = [...key.retired, key.value].slice(-16); key.value = refresh }
+          key.minted = [...key.minted, token].slice(-8)
+          if (refresh) { key.retired = [...key.retired, key.value].slice(-8); key.value = refresh }
           this.scrubber = new Scrubber(this.secrets())
         } })
       }
@@ -365,7 +375,7 @@ export class Gate {
     if (!member) throw new Error('not a custodian statement')
     if (claims.iss !== this.anchor.id || claims.aud !== this.audience) throw new Error('statement is for another swap point')
     if (Object.keys(claims).some(c => !['iss', 'aud', 'iat', 'seq', member].includes(c))) throw new Error('a statement with a claim it cannot have')
-    if (!Number.isInteger(claims.iat) || !Number.isInteger(claims.seq)) throw new Error('iat and seq are whole numbers')
+    if (!Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.seq)) throw new Error('iat and seq are whole numbers')
     const list = claims[member]
     if (!Array.isArray(list)) throw new Error(`${member} is a list`)
     if (member === 'revoked') { if (list.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti') }
@@ -388,7 +398,13 @@ export class Gate {
   rotate(name) {
     const k = this.#keys.get(name)
     if (!k) throw new Error(`no key ${name}`)
-    if (k.handle) this.#handles.delete(k.handle)
+    if (k.handle) this.#handles.get(k.handle).rotated = true
+    return this.#issue(k)
+  }
+
+  // A handle this swap point issued stays known, so an old one is answered for what it is: rotated, or expired.
+  #issue(k) {
+    const { name } = k
     k.handle = mint(name)
     k.handleExp = this.handleTTL > 0 ? Math.floor(this.clock().getTime() / 1000) + this.handleTTL : null
     this.#handles.set(k.handle, { name, exp: k.handleExp })
@@ -402,13 +418,13 @@ export class Gate {
   // Reading it mints a new handle for any key whose handle has expired.
   manifest() {
     const now = this.clock().getTime() / 1000
-    for (const k of this.#keys.values()) if (k.handleExp && now >= k.handleExp) this.rotate(k.name)
+    for (const k of this.#keys.values()) if (k.handleExp && now >= k.handleExp) this.#issue(k)
     return {
       stand_in: '1.0', audience: this.audience, receipt_jwk: this.receiptSigner.jwk, max_body: this.maxBody,
       keys: [...this.#keys.values()].map(k => ({
         name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
         ...(k.deny_paths.length ? { deny_paths: k.deny_paths } : {}), ...(k.withhold_fields.length ? { withhold_fields: k.withhold_fields } : {}),
-        ...(k.body_handles === 'pass' ? { body_handles: 'pass' } : {}), limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
+        ...(k.body_handles === 'pass' ? { body_handles: 'pass' } : {}), limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp !== undefined ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
         ...(k.note ? { note: k.note } : {}),
         base_url: `${this.audience}/${k.locations[0].slice('https://'.length)}`,
       })),
@@ -416,17 +432,18 @@ export class Gate {
   }
 
   // The manifest a relay gives a remote consumer (section 6): only with a grant and a proof for
-  // `GET {publicURL}/.well-known/stand-in`, and only the keys the grant's leaf names. Throws the reason otherwise.
-  manifestFor({ grant, proof }) {
+  // `GET {audience}/.well-known/stand-in`, and only the keys the grant's leaf names. Throws the reason otherwise.
+  // `query`: what follows the path in the request, as it stands; the proof's rqh binds it.
+  manifestFor({ grant, proof, query = '', contentType = '' }) {
     const now = this.clock().getTime() / 1000
     const leaf = this.#verified(grant, now)
-    this.proofs.check(proof, { holder: leaf.cnf.jwk, method: 'GET', url: `${this.publicURL}/.well-known/stand-in`, chain: grant, body: Buffer.alloc(0), now })
+    this.proofs.check(proof, { holder: leaf.cnf.jwk, method: 'GET', url: `${this.audience}/.well-known/stand-in${query}`, chain: grant, body: Buffer.alloc(0), contentType, now })
     const named = new Set(leaf.authorization_details.map(d => d.identifier))
     const m = this.manifest()
     return { ...m, keys: m.keys.filter(k => named.has(k.name)) }
   }
 
-  secrets() { return [...this.#keys.values()].flatMap(k => [k.value, ...k.retired].map(value => ({ name: k.name, value }))) }
+  secrets() { return [...this.#keys.values()].flatMap(k => [k.value, ...k.minted, ...k.retired].map(value => ({ name: k.name, value }))) }
 
   // What a forward still needs before it goes out: a minted site's token (section 5.2), minted now unless one is
   // still good for a minute. Throws when the token endpoint gives none; the caller answers 502 upstream.
@@ -437,15 +454,26 @@ export class Gate {
     return { ...forward, headers: [...forward.headers, [k.site.header, k.site.template.replace('{secret}', () => token)]] }
   }
 
-  #log(entry) { this.receipts.write(entry) }
+  // Every line but a statement (exactly as it was signed) goes through here. What an agent or a grant wrote is cleaned
+  // of values first (section 9), and a host that is no host name is cut only then: a cut before could leave most of one.
+  #log(entry) {
+    const e = { ...entry }
+    for (const m of ['method', 'host', 'path', 'consumer']) if (typeof e[m] === 'string') e[m] = this.scrubber.receiptText(e[m])
+    // http_request raises a method to upper case, so a value typed there is one in any case.
+    if (e.method?.length > 7 && this.scrubber.holdsAnyCase(e.method)) e.method = RECEIPT_WITHHELD
+    if (typeof e.host === 'string') e.host = e.host.slice(0, 255)
+    this.receipts.write(e)
+  }
 
   // A line after the response (section 9): what the scrub found in the answer to forward receipt `of`. Not a
   // decision, so it counts against no quota; it is chained like every other line.
   notice({ of, name, notices }) { this.#log({ decision: 'notice', of, name, notices }) }
 
-  #refuse(code, detail, ctx) {
+  // The words go to the agent and may repeat what it typed: cleaned like the receipt.
+  #refuse(code, detail, ctx, retry) {
+    detail = this.scrubber.receiptText(detail)
     try { this.#log({ ...ctx, decision: 'refuse', code }) } catch { /* the refusal stands either way */ }
-    return refusal(code, detail)
+    return refusal(code, detail, retry)
   }
 
   // Is there room for one more request this minute? Drops times older than a minute from the front; records nothing.
@@ -472,7 +500,8 @@ export class Gate {
       const c = v.claims
       if (v.header.typ !== 'sti-approval+jwt' || !['allow', 'deny'].includes(c.decision)) return 'not an approval'
       if (c.aud !== this.audience) return 'the approval is for another swap point'
-      if (!Number.isInteger(c.iat) || !Number.isInteger(c.exp) || !(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
+      if (!Number.isSafeInteger(c.iat) || !Number.isSafeInteger(c.exp) || !(Math.abs(now / 1000 - c.iat) <= 120) || c.exp - c.iat > 300) return 'the approval is stale'
+      try { inTime(c, now / 1000) } catch { return 'the approval is stale' }
       // Oldest first, by insertion: stop at the first one still fresh instead of walking them all.
       for (const [j, t] of this.#approvals) { if (now - t <= 600_000) break; this.#approvals.delete(j) }
       if (typeof c.jti !== 'string' || !c.jti || this.#approvals.has(c.jti)) return 'the approval was already used'
@@ -505,13 +534,28 @@ export class Gate {
     for (const [id, c] of this.#sent) if (c.until <= now) this.#sent.delete(id)
     for (const [id, l] of this.#recent) if (!l.length || now - l.at(-1) >= 60_000) this.#recent.delete(id)
     for (const [d, r] of this.#remembered) if (!(r.until > now) || !(r.uses > 0)) this.#remembered.delete(d)
+    for (const [c, n] of this.#names) if (!(n.until > now)) this.#names.delete(c)
+  }
+
+  // A remote consumer's name is its leaf's `sub` and `jti`, and a holder writes both itself in a grant it derives. So a
+  // name belongs to the holder key it came with first: with another key it is refused, or an agent could take the name of
+  // one the user trusts, and with it that one's place on the card, in the receipts and in a pass (section 5.4). A name
+  // the custodian gave (a root) wins over one a holder took. Kept while the grant lives, and four hours, the life of a
+  // pass, after a card with it was answered.
+  #claim(consumer, leaf, now) {
+    const holder = thumbprint(leaf.cnf.jwk), root = leaf.links.length === 1, had = this.#names.get(consumer)
+    if (had && had.until > now && had.holder !== holder && (had.root || !root)) throw new Error('another holder has a grant with this sub and jti')
+    const same = had?.holder === holder
+    this.#names.set(consumer, { holder, root: root || (same && had.root), until: Math.max(leaf.exp * 1000, same ? had.until : 0) })
+    return consumer
   }
 
   // Asks the approver about one card. Returns a refusal, or null when the user approved this digest. The answer can
   // take minutes, so it is judged by the clock at the time it comes.
-  async #ask(card, digest, method, ctx, alwaysAsk) {
+  async #ask(card, digest, rememberAs, method, ctx, alwaysAsk) {
     let answer = this.approver ? await this.approver({ ...card, digest }) : null
-    const now = this.clock().getTime()
+    const now = this.clock().getTime(), named = this.#names.get(ctx.consumer)
+    if (named) named.until = Math.max(named.until, now + 4 * 3600_000)
     if (!answer) return this.#refuse('approval-timeout', 'no answer from the user', ctx)
     if (this.signedOnly || this.approverKeys.length) {
       const signed = this.#signedApproval(answer.jws, now)
@@ -533,7 +577,7 @@ export class Gate {
     // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most; an answer
     // whose `remember` or `uses` is not a whole number is not remembered.
     const { remember, uses = 20 } = answer
-    if (SAFE.has(method) && Number.isInteger(remember) && remember > 0 && Number.isInteger(uses) && !pass && !alwaysAsk) this.#remembered.set(digest, { until: now + Math.min(remember, 3600) * 1000, uses: Math.min(uses, 20) - 1 })
+    if (SAFE.has(method) && Number.isSafeInteger(remember) && remember > 0 && Number.isSafeInteger(uses) && !pass && !alwaysAsk) this.#remembered.set(rememberAs, { until: now + Math.min(remember, 3600) * 1000, uses: Math.min(uses, 20) - 1 })
     return null
   }
 
@@ -541,14 +585,14 @@ export class Gate {
   // request goes out under what is in force then (G10). The proof was fresh and used when the request came, and the
   // limits have counted it, so neither is asked twice. First whether the client still waits: one that left sees no
   // answer and asks again, and the user would approve the same write twice. Returns a refusal, or null.
-  #changed(gone, handle, h, k, leaf, budgets, ctx) {
+  #changed(gone, h, k, leaf, budgets, ctx) {
     const at = this.clock(), now = at.getTime() / 1000
     if (gone?.()) return this.#refuse('approval-timeout', 'the client left while the card was open, so nothing was sent', ctx)
     if (leaf?.links.some(l => this.#revoked.has(l.jti))) return this.#refuse('consumer-proof', 'the grant was revoked while the card was open', ctx)
     if (leaf && !(leaf.until > now)) return this.#refuse('consumer-proof', 'the grant ran out while the card was open', ctx)
     if (h.exp && now >= h.exp) return this.#refuse('expired', `this handle for ${k.name} expired while the card was open; read the manifest again`, ctx)
-    if (this.#handles.get(handle) !== h) return this.#refuse('unknown-handle', 'the handle was rotated while the card was open', ctx)
-    if (k.exp && now >= k.exp) return this.#refuse('expired', `${k.name} expired while the card was open`, ctx)
+    if (h.rotated) return this.#refuse('unknown-handle', 'the handle was rotated while the card was open', ctx)
+    if (k.exp !== undefined && now >= k.exp) return this.#refuse('expired', `${k.name} expired while the card was open`, ctx)
     for (const [lim] of budgets) if (lim.hours && !withinHours(lim.hours, at, lim.tz)) return this.#refuse('outside-hours', `${k.name} only between ${lim.hours} ${lim.tz ?? 'local time'}`, ctx)
     return null
   }
@@ -565,19 +609,23 @@ export class Gate {
     const at = this.clock(), now = at.getTime()
     if ((++this.#decisions & 1023) === 0) this.#sweep(now)
     const method = req.method.toUpperCase(), body = req.body ?? Buffer.alloc(0)
-    const host = normalizeHost(req.host)
-    const ctx = { method, host: host ?? String(req.host).slice(0, 255), path: String(req.path), consumer: req.remote ? 'remote' : 'local' }
+    const host = normalizeHost(req.host), hash = sha(body)
+    const ctx = { method, host: host ?? String(req.host), path: String(req.path), consumer: req.remote ? 'remote' : 'local', exposure: 'E0', body_sha256: hash }
+    // A host no key is bound to can be a value the agent typed, in lower case by now, or the part of one before its
+    // first `/`: neither member of the receipt says it then (section 9).
+    const bound = host !== null && [...this.#keys.values()].some(k => k.locations.includes(`https://${host}`))
+    if (!bound && this.scrubber.holdsAnyCase(String(req.host) + String(req.path))) ctx.host = ctx.path = RECEIPT_WITHHELD
     if (!host) return this.#refuse('bad-host', 'the host is not a plain DNS name', ctx)
     const origin = `https://${host}`
     // TRACE echoes the request, value and all; CONNECT opens a tunnel no rule can see into; a body on GET or HEAD has
     // no meaning (RFC 9110 9.3.1) and is how requests get smuggled past a server that ignores it.
-    if (method === 'TRACE' || method === 'CONNECT') return this.#refuse('bad-request', `${method} is not forwarded`, ctx)
+    if (method === 'TRACE' || method === 'CONNECT') return this.#refuse('bad-request', 'TRACE and CONNECT are not forwarded', ctx)
     // An upgrade (WebSocket, h2c) turns the connection into a stream no rule or scrub sees into.
     if (req.upgrade) return this.#refuse('bad-request', 'an upgrade is not forwarded', ctx)
     if ((method === 'GET' || method === 'HEAD') && body.length) return this.#refuse('bad-request', `a ${method} request has no body`, ctx)
     if (req.headers.filter(([h]) => h.toLowerCase() === 'content-type').length > 1) return this.#refuse('bad-request', 'Content-Type is sent more than once', ctx)
     if (!exactTarget(origin, req.path)) return this.#refuse('path-not-plain', 'the target must start with / and survive URL parsing unchanged', ctx)
-    if (![...this.#keys.values()].some(k => k.locations.includes(origin))) return this.#refuse('host-not-bound', `${host} is not bound to any key`, ctx)
+    if (!bound) return this.#refuse('host-not-bound', `${ctx.host} is not bound to any key`, ctx)
 
     // A handle belongs in exactly one place, the site of its key. Anywhere else, something is steering the request;
     // in the body only when the one handle in the headers and target is a key's whose body_handles is "pass" (an
@@ -604,33 +652,34 @@ export class Gate {
     let leaf = null
     if (req.remote) {
       try {
+        if (!req.remote.grant || !req.remote.proof) throw new Error('this request needs one STI-Grant and one DPoP header')
         leaf = this.#verified(req.remote.grant, now / 1000)
         // The URL the proof must name is the gate's own, built from what it checked, never one the caller passes.
         const contentType = req.headers.find(([h]) => h.toLowerCase() === 'content-type')?.[1] ?? ''
         ctx.proof = this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, contentType, now: now / 1000 })
+        ctx.consumer = this.#claim(`grant:${leaf.sub}:${leaf.jti}`, leaf, now)
       } catch (e) { return this.#refuse('consumer-proof', e.message, ctx) }
-      ctx.consumer = `grant:${leaf.sub}:${leaf.jti}`
     }
     if (!placed.length) {
       // Nothing to attach. A remote consumer may not use the swap point as an open proxy even to bound hosts.
       if (leaf) return this.#refuse('out-of-grant', 'a remote request must use a handle', ctx)
-      this.#log({ ...ctx, decision: 'forward', name: null, exposure: 'none' })
-      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^sti-/i.test(h)), name: null, receipt: this.receipts.n - 1 } }
+      this.#log({ ...ctx, decision: 'forward' })
+      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^(?:sti-.*|dpop)$/i.test(h)), name: null, receipt: this.receipts.n - 1 } }
     }
 
     const p = placed[0]
     const h = this.#handles.get(p.handle)
     const name = h?.name
-    const k = name && this.#keys.get(name)
+    const k = name && !h.rotated && this.#keys.get(name)
     if (!k) return this.#refuse('unknown-handle', 'this swap point did not issue that handle, or it was rotated', ctx)
     ctx.name = name
     if (h.exp && now / 1000 >= h.exp) return this.#refuse('expired', `this handle for ${name} expired; read the manifest again`, ctx)
     if (k.site.query !== undefined) {
       if (!p.query) return this.#refuse('handle-outside-site', `${name} goes only in the query parameter ${k.site.query}`, ctx)
       if (p.param !== `${k.site.query}=${k.site.prefix}${k.handle}`) return this.#refuse('site-shape', `the query must hold exactly ${k.site.query}=<handle>`, ctx)
-      // One parameter of that name: with a second one, which the upstream reads is up to the upstream.
-      const named = q => { try { return [...new URLSearchParams(q).keys()][0] } catch { return null } }
-      if (p.params.filter(x => named(x) === k.site.query).length !== 1) return this.#refuse('site-shape', `the query holds ${k.site.query} more than once`, ctx)
+      // One parameter of that name, in any spelling an upstream may decode to it: with a second one, which the upstream
+      // reads is up to the upstream.
+      if (p.params.filter(x => decodeName(x.split('=', 1)[0]) === k.site.query).length !== 1) return this.#refuse('site-shape', `the query holds ${k.site.query} more than once`, ctx)
     } else if (k.site.sigv4) {
       // The handle stands as the access key id in the agent's own SigV4 Authorization; its signature is not checked
       // (the agent signed with a made-up secret) and is replaced (section 5.2).
@@ -655,11 +704,11 @@ export class Gate {
       if (req.headers.filter(([x]) => x.toLowerCase() === k.site.header.toLowerCase()).length !== 1) return this.#refuse('site-shape', `${k.site.header} is sent more than once`, ctx)
     }
     if (!k.locations.includes(origin)) return this.#refuse('not-bound-here', `${name} is not bound to ${host}`, ctx)
-    if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
+    if (k.exp !== undefined && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
     const pathOnly = req.path.split('?')[0]
     if ((k.paths.length || k.deny_paths.length || k.site.sigv4 || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
     if (rewritesPath(req.headers)) return this.#refuse('path-not-plain', 'a header that rewrites the path upstream (X-Original-URL, say)', ctx)
-    if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
+    if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow this method`, ctx)
     // A Basic site takes one gzip coding (git compresses its fetch requests), read as it decompresses.
     const gz = k.site.basic && plain !== null
     if (encodedBody(gz ? req.headers.filter(([h]) => h.toLowerCase() !== 'content-encoding') : req.headers)) return this.#refuse('encoded-body', 'a request with a handle sends its body uncompressed, in UTF-8', ctx)
@@ -676,7 +725,7 @@ export class Gate {
         // Every detail of the link that allows the request applies, not the first: its limits count and the strictest
         // approval wins, so the order of the details never decides anything.
         const lds = allowing(link, { name, origin, method, path: pathOnly })
-        if (!lds.length) return this.#refuse('out-of-grant', `the grant does not allow ${method} ${host}${pathOnly} with ${name}`, ctx)
+        if (!lds.length) return this.#refuse('out-of-grant', `the grant does not allow this request with ${name}`, ctx)
         for (const [ld, i] of lds) linked.push([ld, `${link.link_sha256}:${i}`, link.exp * 1000])
       }
     }
@@ -684,8 +733,9 @@ export class Gate {
     const budgets = [[k.limits, name, Infinity], ...linked.map(([ld, jti, until]) => [ld.limits, `${jti}:${name}`, until])]
     for (const [lim, id] of budgets) {
       if (lim.hours && !withinHours(lim.hours, at, lim.tz)) return this.#refuse('outside-hours', `${name} only between ${lim.hours} ${lim.tz ?? 'local time'}`, ctx)
-      if (!this.#roomThisMinute(id, lim.per_minute, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx)
-      if (lim.quota > 0 && (this.#sent.get(id)?.n ?? 0) >= lim.quota) return this.#refuse('quota', `${name} used its quota`, ctx)
+      if (!this.#roomThisMinute(id, lim.per_minute, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx, Math.max(1, Math.ceil((this.#recent.get(id)[0] + 60_000 - now) / 1000)))
+      // A quota comes back only with a new key or grant; an hour keeps an agent that waits from asking all day.
+      if (lim.quota > 0 && (this.#sent.get(id)?.n ?? 0) >= lim.quota) return this.#refuse('quota', `${name} used its quota`, ctx, 3600)
     }
     for (const [lim, id, until] of budgets) {
       if (lim.per_minute > 0) this.#recent.get(id).push(now)
@@ -698,29 +748,30 @@ export class Gate {
     if (need === 'each' || (need === 'writes' && !SAFE.has(method))) {
       const card = {
         // `path` is the whole target, query included: `?amount=999999` is part of what the user approves.
-        name, consumer: ctx.consumer, method, origin, path: req.path, body_sha256: sha(body), body_bytes: body.length,
+        name, consumer: ctx.consumer, method, origin, path: req.path, body_sha256: hash, body_bytes: body.length,
         agent_says: req.reason ? plainWords(req.reason) : null, exposure: 'E0',
       }
       const digest = sha(JSON.stringify([card.name, card.consumer, card.method, card.origin, card.path, card.body_sha256]))
-      const rem = this.#remembered.get(digest)
+      const rememberAs = SAFE.has(method) ? `${digest} ${headersHash(req.headers, k.site, p.header)} ${leaf ? thumbprint(leaf.cnf.jwk) : 'local'}` : null, rem = this.#remembered.get(rememberAs)
       if (SAFE.has(method) && rem && rem.until > now && rem.uses > 0) rem.uses--
       else {
-        // One card at a time per consumer and key (section 8): an agent cannot bury the user in cards hoping one is
-        // approved without reading. A request that is not approved gives its place in the limits back.
-        const slot = `${ctx.consumer}\n${name}`
+        // One card at a time per root grant (or for all local agents) and key (section 8): an agent cannot bury the user
+        // in cards hoping one is approved without reading, nor by deriving a grant for each. A request that is not
+        // approved gives its place in the limits back.
+        const slot = `${leaf ? leaf.links[0].link_sha256 : 'local'}\n${name}`
         if (this.#pending.has(slot)) { this.#refund(budgets, now); return this.#refuse('approval-timeout', `a card for ${name} is already waiting for the user`, ctx) }
         this.#pending.add(slot)
         let refused
-        try { refused = await this.#ask(card, digest, method, ctx, k.always_ask === true) ?? this.#changed(req.gone, p.handle, h, k, leaf, budgets, ctx) } finally { this.#pending.delete(slot) }
+        try { refused = await this.#ask(card, digest, rememberAs, method, ctx, k.always_ask === true) ?? this.#changed(req.gone, h, k, leaf, budgets, ctx) } finally { this.#pending.delete(slot) }
         if (refused) { this.#refund(budgets, now); return refused }
       }
       ctx.approved = digest
     }
 
-    try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body), ...(bodyHandles ? { body_handles: bodyHandles } : {}) }) } catch { this.#refund(budgets, now); return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
+    try { this.#log({ ...ctx, decision: 'forward', ...(bodyHandles ? { body_handles: bodyHandles } : {}) }) } catch { this.#refund(budgets, now); return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
     // A request that carries a value asks for the whole response: with Range, a reflecting upstream could hand the
     // value back a few bytes at a time, no piece holding a form the scrub knows.
-    const kept = req.headers.filter(([h]) => !/^sti-/i.test(h) && !/^(range|if-range)$/i.test(h))
+    const kept = req.headers.filter(([h]) => !/^(?:sti-.*|dpop|range|if-range)$/i.test(h))
     if (p.query) {
       const params = [...p.params]
       params[p.at] = `${k.site.query}=${encodeURIComponent(k.value)}`
@@ -730,9 +781,8 @@ export class Gate {
       // Signed again with the real key: the agent's date, payload hash and token go; S3 (and any request that had one)
       // gets the payload hash header; host, content-type, content-md5 and every x-amz-* header are signed.
       const { region, service } = k.site.sigv4
-      const drop = new Set(['authorization', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'])
-      const hs = kept.filter(([h]) => !drop.has(h.toLowerCase()))
-      if (service === 's3' || kept.some(([h]) => h.toLowerCase() === 'x-amz-content-sha256')) hs.push(['X-Amz-Content-SHA256', sha(body)])
+      const hs = kept.filter(([h]) => !SIGV4_WRITES.has(h.toLowerCase()))
+      if (S3_FAMILY.has(service) || kept.some(([h]) => h.toLowerCase() === 'x-amz-content-sha256')) hs.push(['X-Amz-Content-SHA256', hash])
       const when = amzDate(this.clock())   // now: a card may have been open for minutes
       hs.push(['X-Amz-Date', when])
       const sign = hs.map(([h]) => h.toLowerCase()).filter(l => l.startsWith('x-amz-') || l === 'content-type' || l === 'content-md5')

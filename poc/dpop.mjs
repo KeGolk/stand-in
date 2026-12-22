@@ -1,7 +1,7 @@
 // DPoP (RFC 9449) for remote consumers: each request carries a one-time proof signed by the grant holder's key, for
 // this exact method and URL, tied to the grant chain by `ath`. A chain copied out of a transcript is useless alone.
 import { randomUUID, createHash } from 'node:crypto'
-import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u } from './jose.mjs'
+import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u, inTime } from './jose.mjs'
 
 // RFC 9449 section 4.3: scheme and host compared case-insensitively, no query, no fragment. Nothing else is folded:
 // a proof for /user is not a proof for /evil/user (Hushporter's relay accepts either path as a suffix of the other).
@@ -60,6 +60,7 @@ export class ProofChecker {
     if (header.typ !== 'dpop+jwt' || !header.jwk) throw new Error('not a DPoP proof')
     if (thumbprint(header.jwk) !== thumbprint(holder)) throw new Error('DPoP key is not the grant holder')
     const { claims } = verifyJWS(proof, header.jwk)
+    inTime(claims, now)
     if (claims.htm !== method.toUpperCase()) throw new Error('DPoP proof is for another method')
     if (!sameHtu(claims.htu, htu(url))) throw new Error('DPoP proof is for another URL')
     if (claims.ath !== sha256u(chain)) throw new Error('DPoP proof is for another grant')

@@ -88,7 +88,7 @@ func TestNoAllocationFromContentLength(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(c, "POST /g.example.com/x HTTP/1.1\r\nHost: x\r\nContent-Length: 16000000\r\n\r\n")
+		fmt.Fprintf(c, "POST /g.example.com/x HTTP/1.1\r\nHost: %s\r\nContent-Length: 16000000\r\n\r\n", e.ln.Addr())
 		conns = append(conns, c)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -116,7 +116,7 @@ func TestHeaderNameWithValueDropped(t *testing.T) {
 		"X-" + strings.ToUpper(hex.EncodeToString([]byte(v)))} {
 		name.Store(n)
 		c, _ := net.Dial("tcp", e.ln.Addr().String())
-		fmt.Fprintf(c, "GET /n.example.com/x HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n", e.handle("N_KEY"))
+		fmt.Fprintf(c, "GET /n.example.com/x HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n", e.ln.Addr(), e.handle("N_KEY"))
 		c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		raw, _ := io.ReadAll(c)
 		c.Close()

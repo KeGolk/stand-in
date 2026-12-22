@@ -593,10 +593,19 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	rawHost, rest := splitTarget(req.Target)
 	d.host, d.rest = rawHost, rest
 	h, ok := normHost(rawHost)
+	// A host no key is bound to can be a value the agent typed, in lower case
+	// once it is a host name, or the part of one before its first '/': neither
+	// member of the receipt says it then (section 9), nor does the refusal.
+	bound, hides := ok && sp.hostBound(h), false
+	if !bound && !sp.scrub.Load().nameClean(rawHost+rest) {
+		d.host, d.rest, hides = receiptWithheld, receiptWithheld, true
+	}
 	if !ok {
 		return 0, refuse("bad-host", "the host is not a plain host name")
 	}
-	d.host = h
+	if !hides {
+		d.host = h
+	}
 	// 2. Method, target and binding. TRACE echoes the request, value and all;
 	// CONNECT is a tunnel no rule sees into; a body on GET or HEAD has no
 	// meaning (RFC 9110 9.3.1) and is how requests get smuggled.
@@ -604,7 +613,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return 0, refuse("bad-request", "method must be uppercase ASCII letters")
 	}
 	if req.Method == "TRACE" || req.Method == "CONNECT" {
-		return 0, refuse("bad-request", req.Method+" is not forwarded")
+		return 0, refuse("bad-request", "TRACE and CONNECT are not forwarded")
 	}
 	// An upgrade (WebSocket, h2c) turns the connection into a stream no rule
 	// or scrub sees into.
@@ -619,14 +628,16 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	if rest == "" {
 		rest = "/"
-		d.rest = rest
+		if !hides {
+			d.rest = rest
+		}
 	}
 	if !exactTarget(rest) {
 		return 0, refuse("path-not-plain", "the target is not exact")
 	}
 	d.pathPart, d.query, _ = strings.Cut(rest, "?")
-	if !sp.hostBound(h) {
-		return 0, refuse("host-not-bound", h+" is not bound to any key")
+	if !bound {
+		return 0, refuse("host-not-bound", d.host+" is not bound to any key")
 	}
 	// 3. Where the handles are.
 	plain := gunzipped(req, sp.cfg.MaxBody)
@@ -724,7 +735,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		}
 		links, err := sp.verifyChain(grant, now)
 		if err != nil {
-			debugf("grant: %v", err)
+			sp.debugf("grant: %v", err)
 			return 0, refuse("consumer-proof", "the grant does not verify")
 		}
 		ct, _ := req.get("Content-Type")
@@ -737,7 +748,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		}
 		leaf := links[len(links)-1]
 		if proofMark, err = checkProof(in, leaf, now); err != nil {
-			debugf("proof: %v", err)
+			sp.debugf("proof: %v", err)
 			return 0, refuse("consumer-proof", "the DPoP proof does not verify")
 		}
 		d.links = links
@@ -761,7 +772,11 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		}
 		d.proof = proofMark
 		leaf := d.links[len(d.links)-1]
-		d.consumer = "grant:" + leaf.sub + ":" + leaf.jti
+		consumer := "grant:" + leaf.sub + ":" + leaf.jti
+		if !sp.claim(consumer, leaf, len(d.links) == 1, now) {
+			return 0, refuse("consumer-proof", "another holder has a grant with this sub and jti")
+		}
+		d.consumer = consumer
 	}
 	if len(fs) == 0 {
 		if d.remote {
@@ -888,7 +903,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return 0, refuse("path-not-plain", "a header that rewrites the path upstream (X-Original-URL, say)")
 	}
 	if len(pol.Actions) > 0 && !slices.Contains(pol.Actions, req.Method) {
-		return 0, refuse("out-of-scope", "the key does not allow "+req.Method)
+		return 0, refuse("out-of-scope", "the key does not allow this method")
 	}
 	// 7. Body encoding, method override, paths, grant links.
 	if encoded {
@@ -1055,6 +1070,28 @@ func (sp *SwapPoint) refund(d *dec) {
 	d.charged = nil
 }
 
+// claim takes a remote consumer's name, its leaf's sub and jti, for the
+// leaf's holder key. A holder writes both itself in a grant it derives, so a
+// name belongs to the key it came with first: with another key it is refused,
+// or an agent could take the name of one the user trusts, and with it that
+// one's place on the card, in the receipts and in a pass (section 5.4). A name
+// the custodian gave (a root) wins over one a holder took. It is kept while
+// the grant lives, and for the life of a pass after a card with it was
+// answered. Caller holds mu.
+func (sp *SwapPoint) claim(consumer string, leaf *Link, root bool, now int64) bool {
+	n := sp.names[consumer]
+	if n != nil && n.until > now && n.holder != leaf.cnf.thumb && (n.root || !root) {
+		return false
+	}
+	if n == nil || n.holder != leaf.cnf.thumb {
+		n = &consumerName{holder: leaf.cnf.thumb}
+		sp.names[consumer] = n
+	}
+	n.root = n.root || root
+	n.until = max(n.until, leaf.exp)
+	return true
+}
+
 func (sp *SwapPoint) budget(id string, exp int64) *budget {
 	b := sp.budgets[id]
 	if b == nil {
@@ -1079,6 +1116,11 @@ func (sp *SwapPoint) sweep(now, nowMs int64) {
 			delete(sp.remember, dg)
 		}
 	}
+	for c, n := range sp.names {
+		if n.until <= now {
+			delete(sp.names, c)
+		}
+	}
 }
 
 func (sp *SwapPoint) route(req *Request, bw *bufio.Writer) bool {
@@ -1093,8 +1135,11 @@ func (sp *SwapPoint) route(req *Request, bw *bufio.Writer) bool {
 		}
 	}
 	if ref != nil {
-		debugf("refused %s: %s", ref.code, ref.detail)
+		sp.debugf("refused %s: %s", ref.code, ref.detail)
 		sp.writeReceipt(d.receipt(), ref.code)
+		// The words go to the agent and may repeat what it typed: cleaned like
+		// the receipt.
+		ref.detail = sp.scrub.Load().receiptText(ref.detail)
 		writeRefusal(bw, req, ref)
 		return true
 	}

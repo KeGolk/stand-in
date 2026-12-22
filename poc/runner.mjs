@@ -442,14 +442,16 @@ export async function run(cfg, { names, argv, env = process.env, cwd = process.c
   let keys, receipts
   try {
     keys = runPolicy(cfg)
-    receipts = new Receipts(cfg.receipts.path, { key: cfg.receipts.key_hex ? Buffer.from(cfg.receipts.key_hex, 'hex') : null, head: cfg.receipts.head ?? null })
+    receipts = Receipts.open(cfg.receipts)
   } catch (e) { stderr.write(`stand-in: refusing to start: ${e.message}\n`); return 78 }
   const d = decideRun(keys, { names, argv, env, cwd })
+  // What was typed is cleaned as in every receipt (section 9): a value typed where a name or a program goes is not written.
+  const all = new Scrubber(cfg.keys.map(k => ({ name: k.name, value: k.value }))), clean = t => all.receiptText(t)
   try {
-    receipts.write(d.refuse ? { decision: 'refuse', code: d.refuse.code, names, program: argv[0] ?? '' }
+    receipts.write(d.refuse ? { decision: 'refuse', code: d.refuse.code, names: names.map(clean), program: clean(argv[0] ?? '') }
       : { decision: 'run', names, program: d.program, argv_sha256: argvDigest(argv.slice(1)), exposure: 'E2' })
   } catch { return say('audit-failed', 'the receipt could not be written; nothing ran') }
-  if (d.refuse) return say(d.refuse.code, d.refuse.detail)
+  if (d.refuse) return say(d.refuse.code, clean(d.refuse.detail))
   const scrubber = new Scrubber(d.keys.map(k => ({ name: k.name, value: k.value }))).forBytes()
   const child = spawn(d.program, d.args, { argv0: d.argv0, env: d.env, cwd, stdio: [d.stdin ? 'pipe' : 'inherit', 'pipe', 'pipe'] })
   if (d.stdin) { child.stdin.on('error', () => {}); child.stdin.end(d.stdin) }

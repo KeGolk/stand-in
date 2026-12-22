@@ -25,12 +25,14 @@ export function canonicalTarget(target) {
 
 const trimAll = v => v.trim().replace(/\s+/g, ' ')
 
+// The services of the S3 family sign the path as it is and always send the payload hash (botocore's endpoint rules say
+// `disableDoubleEncoding` for exactly these); every other service encodes the path once more.
+export const S3_FAMILY = new Set(['s3', 's3-outposts', 's3-object-lambda', 's3express'])
 // The Authorization header for one request. `headers` is [[name, value]], lowercased or not; `sign` names the ones
-// to sign (lowercase; `host` is always signed). The path is the canonical target's; S3 signs it as it is, every
-// other service encodes it once more.
+// to sign (lowercase; `host` is always signed). The path is the canonical target's.
 export function signV4({ method, host, target, headers, body, accessKeyId, secret, region, service, amzDate, sign }) {
   const [path, query = ''] = target.split(/\?(.*)/s)
-  const uri = service === 's3' ? path : uriEncode(path, false)
+  const uri = S3_FAMILY.has(service) ? path : uriEncode(path, false)
   const q = query === '' ? '' : query.split('&').map(p => { const [k, v = ''] = p.split(/=(.*)/s); return [k, v] }).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0).map(([k, v]) => `${k}=${v}`).join('&')
   const all = new Map([['host', [host]]])
   for (const [h, v] of headers) { const l = h.toLowerCase(); if (l !== 'host' && sign.includes(l)) all.set(l, [...(all.get(l) ?? []), trimAll(v)]) }

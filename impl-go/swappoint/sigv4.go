@@ -54,6 +54,15 @@ func uriEncode(s string, slash bool) string {
 var queryAuth = map[string]bool{"x-amz-algorithm": true, "x-amz-credential": true, "x-amz-date": true, "x-amz-expires": true,
 	"x-amz-signedheaders": true, "x-amz-signature": true, "x-amz-security-token": true}
 
+// s3Family are the services that sign the path as it is and always send the
+// payload hash (botocore's endpoint rules say disableDoubleEncoding for exactly
+// these); every other service encodes the path once more.
+var s3Family = map[string]bool{"s3": true, "s3-outposts": true, "s3-object-lambda": true, "s3express": true}
+
+// sigv4Writes are the headers the swap point writes itself at a SigV4 site; the
+// agent's own do not go on.
+var sigv4Writes = map[string]bool{"authorization": true, "x-amz-date": true, "x-amz-content-sha256": true, "x-amz-security-token": true}
+
 func canonicalPiece(s string) bool {
 	d, err := url.PathUnescape(s)
 	if err != nil || !utf8.ValidString(d) {
@@ -103,7 +112,7 @@ func amzDate(ms int64) string { return time.UnixMilli(ms).UTC().Format("20060102
 func signV4(method, host, target string, headers []Header, body []byte, s *SigV4Site, secret, date string, sign map[string]bool) string {
 	path, query, _ := strings.Cut(target, "?")
 	uri := path
-	if s.Service != "s3" {
+	if !s3Family[s.Service] {
 		uri = uriEncode(path, false)
 	}
 	var q []string
@@ -151,22 +160,19 @@ func signV4(method, host, target string, headers []Header, body []byte, s *SigV4
 
 // sigV4Headers is what goes upstream for a SigV4 key: the agent's headers
 // without its date, payload hash, token and Authorization; the payload hash
-// header for S3 (or when the agent sent one); a fresh date; the signature.
+// header for the S3 family (or when the agent sent one); a fresh date; the signature.
 func sigV4Headers(in []Header, d *dec, host string) []Header {
 	k := d.key
 	var out []Header
 	had := false
 	for _, h := range in {
-		switch strings.ToLower(h.Name) {
-		case "x-amz-content-sha256":
-			had = true
-			continue
-		case "authorization", "x-amz-date", "x-amz-security-token":
-			continue
+		ln := strings.ToLower(h.Name)
+		had = had || ln == "x-amz-content-sha256"
+		if !sigv4Writes[ln] {
+			out = append(out, h)
 		}
-		out = append(out, h)
 	}
-	if k.Site.SigV4.Service == "s3" || had {
+	if s3Family[k.Site.SigV4.Service] || had {
 		out = append(out, Header{"X-Amz-Content-SHA256", hexSHA(d.req.Body)})
 	}
 	date := amzDate(d.atMs)

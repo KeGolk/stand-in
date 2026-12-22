@@ -24,6 +24,8 @@ const serverInfo = { name: 'stand-in-reference', version: '1.0.0-rc' }
 const capabilities = { tools: {} }
 const prefix = 'io.modelcontextprotocol/'
 
+// A header name (RFC 9110 5.6.2).
+const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 function protocolError(code, message, data) {
   return Object.assign(new Error(message), { code, data })
 }
@@ -40,7 +42,6 @@ function modernRequest(method, meta = {}) {
   if (version === MODERN && (!caps || typeof caps !== 'object' || Array.isArray(caps))) throw protocolError(-32602, 'Missing or invalid client capabilities')
   return version === MODERN
 }
-const MAX_BODY = 1 << 20
 
 const TOOLS = [
   {
@@ -67,35 +68,45 @@ const TOOLS = [
 
 const text = o => [{ type: 'text', text: JSON.stringify(o) }]
 const toolError = problem => ({ isError: true, content: text(problem), structuredContent: problem })
+const no = (code, status, detail) => toolError({ type: `tag:ivanm.dev,2026:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status, detail })
+const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 async function httpRequest(a, gone) {
+  // What the schema says, and nothing else: a body that is not a string would otherwise go out as something the agent did
+  // not mean. A null is a member left out.
+  a = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== null))
+  for (const [n, v] of Object.entries(a)) {
+    if (!['key', 'url', 'method', 'headers', 'body', 'reason'].includes(n)) return no('bad-request', 400, 'http_request takes key, url, method, headers, body and reason')
+    if (n === 'headers' ? !isObject(v) || !Object.entries(v).every(([h, x]) => TOKEN.test(h) && typeof x === 'string' && !/[\r\n\0]/.test(x)) : typeof v !== 'string') return no('bad-request', 400, n === 'headers' ? 'headers must be an object of strings' : `${n} must be a string`)
+  }
   const k = gate.manifest().keys.find(x => x.name === a.key)
-  if (!k) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:unknown-key', title: 'unknown key', status: 404, detail: `no key named ${a.key}; call list_keys` })
-  let u
-  try { u = new URL(a.url) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-host', title: 'bad host', status: 400, detail: 'url is not an absolute URL' }) }
-  if (u.protocol !== 'https:' || u.username || u.password || u.hash) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-host', title: 'bad host', status: 400, detail: 'url must be https, with no userinfo or fragment' })
-  const method = String(a.method ?? 'GET').toUpperCase()
-  if (!/^[A-Z]+$/.test(method)) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-request', title: 'bad request', status: 400, detail: 'not an HTTP method' })
+  if (!k) return no('unknown-key', 404, 'no key by that name; call list_keys')
+  const method = (a.method || 'GET').toUpperCase()
+  if (!/^[A-Z]+$/.test(method)) return no('bad-request', 400, 'not an HTTP method')
+  // The host and the target as the agent wrote them, not as a URL parser would tidy them: the gate decides on what is
+  // written, as it does over HTTP, so `/a/../b` and a port are refused here too.
+  const m = /^https:\/\/([^/?#]*)([^#]*)$/i.exec(a.url ?? '')
+  if (!m || m[1].includes('@')) return no('bad-host', 400, 'url must be https://host/path, with no userinfo or fragment')
+  let target = m[2].startsWith('/') ? m[2] : '/' + m[2]
+  const query = target.split(/\?(.*)/s)[1]
   const body = Buffer.from(a.body ?? '')
-  if (body.length > MAX_BODY) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:too-large', title: 'too large', status: 413, detail: 'body over 1 MiB' })
-  // The target as the URL parser gives it: what the gate checks is what the server sends.
-  let target = u.pathname + u.search
-  const headers = Object.entries(a.headers ?? {}).map(([h, v]) => [String(h), String(v)])
-  if (headers.some(([h]) => /^sti-/i.test(h))) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:site-shape', title: 'site shape', status: 403, detail: 'STI-* headers are set by the swap point, not the tool' })
-  if (k.site.query && u.searchParams.has(k.site.query)) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:site-shape', title: 'site shape', status: 403, detail: `leave out ${k.site.query}=; the swap point adds it` })
-  if (k.site.query) target += (u.search ? '&' : '?') + `${k.site.query}=${k.site.prefix}${k.handle}`
+  if (body.length > gate.maxBody) return no('too-large', 413, `request bodies are taken up to ${gate.maxBody} bytes`)
+  const headers = Object.entries(a.headers ?? {})
+  if (headers.some(([h]) => /^sti-/i.test(h))) return no('site-shape', 403, 'STI-* headers are set by the swap point, not the tool')
+  if (k.site.query && new URLSearchParams(query ?? '').has(k.site.query)) return no('site-shape', 403, `leave out ${k.site.query}=; the swap point adds it`)
+  if (k.site.query) target += (query === undefined ? '?' : query === '' ? '' : '&') + `${k.site.query}=${k.site.prefix}${k.handle}`
   // A SigV4 key (section 5.2): the handle stands as the access key id; the swap point signs.
   else if (k.site.basic) headers.push(['Authorization', 'Basic ' + Buffer.from(`${k.site.basic.username}:${k.handle}`).toString('base64')])
   else if (k.site.sigv4) headers.push(['Authorization', `AWS4-HMAC-SHA256 Credential=${k.handle}/${new Date().toISOString().slice(0, 10).replaceAll('-', '')}/${k.site.sigv4.region}/${k.site.sigv4.service}/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}`])
   else headers.push([k.site.header, k.site.template.replace('{secret}', () => k.site.prefix + k.handle)])
   // The same hop rules as the HTTP binding (7.4, before step 1): an upgrade is refused, hop-by-hop headers dropped.
   const hop = forThisHop(headers)
-  const d = await gate.decide({ method, host: u.host, path: target, headers: hop.headers, body, reason: a.reason ?? null, upgrade: hop.upgrade, gone })
+  const d = await gate.decide({ method, host: m[1], path: target, headers: hop.headers, body, reason: a.reason ?? null, upgrade: hop.upgrade, gone })
   if (d.refuse) return toolError(d.refuse.problem)
   let fwd
-  try { fwd = await gate.prepare(d.forward) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream', status: 502, detail: 'the token endpoint gave no token for this key; nothing went to the upstream' }) }
+  try { fwd = await gate.prepare(d.forward) } catch { return no('upstream', 502, 'the token endpoint gave no token for this key; nothing went to the upstream') }
   let up
-  try { up = await sendUpstream(fwd, { method, body, dial }) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream unreachable', status: 502, detail: 'the upstream did not answer' }) }
+  try { up = await sendUpstream(fwd, { method, body, dial }) } catch { return no('upstream', 502, 'the upstream could not be reached or did not answer') }
   const seen = {}
   // A body in a coding fetch did not decode is withheld, as over HTTP (7.5).
   const coded = undecoded(up)

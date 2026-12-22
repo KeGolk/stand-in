@@ -299,6 +299,14 @@ const CASES = [
     const k = await run(['DEPLOY_KEY'], ['deploytool', 'up'], { act: { signal: 'SIGTERM' } })
     check(k.code === 143, `a program killed by SIGTERM gave ${k.code}, not 143`)
   }],
+  ['X11', 'a value typed where a key name or a program goes is not in the receipt or the refusal', async () => {
+    for (const [what, names, argv] of [['as the program', ['DEPLOY_KEY'], [V.DEPLOY_KEY]], ['in a path to a program', ['DEPLOY_KEY'], [`./${V.DEPLOY_KEY}/tool`]], ['as a key name', [V.GH_TOKEN], ['gh', 'api']]]) {
+      const r = await run(names, argv)
+      check(r.code === 77 && r.report === null, `a value typed ${what}: exit ${r.code}`)
+      check(!leaks(JSON.stringify(lines().at(-1)), Object.values(V)), `a value typed ${what} is in the receipt`)
+      check(!leaks(r.err, Object.values(V)), `the refusal repeats a value typed ${what}`)
+    }
+  }],
 ]
 
 let pass = 0, fail = 0

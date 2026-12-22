@@ -17,6 +17,15 @@ const link = (key, s) => key ? createHmac('sha256', key).update(s).digest('hex')
 // otherwise be reset by deleting lines. `sync`: every line reaches the disk (fdatasync) before the request leaves,
 // which a relay MUST do (section 9); a failed write or sync is `audit-failed`.
 export class Receipts {
+  // The log of a config (`receipts: { path, key_hex, head }`). Section 9: the key is at least 32 random bytes.
+  // Buffer.from would stop at the first character that is not hex and go on with a shorter key.
+  static open({ path, key_hex, head = null } = {}, o = {}) {
+    if (typeof path !== 'string' || !path) throw new Error('receipts.path is the file to write receipts to')
+    if (typeof key_hex !== 'string' || !/^(?:[0-9a-f]{2}){32,}$/i.test(key_hex)) throw new Error('receipts.key_hex is the receipt key in hex, at least 32 bytes')
+    if (head !== null && !(Number.isSafeInteger(head?.count) && head.count >= 0 && typeof head.last === 'string')) throw new Error('receipts.head is {count, last}')
+    return new Receipts(path, { ...o, key: Buffer.from(key_hex, 'hex'), head })
+  }
+
   constructor(path, { key = null, head = null, sync = false } = {}) {
     Object.assign(this, { path, key, sync })
     const text = existsSync(path) ? readFileSync(path, 'utf8') : ''

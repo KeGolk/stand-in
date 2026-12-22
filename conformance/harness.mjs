@@ -62,11 +62,12 @@ export class Upstream {
     if (rec.host === 'mint.example') {
       // The API a minted token unlocks: 200 with the Authorization it got (reflected, so the scrub must catch the
       // token) for a token this upstream issued and has not seen expire, 401 for anything else. echo-refresh hands
-      // back the refresh token now valid, which the swap point must scrub too.
+      // back the refresh token now valid, which the swap point must scrub too; echo-last the last 16 tokens of the
+      // endpoint, oldest first.
       const t = /^Bearer (\S+)$/.exec(q.headers.authorization ?? '')?.[1]
       const live = t && this.issued.find(x => x.token === t && !x.refresh)
       s.writeHead(live ? 200 : 401, { 'content-type': 'application/json' })
-      return s.end(JSON.stringify(live ? { you: q.headers.authorization, ...(rec.target.startsWith('/echo-refresh') ? { refresh: this.validRefresh.get(live.path) } : {}) } : { message: 'Bad credentials' }))
+      return s.end(JSON.stringify(live ? { you: q.headers.authorization, ...(rec.target.startsWith('/echo-refresh') ? { refresh: this.validRefresh.get(live.path) } : {}), ...(rec.target.startsWith('/echo-last') ? { last: this.issued.filter(x => x.path === live.path).slice(-16).map(x => x.token) } : {}) } : { message: 'Bad credentials' }))
     }
     const cred = ['authorization', 'x-api-key'].map(h => q.headers[h]).find(Boolean) ?? ''
     const path = rec.target.split('?')[0], form = new URLSearchParams(rec.target.split('?')[1] ?? '').get('form')
@@ -127,6 +128,10 @@ export class Upstream {
       if (form === 'all' || form === 'all-stream') this.minted = SHAPES.map(sh => sample(sh))
       // `form` longest, longest-stream: the same at each shape's greatest length, the last characters arriving one by one.
       if (form === 'longest' || form === 'longest-stream') this.minted = SHAPES.map(sh => sample(sh, true))
+      // `form` long-stream: the formats issuers have grown (GitHub's app tokens hold a JWT, about 520 characters today and
+      // longer with more claims; GitLab job tokens hold one too), far longer than any tail a stream holds back, in pieces
+      // of 97 bytes.
+      if (form === 'long-stream') this.minted = SHAPES.filter(sh => /,\}$/.test(sh)).flatMap(sh => [sample(sh, 1000), sample(sh, 1900)])
       if (form === 'headers') {
         const t = run(40)
         this.minted = [t]
@@ -179,7 +184,8 @@ export class Upstream {
         for (const t of this.minted) { const end = text.indexOf(t, at) + t.length; for (let to = end - 8; to <= end; to++) await send(to) }
         return s.end(text.slice(at))
       }
-      for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
+      const step = form === 'long-stream' ? 97 : 5
+      for (let i = 0; i < text.length; i += step) { s.write(text.slice(i, i + step)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
     if (path.endsWith('/fields')) {
@@ -239,8 +245,9 @@ export function sample(pattern, longest = false) {
     else if (pattern.startsWith('(?:', i)) { const e = pattern.indexOf(')', i); const words = pattern.slice(i + 3, e).split('|'); atom = [longest ? words.reduce((a, b) => b.length > a.length ? b : a) : pick(words)]; i = e + 1 }
     else if (pattern[i] === '[') { const e = pattern.indexOf(']', i + 1); atom = klass(pattern.slice(i + 1, e)); i = e + 1 }
     else { atom = [pattern[i]]; i++ }
-    const q = pattern.slice(i).match(/^\{(\d+)(?:,(\d+))?\}/)
-    const n = q ? Number((longest && q[2]) || q[1]) : 1
+    // A run with no end to it (`{36,}`) is `longest` characters when a number is given, else 600.
+    const q = pattern.slice(i).match(/^\{(\d+)(,(\d*))?\}/)
+    const n = q ? Number(longest && q[2] ? q[3] || (longest === true ? 600 : longest) : q[1]) : 1
     if (q) i += q[0].length
     for (let k = 0; k < n; k++) out += pick(atom)
   }
@@ -349,16 +356,18 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exi
 // a 0600 file that the leak check reads too; the IUT may log, but never a value.
 export async function launch(command, config, work) {
   const path = join(work, `config-${randomBytes(4).toString('hex')}.json`)
-  writeFileSync(path, JSON.stringify(config), { mode: 0o600 })
+  writeFileSync(path, typeof config === 'string' ? config : JSON.stringify(config), { mode: 0o600 })
   const logPath = path.replace(/\.json$/, '.log')
   const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', path)), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' }, detached: process.platform !== 'win32', windowsHide: true })
   const kill = track(child)
   let log = ''
   const done = new Promise((resolve, reject) => {
-    const t = setTimeout(() => { kill(); reject(new Error('the IUT did not print "listening URL" within 15 s')) }, 15000)
+    // What a program that does not start says is kept like the rest, for the leak check and for a case to read.
+    const failed = why => { writeFileSync(logPath, log, { mode: 0o600 }); reject(Object.assign(new Error(why), { log })) }
+    const t = setTimeout(() => { kill(); failed('the IUT did not print "listening URL" within 15 s') }, 15000)
     child.stdout.on('data', d => { log += d; const m = log.match(/listening (http:\/\/127\.0\.0\.1:\d+)/); if (m) { clearTimeout(t); resolve(m[1]) } })
     child.stderr.on('data', d => { log += d })
-    child.on('exit', code => { clearTimeout(t); reject(new Error(`the IUT exited with ${code}`)) })
+    child.on('close', code => { clearTimeout(t); failed(`the IUT exited with ${code}`) })
   })
   const url = await done
   return { url, stop: () => { kill(); writeFileSync(logPath, log, { mode: 0o600 }) }, child }
@@ -366,7 +375,8 @@ export async function launch(command, config, work) {
 
 // A request with exactly the bytes given, for request targets fetch would clean up. Returns the status, or 0 if the
 // IUT closed the connection.
-export function raw(base, requestLine, headers = [], body = '') {
+// `host`: another Host than the address connected to; null sends none.
+export function raw(base, requestLine, headers = [], body = '', host = new URL(base).host) {
   const { hostname, port } = new URL(base)
   return new Promise(resolve => {
     const sock = connect(Number(port), hostname)
@@ -374,7 +384,7 @@ export function raw(base, requestLine, headers = [], body = '') {
     sock.on('data', d => { data = Buffer.concat([data, d]) })
     sock.on('error', () => resolve({ status: 0, text: '' }))
     sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t }) })
-    sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\nHost: ${hostname}:${port}\r\n${headers.map(h => h + '\r\n').join('')}${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}Connection: close\r\n\r\n${body}`)]))
+    sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\n${host === null ? '' : `Host: ${host}\r\n`}${headers.map(h => h + '\r\n').join('')}${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}Connection: close\r\n\r\n${body}`)]))
     setTimeout(() => sock.destroy(), 5000)
   })
 }
@@ -384,12 +394,14 @@ export function raw(base, requestLine, headers = [], body = '') {
 // entities of any length, \u, \x and percent escapes, NULs, undone three times over. An encoding the reference
 // misses is then not missed by the judge too.
 export function leaks(text, values) {
-  const t = String(text)
+  const t = String(text), view = decodedView(t)
   const mine = judgeDecode(t)
   // Also in lowercase: header names arrive lowercased, and a lowercased value is most of it (all of a hex one).
   const low = mine.toLowerCase()
-  return values.some(v => forms(v).some(f => t.includes(f)) || decodedView(t).includes(v) || mine.includes(v) || low.includes(v.toLowerCase()))
+  return values.some(v => formsOf(v).some(f => t.includes(f)) || view.includes(v) || mine.includes(v) || low.includes(v.toLowerCase()))
 }
+const known = new Map()
+const formsOf = v => { let f = known.get(v); if (!f) known.set(v, f = forms(v)); return f }
 // The body of a raw response, chunked or not, as far as it got: a cut stream keeps what arrived before the cut.
 export function rawBody(text) {
   const end = text.indexOf('\r\n\r\n')

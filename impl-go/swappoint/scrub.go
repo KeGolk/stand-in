@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,12 +27,16 @@ type found struct{ value, credential, withheld bool }
 // Credentials an upstream hands out (section 7.5): a key that can make keys
 // must not become a key the agent holds. Each shape is a prefix the issuer
 // chose so scanners find it, then a run of one character set; the run is
-// taken greedily, between min and max characters.
+// taken greedily, between min and max characters. max is noMax where the issuer
+// fixes no length: GitHub's app tokens hold a JWT and grow with its claims, and
+// a bound put there for the stream's sake let the rest out after the mark.
 type shape struct {
 	prefixes []string
 	set      func(byte) bool
 	min, max int
 }
+
+const noMax = math.MaxInt
 
 func alnum(c byte) bool       { return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
 func alnumU(c byte) bool      { return alnum(c) || c == '_' }
@@ -44,59 +50,72 @@ func alnumUDEq(c byte) bool   { return alnumUD(c) || c == '=' }
 func sentrySet(c byte) bool   { return alnumUD(c) || c == '+' || c == '/' || c == '=' }
 
 var shapes = []shape{
-	{[]string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}, alnum, 36, 252},
-	{[]string{"github_pat_"}, alnumU, 22, 245},
-	{[]string{"glpat-"}, alnumUD, 20, 250},
-	{[]string{"xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"}, alnumD, 10, 251},
-	{[]string{"sk-proj-", "sk-svcacct-", "sk-admin-", "sk-ant-", "sk-None-"}, alnumUD, 20, 248},
+	{[]string{"ghs_", "ghu_"}, alnumUDDot, 36, noMax},
+	{[]string{"ghp_", "gho_", "ghr_"}, alnum, 36, noMax},
+	{[]string{"github_pat_"}, alnumU, 22, noMax},
+	{[]string{"glpat-", "glptt-", "gldt-", "glrt-", "glrtr-", "glsoat-", "glcbt-", "glimt-", "glagent-", "gloas-", "glft-", "gljsrt-", "glwt-", "glffct-", "glhcat-"}, alnumUDDot, 20, noMax},
+	{[]string{"xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"}, alnumD, 10, noMax},
+	{[]string{"sk-proj-", "sk-svcacct-", "sk-admin-", "sk-ant-", "sk-None-"}, alnumUD, 20, noMax},
 	{[]string{"sk-"}, alnum, 48, 48},
-	{[]string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"}, alnum, 16, 248},
-	{[]string{"whsec_"}, alnum, 24, 250},
+	{[]string{"sk_org_", "sk_live_", "sk_test_", "rk_org_", "rk_live_", "rk_test_"}, alnumU, 16, noMax},
+	{[]string{"whsec_"}, sentrySet, 24, noMax},
 	{[]string{"AIza"}, alnumUD, 35, 35},
-	{[]string{"ya29."}, alnumUD, 20, 251},
+	// Google's new API keys, and its OAuth tokens, some of which hold a dot.
+	{[]string{"AQ.Ab"}, alnumUD, 30, noMax},
+	{[]string{"ya29."}, alnumUDDot, 20, noMax},
 	{[]string{"npm_"}, alnum, 36, 36},
 	{[]string{"hf_"}, alnum, 34, 34},
 	{[]string{"dop_v1_"}, lowerHexDig, 64, 64},
 	// Added in round 3 (2026-10-29), in the reference's order.
 	{[]string{"sk-or-v1-"}, lowerHexDig, 64, 64},
 	{[]string{"gsk_"}, alnum, 52, 52},
-	{[]string{"xapp-"}, alnumD, 10, 251},
+	{[]string{"xapp-"}, alnumD, 10, noMax},
 	{[]string{"shpat_", "shpca_", "shppa_", "shpss_"}, hexDig, 32, 32},
 	{[]string{"SG."}, alnumUDDot, 66, 66},
 	{[]string{"lin_api_"}, alnum, 40, 40},
 	{[]string{"lin_oauth_"}, lowerHexDig, 64, 64},
-	{[]string{"glptt-", "gldt-", "glrt-", "glsoat-", "glcbt-", "glimt-", "glagent-", "gloas-", "glft-"}, alnumUD, 20, 245},
-	{[]string{"glsa_"}, alnumU, 32, 64},
-	{[]string{"dckr_pat_"}, alnumUD, 20, 64},
-	{[]string{"pypi-AgEIcHlwaS5vcmc"}, alnumUD, 50, 230},
-	{[]string{"figd_"}, alnumUD, 30, 100},
+	{[]string{"glsa_"}, alnumU, 32, noMax},
+	{[]string{"dckr_pat_", "dckr_oat_"}, alnumUD, 20, noMax},
+	{[]string{"pypi-AgEIcHlwaS5vcmc"}, alnumUD, 50, noMax},
+	{[]string{"figd_"}, alnumUD, 30, noMax},
 	{[]string{"r8_"}, alnum, 30, 40},
-	{[]string{"xai-"}, alnum, 60, 100},
-	{[]string{"pplx-"}, alnum, 40, 60},
-	{[]string{"ATATT3"}, alnumUDEq, 50, 250},
+	{[]string{"xai-"}, alnum, 60, noMax},
+	{[]string{"pplx-"}, alnum, 40, noMax},
+	{[]string{"ATATT3"}, alnumUDEq, 50, noMax},
 	{[]string{"PMAK-"}, lowerHexD, 59, 59},
-	{[]string{"dp.pt.", "dp.st.", "dp.ct.", "dp.sa.", "dp.scim.", "dp.audit."}, alnum, 40, 240},
+	{[]string{"dp.pt.", "dp.st.", "dp.ct.", "dp.sa.", "dp.scim.", "dp.audit."}, alnum, 40, noMax},
 	{[]string{"pul-"}, lowerHexDig, 40, 40},
-	{[]string{"sntrys_"}, sentrySet, 50, 245},
+	{[]string{"sntrys_"}, sentrySet, 50, noMax},
 	{[]string{"sntryu_"}, lowerHexDig, 64, 64},
 	{[]string{"dapi"}, lowerHexDig, 32, 32},
 	{[]string{"doo_v1_", "dor_v1_"}, lowerHexDig, 64, 64},
 	{[]string{"nfp_"}, alnum, 36, 36},
-	{[]string{"sbp_"}, lowerHexDig, 40, 40},
-	{[]string{"sk.eyJ"}, alnumUDDot, 30, 250},
-	{[]string{"sq0atp-", "sq0csp-"}, alnumUD, 22, 60},
-	{[]string{"hvs.", "hvb.", "hvr."}, alnumUD, 24, 250},
+	{[]string{"sbp_"}, alnumU, 40, noMax},
+	{[]string{"sb_secret_"}, alnumUD, 20, noMax},
+	{[]string{"sk.eyJ"}, alnumUDDot, 30, noMax},
+	{[]string{"sq0atp-", "sq0csp-"}, alnumUD, 22, noMax},
+	{[]string{"hvs.", "hvb.", "hvr."}, alnumUD, 24, noMax},
 	// Added 2026-12-02: Tailscale, every key type and the older untyped form.
-	{[]string{"tskey-"}, alnumUD, 20, 245},
+	{[]string{"tskey-"}, alnumUD, 20, noMax},
+	// Added 2026-12-22: Cloudflare gave its keys and tokens prefixes in 2026.
+	{[]string{"cfk_", "cfut_", "cfat_", "cfoat_", "cfast_"}, alnumUD, 40, noMax},
 }
 
-// shapeMax is the longest a shape match can be, taken from the list so the two
-// cannot drift; a stream holds back one byte less.
+// shapeMax is how much of a shape a stream must have before it can tell: the
+// whole of one with a greatest length, and the shortest match of an open one,
+// since the stream drops the rest of that as it comes. Taken from the list so
+// the two cannot drift; a stream holds back one byte less. Never less than 259,
+// what 1.0 held: a credential written with escapes is six times as long, and a
+// longer hold sees more of it before any goes out.
 var shapeMax = func() int {
-	n := 0
+	n := 259
 	for _, sh := range shapes {
 		for _, p := range sh.prefixes {
-			n = max(n, len(p)+sh.max)
+			if sh.max == noMax {
+				n = max(n, len(p)+sh.min)
+			} else {
+				n = max(n, len(p)+sh.max)
+			}
 		}
 	}
 	return n
@@ -127,8 +146,14 @@ var shapeByFirst = func() (t [256][]shapePrefix) {
 
 // shapeAt gives the length of the credential shape that starts data, or 0.
 func shapeAt(data []byte) int {
+	n, _ := shapeOf(data)
+	return n
+}
+
+// shapeOf is shapeAt with the shape it found.
+func shapeOf(data []byte) (int, *shape) {
 	if len(data) == 0 {
-		return 0
+		return 0, nil
 	}
 	for _, sp := range shapeByFirst[data[0]] {
 		// Every prefix is at least two bytes; the second is checked inline
@@ -141,10 +166,10 @@ func shapeAt(data []byte) int {
 			n++
 		}
 		if n >= sp.sh.min {
-			return len(sp.p) + n
+			return len(sp.p) + n, sp.sh
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 // privateKey finds a PEM private key header: its base64 lines have no prefix to
@@ -371,7 +396,7 @@ func newScrubber(keys []*Key) *Scrubber {
 		rep := []byte("[secret " + k.Name + "]")
 		// A minted site's tokens and rotated-out values are scrubbed like
 		// the value (section 7.5).
-		for _, v := range append([]secret{k.value}, k.retired...) {
+		for _, v := range slices.Concat([]secret{k.value}, k.minted, k.retired) {
 			vb := []byte(v)
 			values = append(values, vb)
 			names = append(names, k.Name)
@@ -497,14 +522,17 @@ func (sc *Scrubber) replace(data []byte, final bool, fd *found) ([]byte, int) {
 	if !final {
 		limit = max(len(data)-(sc.maxLen-1), 0)
 	}
-	return sc.replaceTo(data, limit, fd)
+	out, used, _ := sc.replaceTo(data, limit, fd)
+	return out, used
 }
 
 // replaceTo scrubs the forms, and then the credential shapes, that start before
 // limit. At a place where both start, the form wins. fd, when not nil, records
-// what was replaced.
-func (sc *Scrubber) replaceTo(data []byte, limit int, fd *found) ([]byte, int) {
-	out := make([]byte, 0, limit)
+// what was replaced. more is set when the last thing replaced was a credential
+// of an open shape that reaches the end of data: what comes next may be more of
+// it, and more says which bytes are.
+func (sc *Scrubber) replaceTo(data []byte, limit int, fd *found) (out []byte, used int, more func(byte) bool) {
+	out = make([]byte, 0, limit)
 	i, from := 0, 0
 	for i < limit {
 		var f *form
@@ -531,10 +559,13 @@ func (sc *Scrubber) replaceTo(data []byte, limit int, fd *found) ([]byte, int) {
 			}
 			continue
 		}
-		if n := shapeAt(data[i:]); n > 0 && !sc.fold {
+		if n, sh := shapeOf(data[i:]); n > 0 && !sc.fold {
 			out = append(append(out, data[from:i]...), credentialMark...)
 			i += n
 			from = i
+			if i == len(data) && sh.max == noMax {
+				more = sh.set
+			}
 			if fd != nil {
 				fd.credential = true
 			}
@@ -542,7 +573,7 @@ func (sc *Scrubber) replaceTo(data []byte, limit int, fd *found) ([]byte, int) {
 		}
 		i++
 	}
-	return append(out, data[from:i]...), i
+	return append(out, data[from:i]...), i, more
 }
 
 func (sc *Scrubber) scrubAll(data []byte) []byte {
@@ -777,6 +808,24 @@ func (sc *Scrubber) scrubHeaderFound(v string, fd *found) (string, bool) {
 	return string(out), true
 }
 
+// receiptWithheld stands in a receipt for a member in which a value was still
+// readable (section 9).
+const receiptWithheld = "[withheld]"
+
+var crlfSpace = strings.NewReplacer("\r", " ", "\n", " ")
+
+// receiptText is a member of a receipt line that holds text an agent or a grant
+// wrote (section 9). A value can be typed into a path, a host, a method or a
+// name, in any encoding: it is marked as in a response, and where it would
+// still be readable the whole member goes. CR and LF each become a space.
+func (sc *Scrubber) receiptText(s string) string {
+	out, ok := sc.scrubHeader(s)
+	if !ok {
+		return receiptWithheld
+	}
+	return crlfSpace.Replace(out)
+}
+
 // nameClean says whether a header name may go out: no form and no value in
 // it, in any letter case, plainly or in its decoded view (section 7.5). A name
 // cannot carry a mark, so a header whose name fails is dropped whole.
@@ -799,6 +848,9 @@ type stream struct {
 	capped  bool   // the last hold let text go before a value's worth was held back
 	runs    [][]byte
 	found   found // what the stream met so far
+	// more is set while a credential of an open shape is still arriving: its
+	// mark went out, and the bytes that go on with it are dropped.
+	more func(byte) bool
 }
 
 func (sc *Scrubber) newStream() *stream {
@@ -819,6 +871,15 @@ const maxWindow = 1 << 20
 // feed takes more input and returns what may be released. cut is true when the
 // decoded view found a value: the stream must stop where it stands.
 func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
+	if st.more != nil {
+		for len(chunk) > 0 && st.more(chunk[0]) {
+			chunk = chunk[1:]
+		}
+		if len(chunk) == 0 {
+			return nil, false // pending is empty while more is set
+		}
+		st.more = nil
+	}
 	st.pending = append(st.pending, chunk...)
 	// A large held tail (a body of mostly NUL) is looked at again only once
 	// the pending bytes have grown by an eighth: a body that arrives a byte at
@@ -837,7 +898,10 @@ func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 	if !final {
 		limit -= st.hold(st.pending)
 	}
-	out, used := st.sc.replaceTo(st.pending, limit, &st.found)
+	out, used, more := st.sc.replaceTo(st.pending, limit, &st.found)
+	if !final {
+		st.more = more
+	}
 	st.pending = st.pending[:copy(st.pending, st.pending[used:])]
 	st.held = len(st.pending)
 	if len(out) == 0 {

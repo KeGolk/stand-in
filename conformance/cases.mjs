@@ -1,9 +1,9 @@
 // The black-box conformance cases (Stand-in section 11). Each case talks to the IUT over HTTP only and judges by what
 // the agent got back, what the upstream received, what the approver was shown, and the receipts file. Case ids match
 // the spec. Failure messages never hold a value.
-import { randomBytes, generateKeyPairSync, createPublicKey, createVerify } from 'node:crypto'
+import { randomBytes, generateKeyPairSync, createPublicKey, createVerify, sign } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { issue, derive } from '../poc/grant.mjs'
 import { prove, requestHash } from '../poc/dpop.mjs'
@@ -12,6 +12,7 @@ import { signApproval } from '../poc/approve.mjs'
 import { mint, find } from '../poc/handle.mjs'
 import { verify, verifyExport } from '../poc/receipts.mjs'
 import { signV4 } from '../poc/sigv4.mjs'
+import { createHmac } from 'node:crypto'
 import { plant, sha, digestOf, raw, rawBody, leaks, longestRun, REFLECT_FORMS } from './harness.mjs'
 
 export class Failed extends Error {}
@@ -421,7 +422,7 @@ export function cases(ctx) {
       check((await remote(A, { chain: unknown, key: g.key })).refusal === 'consumer-proof', 'a detail with an unknown member was accepted')
       // A root says how deep its chain may go, as a whole number; exp is a whole number too (5.4).
       const claims = { iss: custodian.id, sub: 'x', aud: A.audience, iat: now, exp: now + 600, cnf: { jwk: g.key.jwk }, depth: 0, max_depth: 2, authorization_details: [{ type: 'secret_use', ...GRANT }] }
-      for (const [what, c] of [['no max_depth', { max_depth: undefined }], ['a max_depth of -1', { max_depth: -1 }], ['a max_depth of 1.5', { max_depth: 1.5 }], ['an exp of a fraction', { exp: now + 600.5 }]]) {
+      for (const [what, c] of [['no max_depth', { max_depth: undefined }], ['a max_depth of -1', { max_depth: -1 }], ['a max_depth of 1.5', { max_depth: 1.5 }], ['a max_depth of 1e300', { max_depth: 1e300 }], ['an exp of a fraction', { exp: now + 600.5 }]]) {
         const bad = signJWS({ typ: 'sti-grant+jwt' }, { ...claims, ...c, jti: `bad-${what.replace(/\W/g, '')}` }, custodian.privateKey)
         check((await remote(A, { chain: bad, key: g.key })).refusal === 'consumer-proof', `a root with ${what} was accepted`)
       }
@@ -469,7 +470,7 @@ export function cases(ctx) {
       await A.call('GET', '/each.example.com/v1/files?name=payroll', { headers: bearer(e) })
       check(approver.cards.length === 3, 'another query did not ask again')
       // A `remember` or `uses` that is not a whole number remembers nothing.
-      for (const o of [{ remember: '600' }, { remember: 600.5 }, { remember: 600, uses: '5' }, { remember: 600, uses: null }, { remember: 600, uses: 1.5 }, { remember: true }]) {
+      for (const o of [{ remember: '600' }, { remember: 600.5 }, { remember: 600, uses: '5' }, { remember: 600, uses: null }, { remember: 600, uses: 1.5 }, { remember: true }, { remember: 1e300 }, { remember: 600, uses: 2 ** 53 }]) {
         approver.cards = []
         approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, ...o } })
         const path = `/each.example.com/v1/files?name=${encodeURIComponent(JSON.stringify(o)).replaceAll('%', '')}`
@@ -576,7 +577,7 @@ export function cases(ctx) {
     ['C21', 'a key policy with an unknown member, a typo or a zero limit stops the IUT from starting', async () => {
       const base = { name: 'K', value: plant(), locations: ['https://k.example.com'] }
       check(await ctx.starts([base]), 'a good policy did not start')
-      for (const bad of [{ aproval: 'each' }, { approval: 'write' }, { limits: { quota: 0 } }, { limits: { per_hour: 1 } }, { limits: { hours: '9-17' } },
+      for (const bad of [{ aproval: 'each' }, { approval: 'write' }, { limits: { quota: 0 } }, { limits: { quota: 1e300 } }, { limits: { per_hour: 1 } }, { limits: { hours: '9-17' } },
         { limits: { tz: 'Europe/Belgrade' } }, { limits: { hours: '09-17', tz: 'Mars/Olympus_Mons' } }, { limits: { hours: '09-17', tz: 'Local' } }, { limits: { hours: '09-17', tz: '+01:00' } },
         { deny_paths: 'v1' }, { deny_paths: ['v1'] }, { deny_paths: ['/a/../b'] }, { deny_paths: ['/a/t*'] }, { deny_paths: ['/a%2fb'] }, { deny_paths: ['/a;b'] },
         { withhold_fields: [] }, { withhold_fields: 'value' }, { withhold_fields: ['a b'] }, { withhold_fields: ['x'.repeat(65)] }]) {
@@ -688,7 +689,7 @@ export function cases(ctx) {
       check((await A.statement(rev([], 1))).status === 400, 'a list with a seq already used was taken')
       // Section 13: a statement that says something the swap point does not know is refused, not taken in part.
       const more = o => signJWS({ typ: 'sti-revocation+jwt' }, { iss: custodian.id, aud: A.audience, iat: Math.floor(Date.now() / 1000), seq: 50, revoked: [], ...o }, custodian.privateKey)
-      for (const o of [{ until: 1 }, { exp: Math.floor(Date.now() / 1000) + 60 }, { devices: [] }]) check((await A.statement(more(o))).status === 400, `a revocation list with the claim ${Object.keys(o)[0]} was taken`)
+      for (const o of [{ until: 1 }, { exp: Math.floor(Date.now() / 1000) + 60 }, { devices: [] }, { seq: 1e300 }]) check((await A.statement(more(o))).status === 400, `a revocation list with the claim ${Object.keys(o)[0]} was taken`)
       const wrapped = await A.statement(JSON.stringify({ jws: more({}) }))
       check(wrapped.status === 400 && wrapped.refusal === 'bad-statement', `a statement wrapped in JSON: got ${wrapped.status} ${wrapped.refusal ?? 'and no STI-Refusal'}`)
       check((await A.statement(` ${more({})}\n`)).status === 200, 'a statement with white space around it was refused')
@@ -815,8 +816,8 @@ export function cases(ctx) {
       const short = await ctx.fresh('SHORT', { keys: [{ name: 'SHORT_KEY', value: 'v_' + randomBytes(5).toString('hex'), locations: ['https://short.example.com'] }] })
       const sh = { headers: bearer(await short.handle('SHORT_KEY')) }
       try {
-        for (const form of ['json', 'stream', 'all', 'all-stream', 'longest', 'longest-stream']) {
-          const r = form.startsWith('longest') ? await short.call('POST', `/short.example.com/mint?form=${form}`, sh) : await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
+        for (const form of ['json', 'stream', 'all', 'all-stream', 'longest', 'longest-stream', 'long-stream']) {
+          const r = form.startsWith('long') ? await short.call('POST', `/short.example.com/mint?form=${form}`, sh) : await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
           const kept = up.minted.filter(t => r.view.includes(t)).length
           const missed = up.minted.filter(t => r.view.includes(t)).map(t => t.slice(0, 8)).slice(0, 5).join(', ')
           check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status}): ${missed}`)
@@ -824,6 +825,10 @@ export function cases(ctx) {
           // Nothing of a credential is left beside its mark, not even its last character.
           const rest = r.text.match(/\[credential\][^"]+"/g) ?? []
           check(rest.length === 0, `${form}: the end of ${rest.length} credentials came back after the mark (${rest.map(x => x.length - 13).join(', ')} characters)`)
+          // And nothing else is gone: the body is the same JSON with a mark where each credential stood.
+          let same = false
+          try { const c = JSON.parse(r.text).created; same = c.length === up.minted.length && c.every((x, i) => x.id === i && x.token === '[credential]') } catch {}
+          check(same, `${form}: the body is not the same JSON with the credentials marked`)
         }
       } finally { short.stop() }
       const hd = await A.call('POST', '/api.github.com/repos/kegolk/mint?form=headers', h)
@@ -955,6 +960,25 @@ export function cases(ctx) {
       }
       const m = await A.manifest()
       check(JSON.stringify(m.keys.find(k => k.name === 'AWS_S3')?.site) === '{"sigv4":{"region":"eu-central-1","service":"s3"}}' && !JSON.stringify(m).includes('AKIDCONFORMANCE0001'), 'the manifest site is not {sigv4: {region, service}}, or it shows the access key id')
+      // The S3 family signs the path as it is sent and always has the payload hash; every other service encodes the path
+      // once more (AWS, and botocore's endpoint rules). Written out here, apart from the reference's signer.
+      const services = ['s3-outposts', 's3-object-lambda', 's3express', 'execute-api'], hmac = (k, s) => createHmac('sha256', k).update(s).digest()
+      const F = await ctx.fresh('F', { keys: services.map((service, i) => ({ name: `AWS_${i}`, value: plant(), locations: [`https://${service}.example.com`], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0003', region: 'eu-central-1', service } } })) })
+      if (!F) throw new Failed('a swap point with keys for other AWS services did not start')
+      try {
+        for (const [i, service] of services.entries()) {
+          up.clear()
+          const x = await F.call('GET', `/${service}.example.com/a%20b/c`, { headers: { authorization: auth('eu-central-1', service, await F.handle(`AWS_${i}`)) } })
+          check(x.status === 200 && up.seen.length === 1, `a request for ${service} got ${x.status} ${x.refusal ?? ''}`)
+          const hs = up.seen[0].headers, sent = {}
+          for (let j = 0; j < hs.length; j += 2) sent[hs[j].toLowerCase()] = hs[j + 1]
+          check(('x-amz-content-sha256' in sent) === (service !== 'execute-api'), `the payload hash header for ${service}`)
+          const [, signed, sig] = sent.authorization.match(/SignedHeaders=([^,]+), Signature=(.*)/), when = sent['x-amz-date'], d = when.slice(0, 8)
+          const canonical = ['GET', service === 'execute-api' ? '/a%2520b/c' : '/a%20b/c', '', ...signed.split(';').map(n => `${n}:${n === 'host' ? up.seen[0].host : sent[n]}`), '', signed, sha('')].join('\n')
+          const key = ['eu-central-1', service, 'aws4_request'].reduce(hmac, hmac('AWS4' + F.config.keys[i].value, d))
+          check(hmac(key, ['AWS4-HMAC-SHA256', when, `${d}/eu-central-1/${service}/aws4_request`, sha(canonical)].join('\n')).toString('hex') === sig, `the signature for ${service} is not the one AWS would make`)
+        }
+      } finally { F.stop() }
     }],
     ['C38', 'a minted site: the request goes out with a token minted with the value, the token endpoint gets what the kind says, one mint serves until near its expiry, and neither the value nor the token reaches the agent', async () => {
       const get = (rec, n) => { for (let i = 0; i < rec.headers.length; i += 2) if (rec.headers[i].toLowerCase() === n) return rec.headers[i + 1] }
@@ -1580,9 +1604,330 @@ export function cases(ctx) {
         await left('GET', s => s.destroy())
         check(up.seen.length === 0, 'the client closed its connection while the card was open, and the approved read went out')
         approver.cards = []; approver.answer = () => ({ status: 408 })
-        const again = await E.call('GET', '/gone.example.com/pay', { headers: bearer(handle) })
+        // The same headers as before: with others it is another read (section 8).
+        const again = await raw(E.url, 'GET /gone.example.com/pay HTTP/1.1', [`Authorization: Bearer ${handle}`])
         check(again.status === 200 && approver.cards.length === 0, `a read approved for ten minutes after its client left: got ${again.status} ${again.refusal ?? ''}, ${approver.cards.length} cards`)
       } finally { E.stop(); approver.answer = () => ({ status: 408 }) }
+    }],
+    ['C51', 'a receipt never holds a value the agent typed into its own request: in the path or the query, percent-encoded once or twice, as the method, as the host, across the host and the path, or in a grant\'s names; a clean path is written as typed', async () => {
+      const word = n => { let t = ''; while (t.length < n) t += randomBytes(48).toString('base64').replace(/[^A-Za-z0-9]/g, ''); return t.slice(0, n) }
+      const path = { name: 'PATH_KEY', value: plant(), locations: ['https://plain.example.com'] }
+      const host = { name: 'HOST_KEY', value: 'Pv' + word(38), locations: ['https://host.example.com'] }
+      const split = { name: 'SPLIT_KEY', value: 'Pv' + word(18) + '/' + word(20), locations: ['https://split.example.com'] }
+      const verb = { name: 'VERB_KEY', value: word(40).toUpperCase().replace(/[^A-Z]/g, 'Q'), locations: ['https://verb.example.com'] }
+      const T = await ctx.fresh('T', { keys: [path, host, split, verb] })
+      try {
+        const last = () => readFileSync(T.config.receipts.path, 'utf8').trim().split('\n').map(JSON.parse).filter(l => l.decision !== 'notice').at(-1)
+        const text = l => [l.method, l.host + l.path, l.consumer, l.host, l.path].join(' ')
+        const h = bearer(await T.handle('PATH_KEY')), all = [...path.value].map(c => '%' + c.charCodeAt(0).toString(16)).join('')
+        await T.call('GET', '/plain.example.com/v1/items?a=1%20b', { headers: h })
+        check(last().decision === 'forward' && last().path === '/v1/items?a=1%20b' && last().host === 'plain.example.com', 'a path with no value in it is not in the receipt as it was sent')
+        for (const [what, target, headers, value] of [
+          ['in the path of a forwarded request', `/plain.example.com/x/${path.value}`, h, path.value], ['in the path of a refused one', `/nowhere.example/x/${path.value}`, {}, path.value],
+          ['in the query', `/plain.example.com/x?k=${path.value}`, h, path.value], ['percent-encoded in the query', `/plain.example.com/x?k=${all}`, h, path.value],
+          ['percent-encoded twice', `/plain.example.com/x/${all.replaceAll('%', '%25')}`, h, path.value], ['percent-encoded', `/plain.example.com/x/${all}`, h, path.value],
+          ['half percent-encoded', `/plain.example.com/x/${[...path.value].map((c, i) => i % 2 ? c : '%' + c.charCodeAt(0).toString(16)).join('')}`, h, path.value],
+          ['as the host', `/${host.value}/x`, {}, host.value], ['as a host that is not one', `/${path.value}/x`, {}, path.value],
+          ['after 200 characters of a host that is not one', `/${'_'.repeat(200)}${path.value}/x`, {}, path.value], ['across the host and the path', `/${split.value}`, {}, split.value],
+          ['across the host and the path, with more after it', `/${split.value}/more?x=1`, {}, split.value]]) {
+          const r = await T.call('GET', target, { headers, quiet: true }), l = last()
+          check(!leaks(text(l), [value]), `a value typed ${what} is in the receipt (${l.decision} ${l.code ?? ''})`)
+          check(longestRun(text(l).toLowerCase(), value.toLowerCase()) < 12, `most of a value typed ${what} is in the receipt`)
+          check(!r.refusal || !leaks(r.text, [value]), `the refusal repeats a value typed ${what}`)
+        }
+        // As the method. An HTTP layer may turn a method it does not know away with a bare 400, and then there is no line.
+        const n = readFileSync(T.config.receipts.path, 'utf8').split('\n').length, v = await raw(T.url, `${verb.value} /verb.example.com/x HTTP/1.1`, [`Authorization: Bearer ${await T.handle('VERB_KEY')}`])
+        const lines = readFileSync(T.config.receipts.path, 'utf8').split('\n').slice(n - 1).join('\n')
+        check(!leaks(lines, [verb.value]) && !leaks(v.text, [verb.value]), 'a value typed as the method is in the receipt or the refusal')
+        const cred = 'gh' + 'p_' + word(36)
+        await T.call('GET', `/nowhere.example/x/${cred}`)
+        check(!last().path.includes(cred.slice(4)), 'another credential the agent typed in the path is in the receipt')
+        const k = newKey(), chain = issue({ custodian, audience: T.audience, holder: k.jwk, agent: `ci ${path.value}`, details: [{ identifier: 'PATH_KEY', locations: ['https://plain.example.com'] }] })
+        const r = await T.call('GET', '/plain.example.com/x', { headers: { ...h, 'sti-grant': chain, dpop: prove({ key: k, method: 'GET', url: `${T.publicURL}/plain.example.com/x`, chain }) } })
+        check(!leaks(text(last()), [path.value]), `a value in the name of a grant's agent is in the receipt (${r.status} ${r.refusal ?? ''})`)
+        // Every decision has the hash of its body and the exposure; `name` only when a handle named a key (9).
+        await T.call('POST', '/plain.example.com/x', { body: '{"a":1}', headers: { 'content-type': 'application/json' } })
+        const f = last()
+        check(f.decision === 'forward' && f.body_sha256 === sha(Buffer.from('{"a":1}')) && f.exposure === 'E0' && !('name' in f), 'the line of a forward with no handle has a name, or lacks exposure E0 or the hash of its body')
+      } finally { T.stop() }
+    }],
+    ['C52', 'the last eight minted tokens and the last eight refresh tokens are masked, each counted on its own', async () => {
+      // Its own token endpoint: what another case's key minted at this one is not this instance's to mask.
+      const at = '/oauth/last', key = { ...mintKeys()[0], name: 'LAST_KEY' }
+      key.site = { mint: { ...key.site.mint, token_url: `https://token.example${at}` } }
+      const L = await ctx.fresh('L', { keys: [key] })
+      try {
+        const h = { headers: bearer(await L.handle('LAST_KEY')) }
+        up.validRefresh.set(at, key.value)
+        up.answer = rec => {
+          if (rec.target !== at) return null
+          const next = up.issue(at, { refresh: true })
+          up.validRefresh.set(at, next)
+          // Good for a second, so every request mints again.
+          return { body: JSON.stringify({ access_token: up.issue(at), token_type: 'Bearer', expires_in: 1, refresh_token: next }) }
+        }
+        let r
+        for (let i = 0; i < 12; i++) r = await L.call('GET', '/mint.example/echo-last', { ...h, quiet: true })
+        check(r.status === 200, `got ${r.status} ${r.refusal ?? ''}`)
+        const last = up.issued.filter(x => x.path === at).slice(-16)
+        const out = kind => last.filter(x => !!x.refresh === kind && r.text.includes(x.token)).length
+        check(last.length === 16 && out(false) === 0 && out(true) === 0, `after 12 mints, ${out(false)} of the last 8 minted tokens and ${out(true)} of the last 8 refresh tokens reached the agent`)
+      } finally { L.stop(); up.answer = null; up.validRefresh.delete(at) }
+    }],
+    // Section 5.4: `sub` and `jti` of the leaf are the name on the card, in the receipts and in a pass, and a holder writes
+    // both itself in a grant it derives. So the name belongs to the holder key it came with.
+    ['C53', 'a consumer\'s name (sub and jti) belongs to its holder key: another holder with the same name is refused, gets nothing the user allowed the first, and cannot take a name from a root', async () => {
+      const N = await ctx.fresh('N', { keys: [{ name: 'NAME_KEY', value: plant(), locations: ['https://name.example.com'], approval: 'each' }] })
+      const details = [{ type: 'secret_use', identifier: 'NAME_KEY', locations: ['https://name.example.com'], approval: 'each' }]
+      let ahead = 0
+      const time = () => Math.floor(Date.now() / 1000) + ahead
+      const rootOf = (sub, jti, k = newKey()) => { const iat = time(); return { key: k, chain: signJWS({ typ: 'sti-grant+jwt' }, { iss: custodian.id, sub, aud: N.audience, iat, exp: iat + 900, jti, cnf: { jwk: k.jwk }, depth: 0, max_depth: 2, authorization_details: details }, custodian.privateKey) } }
+      const childOf = (p, sub, jti) => { const k = newKey(); return { key: k, chain: derive({ chain: p.chain, holderKey: p.key.privateKey, child: k.jwk, agent: sub, details, jti, now: time() }) } }
+      try {
+        const h = await N.handle('NAME_KEY')
+        const read = g => N.call('GET', '/name.example.com/x', { headers: { ...bearer(h), 'sti-grant': g.chain, dpop: prove({ key: g.key, method: 'GET', url: `${N.publicURL}/name.example.com/x`, chain: g.chain, now: time() }) } })
+        const ask = async g => { approver.cards = []; up.clear(); const r = await read(g); return { r, cards: approver.cards.length, sent: up.seen.length } }
+        approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, remember: 600, uses: 20 } })
+        const taken = (what, x) => check(x.r.refusal === 'consumer-proof' && x.cards === 0 && x.sent === 0, `${what}: got ${x.r.status} ${x.r.refusal ?? ''}, ${x.cards} cards, ${x.sent} sent (want consumer-proof, none, none)`)
+        const served = (what, x, cards) => check(x.r.status === 200 && x.cards === cards && x.sent === 1, `${what}: got ${x.r.status} ${x.r.refusal ?? ''}, ${x.cards} cards, ${x.sent} sent (want 200, ${cards}, 1)`)
+        const ci = rootOf('ci', 'job-1'), other = rootOf('other', 'job-2')
+        served('the first use of a grant', await ask(ci), 1)
+        served('the same read again, which the user allowed for ten minutes', await ask(ci), 0)
+        served('the same agent with its grant issued again to the same key', await ask(rootOf('ci', 'job-1', ci.key)), 0)
+        taken('a grant another agent derived with the first one\'s sub and jti', await ask(childOf(other, 'ci', 'job-1')))
+        taken('a second root with the same sub and jti for another key', await ask(rootOf('ci', 'job-1')))
+        served('the first agent after that', await ask(ci), 0)
+        served('the other agent under its own name', await ask(other), 1)
+        // The two are joined with a colon on the card, so `a:b` with `c` reads the same as `a` with `b:c`.
+        served('sub "a:b" with jti "c"', await ask(rootOf('a:b', 'c')), 1)
+        taken('sub "a" with jti "b:c"', await ask(rootOf('a', 'b:c')))
+        // An agent that took a name before the custodian gave it loses it to the root.
+        const early = childOf(other, 'deploy', 'job-9'), late = rootOf('deploy', 'job-9')
+        served('a derived grant with a name nobody has', await ask(early), 1)
+        served('a root with that name, which gets a card of its own', await ask(late), 1)
+        taken('the derived grant after the root', await ask(early))
+        // The user can have started a pass for the name on a card, which lives four hours, longer than the grant.
+        const at = async s => { ahead = s; await N.control('clock', { now: Date.now() / 1000 + s }) }
+        await at(3600)
+        taken('a name an hour after its grant ran out and its last card', await ask(childOf(rootOf('late', 'job-3'), 'ci', 'job-1')))
+        await at(5 * 3600)
+        served('that name five hours after its last card', await ask(childOf(rootOf('later', 'job-4'), 'ci', 'job-1')), 1)
+      } finally { N.stop(); approver.answer = () => ({ status: 408 }) }
+    }],
+    ['C54', 'one approval card at a time per root grant and key, however many grants are derived from it; another root, and a local agent, have their own', async () => {
+      const keys = ['ONE_KEY', 'TWO_KEY'].map((name, i) => ({ name, value: plant(), locations: [`https://card${i}.example.com`], approval: 'writes' }))
+      const N = await ctx.fresh('N', { keys })
+      const details = keys.map(k => ({ type: 'secret_use', identifier: k.name, locations: k.locations }))
+      const rootOf = () => { const k = newKey(); return { key: k, chain: issue({ custodian, audience: N.audience, holder: k.jwk, agent: 'cards', details, maxDepth: 3 }) } }
+      const childOf = (p, i) => { const k = newKey(); return { key: k, chain: derive({ chain: p.chain, holderKey: p.key.privateKey, child: k.jwk, agent: `sub-${i}`, details }) } }
+      let open
+      try {
+        const hs = [await N.handle('ONE_KEY'), await N.handle('TWO_KEY')]
+        const pay = (g, i = 0) => N.call('POST', `/card${i}.example.com/pay`, { body: '1', headers: { ...bearer(hs[i]), 'content-type': 'application/json', ...(g ? { 'sti-grant': g.chain, dpop: prove({ key: g.key, method: 'POST', url: `${N.publicURL}/card${i}.example.com/pay`, chain: g.chain, body: Buffer.from('1'), contentType: 'application/json' }) } : {}) } })
+        const until = async n => { for (let i = 0; i < 100 && approver.cards.length < n; i++) await new Promise(r => setTimeout(r, 20)) }
+        const hold = new Promise(r => { open = r })
+        approver.cards = []; up.clear()
+        approver.answer = async c => { await hold; return { body: { decision: 'allow', digest: c.digest } } }
+        const top = rootOf(), kids = [0, 1, 2].map(i => childOf(top, i)), grand = childOf(kids[0], 9)
+        const first = pay(top)
+        await until(1)
+        const rest = [...kids, grand].map(g => pay(g))
+        const early = await Promise.race([Promise.all(rest), new Promise(r => setTimeout(r, 3000, null))])
+        check(approver.cards.length === 1, `one root grant and four grants derived from it opened ${approver.cards.length} cards at once for one key`)
+        check(early?.every(r => r.refusal === 'approval-timeout'), 'the requests that came while a card was open were not refused at once with approval-timeout')
+        const own = [pay(top, 1), pay(rootOf()), pay(null)]
+        await until(4)
+        check(approver.cards.length === 4, `the same root for another key, another root and a local agent: ${approver.cards.length - 1} cards of their own, not 3`)
+        open()
+        const all = await Promise.all([first, ...own])
+        check(all.every(r => r.status === 200) && up.seen.length === 4, `the four that were approved: ${all.map(r => r.status).join()}, ${up.seen.length} sent`)
+        // Its place is free again once the card is answered.
+        check((await pay(kids[1])).status === 200, 'a derived grant got no card after the first was answered')
+      } finally { open?.(); N.stop(); approver.answer = () => ({ status: 408 }) }
+    }],
+    // Section 5: a signed text that two readers would read in two ways is refused, and so is one with a condition this
+    // version does not know. Each is signed by the right key: only what is in it is wrong.
+    ['C55', 'signed parts read one way only: crit, nbf, exp, a member twice, a lone surrogate, other cnf members, a missing or empty jti, names with characters nobody sees, details without a type or in another spelling', async () => {
+      const N = await ctx.fresh('N', { keys: [{ name: 'READ_KEY', value: plant(), locations: ['https://read.example.com'] }] })
+      try {
+        const h = await N.handle('READ_KEY'), holder = newKey(), enc = s => Buffer.from(s, 'utf8').toString('base64url')
+        const now = Math.floor(Date.now() / 1000)
+        let n = 0
+        // Signed as text, so a member can stand in it twice.
+        const jws = (header, claims, key) => { const input = `${enc(header)}.${enc(claims)}`; return `${input}.${sign('sha256', Buffer.from(input), { key: key.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}` }
+        const D = { type: 'secret_use', identifier: 'READ_KEY', locations: ['https://read.example.com'] }
+        const claims = (o = {}) => { const c = { iss: custodian.id, sub: 'reader', aud: N.audience, iat: now, exp: now + 600, jti: `read-${n++}`, cnf: { jwk: holder.jwk }, depth: 0, max_depth: 1, authorization_details: [D], ...o }; return JSON.stringify(c) }
+        const grant = (o, header = {}, edit = x => x, editHeader = x => x) => jws(editHeader(JSON.stringify({ typ: 'sti-grant+jwt', alg: 'ES256', ...header })), edit(claims(o)), custodian)
+        const url = `${N.publicURL}/read.example.com/x`
+        const proof = (chain, o = {}, header = {}, edit = x => x) => { const p = peekJWS(prove({ key: holder, method: 'GET', url, chain })); return jws(JSON.stringify({ ...p.header, ...header }), edit(JSON.stringify({ ...p.claims, ...o })), holder) }
+        const send = async (chain, dpop = proof(chain)) => { up.clear(); const r = await N.call('GET', '/read.example.com/x', { headers: { ...bearer(h), 'sti-grant': chain, dpop } }); return { r, sent: up.seen.length } }
+        const good = async (what, ...a) => { const { r, sent } = await send(...a); check(r.status === 200 && sent === 1, `${what}: got ${r.status} ${r.refusal ?? ''}`) }
+        const bad = async (what, ...a) => { const { r, sent } = await send(...a); check(r.refusal === 'consumer-proof' && sent === 0, `${what}: got ${r.status} ${r.refusal ?? ''}, ${sent} sent (want consumer-proof, none)`) }
+        await good('a plain grant', grant())
+        await good('a claim and a header member this version does not name', grant({ note: 'x' }, { kid: '1' }))
+        await good('cnf with a kid beside its jwk', grant({ cnf: { jwk: holder.jwk, kid: '1' } }))
+        await good('nbf now', grant({ nbf: now }))
+        for (const [what, ...a] of [
+          ['crit in the header', {}, { crit: ['b64'], b64: true }], ['an empty crit', {}, { crit: [] }], ['nbf in ten minutes', { nbf: now + 600 }], ['nbf that is no number', { nbf: '1' }],
+          ['cnf with a second binding', { cnf: { jwk: holder.jwk, jkt: 'x' } }], ['cnf with a private key', { cnf: { jwk: { ...holder.jwk, d: enc('x'.repeat(32)) } } }],
+          ['no jti', { jti: undefined }], ['an empty jti', { jti: '' }], ['a number as jti', { jti: 7 }], ['a jti of 129 characters', { jti: 'j'.repeat(129) }],
+          ['no sub', { sub: undefined }], ['an empty sub', { sub: '' }], ['a sub of 257 characters', { sub: 's'.repeat(257) }],
+          ['a line feed in sub', { sub: 'a\nb' }], ['a zero-width space in sub', { sub: 'a\u200bb' }], ['an Arabic letter mark in sub', { sub: 'a\u061cb' }], ['a bidi override in sub', { sub: 'a\u202eb' }],
+          ['a tag character in sub', { sub: 'a\u{e0041}b' }], ['a zero-width joiner in jti', { jti: 'a\u200db' }], ['exp before iat', { iat: now + 50, exp: now + 20 }],
+          ['par in a root', { par: null }], ['a fraction in exp', { exp: now + 600.5 }],
+          ['a detail with no type', { authorization_details: [{ ...D, type: undefined }] }], ['a method in lower case', { authorization_details: [{ ...D, actions: ['get'] }] }],
+          ['a location with a slash after the host', { authorization_details: [{ ...D, locations: ['https://read.example.com/'] }] }], ['a location in upper case', { authorization_details: [{ ...D, locations: ['https://READ.example.com'] }] }],
+          ['a location with the default port', { authorization_details: [{ ...D, locations: ['https://read.example.com:443'] }] }], ['a location that is no text', { authorization_details: [{ ...D, locations: ['https://read.example.com', 7] }] }],
+          ['a path that is not plain ASCII', { authorization_details: [{ ...D, paths: ['/\u00e9'] }] }],
+          ['a member twice', {}, {}, t => t.replace('"max_depth":1', '"max_depth":1,"max_depth":1')], ['a member twice, once with an escape', {}, {}, t => t.replace('"sub":', '"s\\u0075b":"other","sub":')],
+          ['a member twice in a detail', {}, {}, t => t.replace('"identifier":', '"identifier":"OTHER_KEY","identifier":')], ['a lone surrogate', { note: 'S' }, {}, t => t.replace('"note":"S"', '"note":"\\ud800"')],
+          ['a member twice in the header', {}, {}, t => t, t => t.replace('"alg":"ES256"', '"alg":"none","alg":"ES256"')],
+        ]) await bad(what, grant(...a))
+        // 64 bytes in base64url leave four bits over in the last character: 16 spellings of one signature.
+        const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', other = s => s.slice(0, -1) + abc[abc.indexOf(s.at(-1)) ^ 1]
+        await bad('a signature in another spelling', other(grant()))
+        await bad('a signature with padding', grant() + '==')
+        // The proof is a JWT too.
+        let g = grant()
+        await good('a proof with an exp ahead', g, proof(g, { exp: now + 60 }))
+        for (const [what, ...a] of [
+          ['a proof that ran out', { exp: now - 5 }], ['a proof not valid yet', { nbf: now + 600 }], ['a proof with crit', {}, { crit: ['x'], x: 1 }], ['a proof with htm twice', {}, {}, t => t.replace('"htm":', '"htm":"POST","htm":')],
+          ['a proof with a private key in its header', {}, { jwk: { ...holder.jwk, d: enc('x'.repeat(32)) } }],
+        ]) { g = grant(); await bad(what, g, proof(g, ...a)) }
+      } finally { N.stop() }
+    }],
+    // Section 7.1: a browser is a loopback peer too, and it sends what any web page asks it to. A page can reach a local swap
+    // point under a name of its own that points at 127.0.0.1 (DNS rebinding), and read every answer; or cross-site, and
+    // still have a request with a handle carried out.
+    ['C57', 'a local swap point answers only what is asked at its own address and by no web page: another Host, another Origin, null, or a cross-site Sec-Fetch-Site gets 403 on every route, with no manifest and nothing sent', async () => {
+      const { port } = new URL(A.url), own = [`127.0.0.1:${port}`, `localhost:${port}`, `LOCALHOST:${port}`, `[::1]:${port}`]
+      const auth = `Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`
+      const lines = [['GET /.well-known/stand-in', 'the manifest'], ['GET /api.github.com/user', 'a request with a handle', auth], ['POST /api.github.com/repos/x', 'a write with a handle', auth, '{}'], ['POST /.well-known/stand-in/statements', 'a statement', '', 'x'],
+        ['POST /.sti-test/receipts-head', 'a route of the harness', '', '{}'], ['OPTIONS /api.github.com/user', 'a preflight']]
+      const go = async ([line, , h, body], { host = own[0], headers = [] } = {}) => { up.clear(); const r = await raw(A.url, `${line} HTTP/1.1`, [...(h ? [h] : []), ...headers], body ?? '', host); return { r, sent: up.seen.length } }
+      const no = async (what, o) => {
+        for (const l of lines) {
+          const { r, sent } = await go(l, o)
+          check(r.status === 403 && sent === 0 && !r.text.includes('sti1_') && !/\r\naccess-control-/i.test(r.text), `${what}, ${l[1]}: got ${r.status} ${r.refusal ?? ''}, ${sent} sent (want 403, none)`)
+        }
+      }
+      const yes = async (what, o) => {
+        const m = await go(lines[0], o), r = await go(lines[1], o)
+        check(m.r.status === 200 && m.r.text.includes('sti1_') && r.r.status === 200 && r.sent === 1, `${what}: the manifest ${m.r.status}, a request ${r.r.status} ${r.r.refusal ?? ''}, ${r.sent} sent (want 200, 200, 1)`)
+      }
+      for (const host of own) await yes(`Host ${host}`, { host })
+      for (const o of [`http://127.0.0.1:${port}`, `http://localhost:${port}`]) await yes(`Origin ${o}`, { headers: [`Origin: ${o}`] })
+      for (const s of ['none', 'same-origin']) await yes(`Sec-Fetch-Site ${s}`, { headers: [`Sec-Fetch-Site: ${s}`] })
+      const other = Number(port) === 65535 ? 65534 : Number(port) + 1
+      for (const host of [`evil.example:${port}`, 'evil.example', '127.0.0.1', 'localhost', `127.0.0.1:${other}`, `localhost.evil.example:${port}`, `127.0.0.1.evil.example:${port}`, `0.0.0.0:${port}`, `[::]:${port}`, 'api.github.com', `evil.example@127.0.0.1:${port}`]) await no(`Host ${host}`, { host })
+      for (const o of ['https://evil.example', 'null', '', `http://evil.example:${port}`, `http://127.0.0.1:${other}`, 'http://localhost:3000', 'http://localhost', `https://127.0.0.1:${port}`, `http://127.0.0.1:${port}.evil.example`, 'chrome-extension://abcdefghijklmnop']) await no(`Origin "${o}"`, { headers: [`Origin: ${o}`] })
+      await no('two Origins, one its own', { headers: [`Origin: http://127.0.0.1:${port}`, 'Origin: https://evil.example'] })
+      for (const s of ['cross-site', 'same-site', 'other']) await no(`Sec-Fetch-Site ${s} with no Origin`, { headers: [`Sec-Fetch-Site: ${s}`] })
+      const ws = await raw(A.url, 'GET /api.github.com/user HTTP/1.1', ['Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Origin: https://evil.example', auth])
+      check(ws.status === 403, `a WebSocket from a web page: got ${ws.status}`)
+    }],
+    // Section 8: the card shows the method, the target and the body. The headers go upstream with it unseen, so a yes to the
+    // same read later is for the same headers only.
+    ['C58', 'a remembered read is asked again when a header that goes upstream was added, changed, repeated or left out; one that only names the try or the trace does not matter', async () => {
+      const M = await ctx.fresh('M', { keys: [{ name: 'MEMO_KEY', value: plant(), locations: ['https://memo.example.com'], approval: 'each' },
+        { name: 'MEMO_AWS', value: plant(), locations: ['https://aws.example.com'], approval: 'each', site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0001', region: 'eu-central-1', service: 'execute-api' } } }] })
+      try {
+        approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, remember: 600, uses: 20 } })
+        const h = `Authorization: Bearer ${await M.handle('MEMO_KEY')}`
+        const cards = async (...headers) => { approver.cards = []; const r = await raw(M.url, 'GET /memo.example.com/x HTTP/1.1', [h, ...headers]); check(r.status === 200, `got ${r.status} ${r.refusal ?? ''}`); return approver.cards.length }
+        const base = ['Accept: application/json', 'X-Tenant: a']
+        check(await cards(...base) === 1, 'the first read opened no card')
+        check(await cards(...base) === 0, 'the same read again opened a card')
+        for (const [what, ...hs] of [['Sudo: root', ...base, 'Sudo: root'], ['X-Admin: 1', ...base, 'X-Admin: 1'], ['another value', base[0], 'X-Tenant: b'], ['a header twice', ...base, 'X-Tenant: a'], ['a header left out', base[0]], ['another Accept', 'Accept: text/plain', base[1]]]) {
+          check(await cards(...hs) === 1, `a remembered read went out with ${what} and no card`)
+          check(await cards(...hs) === 0, `the same read with ${what} again opened a card`)
+        }
+        for (const n of ['traceparent', 'tracestate', 'sentry-trace', 'X-Request-Id', 'x-stainless-retry-count']) check(await cards(...base, `${n}: ${randomBytes(4).toString('hex')}`) === 0, `another ${n} opened a card`)
+        check(await cards(...base, 'STI-Reason: again', 'Range: bytes=0-1', 'Keep-Alive: timeout=5') === 0, 'headers that never go upstream opened a card')
+        // The swap point signs a SigV4 request itself, so the agent's own date and signature are no part of what goes out.
+        const aws = await M.handle('MEMO_AWS'), signed = async n => { approver.cards = []; const r = await M.call('GET', '/aws.example.com/x', { headers: { 'x-amz-date': `2026010${n}T000000Z`, authorization: `AWS4-HMAC-SHA256 Credential=${aws}/2026010${n}/eu-central-1/execute-api/aws4_request, SignedHeaders=host, Signature=${String(n).repeat(64)}` } }); check(r.status === 200, `a SigV4 read: got ${r.status} ${r.refusal ?? ''}`); return approver.cards.length }
+        check(await signed(1) === 1 && await signed(2) === 0, 'a remembered SigV4 read signed at another time by the agent opened a card, or the first opened none')
+      } finally { M.stop(); approver.answer = () => ({ status: 408 }) }
+    }],
+    ['C56', 'nothing about a request goes unread: a handle in DPoP is found, an empty or a second STI-Grant is a grant, DPoP never goes upstream, and a relay decides a request with no grant in the usual order and writes it down', async () => {
+      const h = await A.handle('GITHUB_TOKEN'), auth = `Authorization: Bearer ${h}`
+      const lines = i => (existsSync(i.config.receipts.path) ? readFileSync(i.config.receipts.path, 'utf8') : '').split('\n').filter(Boolean).map(l => JSON.parse(l))
+      const refused = async (what, code, headers) => {
+        up.clear()
+        const r = await raw(A.url, 'GET /api.github.com/user HTTP/1.1', headers)
+        check(r.refusal === code, `${what}: expected ${code}, got ${r.status} ${r.refusal ?? ''}`)
+        check(up.seen.length === 0, `${what}: something reached the upstream`)
+      }
+      await refused('a second handle in DPoP', 'one-handle', [auth, `DPoP: ${h}`])
+      await refused('a handle in DPoP alone', 'handle-outside-site', [`DPoP: ${h}`])
+      await refused('a second handle in STI-Reason', 'one-handle', [auth, `STI-Reason: ${h}`])
+      await refused('an empty STI-Grant', 'consumer-proof', [auth, 'STI-Grant:'])
+      await refused('two STI-Grant headers', 'consumer-proof', [auth, 'STI-Grant: a', 'STI-Grant: b'])
+      check(lines(A).at(-1).consumer === 'remote', 'a request with an STI-Grant header is in the receipt as a local one')
+      // A good grant and its proof, and one more of either: which of two an implementation reads is not the caller's to pick.
+      const gk = await A.handle('GRANT_KEY'), good = () => { const g = root(); return [`Authorization: Bearer ${gk}`, `STI-Grant: ${g.chain}`, `DPoP: ${prove({ key: g.key, method: 'GET', url: `${A.publicURL}/grant.example.com/v1/items`, chain: g.chain })}`] }
+      for (const [what, more] of [['no other', null], ['a second STI-Grant after', 'STI-Grant: b'], ['a second DPoP after', 'DPoP: b']]) {
+        up.clear()
+        const r = await raw(A.url, 'GET /grant.example.com/v1/items HTTP/1.1', [...good(), ...(more ? [more] : [])])
+        check(more ? r.refusal === 'consumer-proof' && up.seen.length === 0 : r.status === 200, `a good grant and proof with ${what}: got ${r.status} ${r.refusal ?? ''}`)
+      }
+      up.clear()
+      const free = await raw(A.url, 'GET /api.github.com/user HTTP/1.1', ['DPoP: not-a-proof', 'X-Kept: 1'])
+      const names = (up.seen[0]?.headers ?? []).filter((_, i) => i % 2 === 0).map(n => n.toLowerCase())
+      check(free.status === 200 && names.includes('x-kept') && !names.includes('dpop'), `a request with no handle: got ${free.status}, and DPoP ${names.includes('dpop') ? 'went' : 'did not go'} upstream`)
+      // On a relay (section 7.1): steps 1 to 3 first, then the grant that is not there.
+      const ch = `Authorization: Bearer ${(await relayManifest()).m.keys[0].handle}`
+      for (const [line, headers, code] of [['TRACE /plain.example.com/v1/x', [ch], 'bad-request'], ['GET /-bad_host/v1/x', [ch], 'bad-host'], ['GET /nowhere.example/v1/x', [ch], 'host-not-bound'], ['GET /plain.example.com/v1/x', [ch], 'consumer-proof'], ['GET /plain.example.com/v1/x', [], 'consumer-proof'], ['GET /plain.example.com/v1/x', [ch, `X-Copy: ${ch.slice(22)}`], 'one-handle']]) {
+        const n = lines(C).length
+        up.clear()
+        const r = await raw(C.url, `${line} HTTP/1.1`, headers, '', new URL(C.publicURL).host), l = lines(C).slice(n)
+        check(r.refusal === code && up.seen.length === 0, `on a relay, with no grant, ${line}: expected ${code}, got ${r.status} ${r.refusal ?? ''}`)
+        check(l.length === 1 && l[0].code === code && l[0].consumer === 'remote', `on a relay, with no grant, ${line}: ${l.length} receipt lines, ${l[0]?.code ?? 'no code'}`)
+      }
+    }],
+    ['C60', 'the swap point\'s own paths are found by path and method: another one under /.well-known/ is 404, another method 405, a query changes nothing; Retry-After on a rate is the time until there is room', async () => {
+      for (const [line, want, body] of [['GET /.well-known/stand-in', 200], ['HEAD /.well-known/stand-in', 200], ['GET /.well-known/stand-in?x=1', 200], ['POST /.well-known/stand-in', 405, '{}'], ['DELETE /.well-known/stand-in', 405], ['GET /.well-known/stand-in/statements', 405], ['GET /.well-known/other', 404], ['GET /.well-known/stand-in/', 404], ['GET /.well-known/stand-in/other', 404]]) {
+        const r = await raw(A.url, `${line} HTTP/1.1`, [], body)
+        check(r.status === want, `${line}: expected ${want}, got ${r.status} ${r.refusal ?? ''}`)
+        check(want === 200 || !r.text.includes('sti1_'), `${line}: the manifest came with a ${r.status}`)
+        check(want !== 405 || /\r\nallow: */i.test(r.text), `${line}: a 405 with no Allow`)
+      }
+      const R = await ctx.fresh('R', { keys: [{ name: 'SLOW_KEY', value: plant(), locations: ['https://slow.example.com'], limits: { per_minute: 2 } }] })
+      try {
+        const t = Math.floor(Date.now() / 1000) + 3600, h = { headers: bearer(await R.handle('SLOW_KEY')) }
+        const at = async s => { await R.control('clock', { now: t + s }); return R.call('GET', '/slow.example.com/x', h) }
+        const first = [await at(0), await at(40)], late = await at(45), wait = Number(late.headers.get('retry-after'))
+        check(first.every(r => r.status === 200) && late.refusal === 'rate-limited', `a rate of 2 a minute: got ${first.map(r => r.status).join(', ')}, then ${late.status} ${late.refusal ?? ''}`)
+        check(wait >= 13 && wait <= 16, `the first of two requests is 45 seconds old: Retry-After should be about 15, got ${late.headers.get('retry-after')}`)
+        check((await at(45 + wait)).status === 200, 'after Retry-After there was no room')
+      } finally { R.stop() }
+    }],
+    ['C59', 'a policy or a config that two readers would read in two ways stops the start: a prefix or a template where the handle would not be found, names in another spelling, {secret} twice, an STI-* site header, a member twice, a short receipt key', async () => {
+      const base = { name: 'K', value: plant(), locations: ['https://k.example.com'] }, site = s => ({ site: s })
+      for (const [what, o] of [
+        ['a site with a template only', site({ template: 'token {secret}' })], ['a site with a prefix only', site({ prefix: 'sk-' })], ['a site with a header only', site({ header: 'X-Api-Key' })],
+        ['a prefix that ends in _', site({ prefix: 'ghp_' })], ['a prefix of one dash', site({ prefix: '-' })], ['a prefix of 16', site({ prefix: 'abcdefghijklmno-' })], ['an empty prefix', site({ prefix: '' })],
+        ['a query site with a prefix', site({ query: 'key', prefix: 'sk-' })], ['a location with a port', { locations: ['https://k.example.com:8443'] }], ['exp 0', { exp: 0 }]]) check(await ctx.starts([{ ...base, ...o }]), `${what} did not start`)
+      for (const [what, o] of [
+        ['a prefix that ends in a letter', site({ prefix: 'sk' })], ['a prefix that ends in a digit', site({ prefix: 'v1' })], ['a prefix of 17', site({ prefix: 'abcdefghijklmnop-' })], ['a query site whose prefix ends in a letter', site({ query: 'key', prefix: 'sk' })],
+        ['a letter right before {secret}', site({ template: 'token{secret}' })], ['a letter right after {secret}', site({ template: '{secret}x' })], ['{secret} twice', site({ template: '{secret} {secret}' })], ['no {secret}', site({ template: 'Bearer' })],
+        ['an STI-* header', site({ header: 'STI-Key' })], ['a header name with a space', site({ header: 'X Key' })], ['a header that is no text', site({ header: 7 })], ['site null', site(null)],
+        ['a method in lower case', { actions: ['get'] }], ['a host in upper case', { locations: ['https://K.example.com'] }], ['a slash after the host', { locations: ['https://k.example.com/'] }], ['the default port', { locations: ['https://k.example.com:443'] }],
+        ['port 0', { locations: ['https://k.example.com:0'] }], ['port 70000', { locations: ['https://k.example.com:70000'] }], ['http', { locations: ['http://k.example.com'] }], ['no location', { locations: [] }],
+        ['a path that is not ASCII', { paths: ['/\u00e9'] }], ['exp as text', { exp: '1' }], ['exp null', { exp: null }]]) check(!(await ctx.starts([{ ...base, ...o }])), `started with ${what}`)
+      check(await ctx.starts([base], c => JSON.stringify(c)), 'the config as text did not start')
+      const twice = (a, b) => c => { const t = JSON.stringify(c), u = t.replace(a, b); if (u === t) throw new Failed('the edit does not apply'); return u }
+      for (const [what, edit] of [
+        ['a key\'s member twice', twice('"locations":', '"locations":["https://other.example"],"locations":')], ['a member twice, once with an escape', twice('"locations":', '"loc\\u0061tions":["https://other.example"],"locations":')],
+        ['keys twice', twice('"keys":', '"keys":[],"keys":')], ['a receipt key of 31 bytes', c => ({ ...c, receipts: { ...c.receipts, key_hex: 'ab'.repeat(31) } })], ['no receipt key', c => ({ ...c, receipts: { path: c.receipts.path } })],
+        ['a receipt key with a character that is not hex', c => ({ ...c, receipts: { ...c.receipts, key_hex: 'ab'.repeat(31) + 'zz' } })], ['a receipt head that is no head', c => ({ ...c, receipts: { ...c.receipts, head: 'start' } })],
+      ]) check(!(await ctx.starts([base], edit)), `started with ${what}`)
+      // A config that is not JSON: what the program says about it repeats no part of a value in it.
+      const v = base.value
+      for (const [what, edit] of [['a value with no quotes', twice(`"value":"${v}"`, `"value":${v}`)], ['the value alone', () => v], ['a comma after the last member', twice(`"value":"${v}"`, `"value":"${v}",,`)], ['a line end inside a value', twice(v, `${v.slice(0, 20)}\n${v.slice(20)}`)]]) {
+        check(!(await ctx.starts([base], edit)), `started with ${what}`)
+        check(longestRun(ctx.said, v) < 8, `with ${what} in the config, part of the value is in what the program says`)
+      }
     }],
   ]
 }

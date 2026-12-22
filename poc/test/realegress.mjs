@@ -41,7 +41,7 @@ test('the start stops on a Node whose JSON.parse can be made to corrupt memory, 
 // Starts the HTTP binding with a config that has no upstream; resolves with its exit code and output, or 'listening'.
 function start(env, flags = []) {
   const d = dir(), p = join(d, 'cfg.json')
-  writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://a.gate.example', receipts: { path: join(d, 'r.jsonl') },
+  writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://a.gate.example', receipts: { path: join(d, 'r.jsonl'), key_hex: 'ab'.repeat(32) },
     keys: [{ name: 'REAL_KEY', value: plant(), locations: ['https://api.real.example'] }] }))
   return new Promise(resolve => {
     const c = spawn(process.execPath, [...flags, join(here, 'standin-gate.mjs'), '--config', p], { env, stdio: ['ignore', 'pipe', 'pipe'] })

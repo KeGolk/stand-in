@@ -1,7 +1,7 @@
 // Use grants (Stand-in section 5.3): what a consumer far from the custodian may do with a key, as RFC 9396
 // authorization_details of type "secret_use", in an ES256 JWS bound to the holder's key. A holder can narrow a grant
 // offline for a sub-agent (the shape of draft-niyikiza-oauth-attenuating-agent-tokens); it can never widen one.
-import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u, publicKey } from './jose.mjs'
+import { signJWS, verifyJWS, peekJWS, thumbprint, sha256u, publicKey, inTime } from './jose.mjs'
 import { randomUUID } from 'node:crypto'
 
 export const TYP = 'sti-grant+jwt'
@@ -12,28 +12,52 @@ const tpURI = jwk => `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${thumbprint(
 const KNOWN = new Set(['type', 'identifier', 'locations', 'actions', 'paths', 'deny_paths', 'limits', 'approval'])
 const LIMITS = new Set(['per_minute', 'quota', 'hours', 'tz'])
 
-// Closed world: a member this version does not know is refused, never ignored, so nobody can smuggle in a widening.
+// Lowercase, no trailing dots, ASCII letters, digits, dots and dashes only, optional port 1 to 65535. null = refuse.
+// ASCII is checked before lowercasing: JavaScript lowercases the Kelvin sign U+212A to "k".
+export function normalizeHost(raw) {
+  const m = /^([A-Za-z0-9.-]+)(:[1-9][0-9]{0,4})?$/.exec(String(raw))
+  if (!m || Number(m[2]?.slice(1) ?? 1) > 65535) return null
+  let end = m[1].length
+  while (end > 0 && m[1][end - 1] === '.') end--
+  const h = m[1].slice(0, end).toLowerCase()
+  return !h || h.startsWith('.') || h.includes('..') ? null : h + (m[2] ?? '')
+}
+// A location (section 5.3): `https://` and a host exactly as the swap point writes one, with no path and no default port.
+const isLocation = l => typeof l === 'string' && l.startsWith('https://') && normalizeHost(l.slice(8)) === l.slice(8) && !l.endsWith(':443')
+const listOf = (v, ok) => Array.isArray(v) && v.every(ok)
+
+// Closed world: a member this version does not know is refused, never ignored, so nobody can smuggle in a widening, and
+// so is a value outside the rules: another reader could take it another way.
 export function detail(d) {
-  if (Object.keys(d).some(k => !KNOWN.has(k)) || Object.keys(d.limits ?? {}).some(k => !LIMITS.has(k))) throw new Error('unknown member in a secret_use detail')
-  if ((d.type ?? 'secret_use') !== 'secret_use') throw new Error('not a secret_use detail')
-  const out = {
-    type: 'secret_use', identifier: d.identifier, locations: [...(d.locations ?? [])], actions: (d.actions ?? []).map(a => a.toUpperCase()),
-    paths: [...(d.paths ?? [])], deny_paths: d.deny_paths ?? [], limits: { ...(d.limits ?? {}) }, approval: d.approval ?? 'none',
-  }
-  if (!Array.isArray(out.deny_paths) || out.deny_paths.length > 64 || !out.deny_paths.every(denyPattern)) throw new Error('deny_paths is a list of up to 64 plain paths, * only as a whole segment')
-  out.deny_paths = [...out.deny_paths]
-  if (!out.identifier || !out.locations.length) throw new Error('a secret_use detail needs an identifier and at least one location')
-  if (!APPROVAL.includes(out.approval)) throw new Error('approval is none, writes or each')
+  if (d === null || typeof d !== 'object' || Array.isArray(d)) throw new Error('a secret_use detail is an object')
+  const { type, identifier, locations, actions = [], paths = [], deny_paths = [], limits = {}, approval = 'none' } = d
+  if (limits === null || typeof limits !== 'object' || Array.isArray(limits)) throw new Error('limits is an object')
+  if (Object.keys(d).some(k => !KNOWN.has(k)) || Object.keys(limits).some(k => !LIMITS.has(k))) throw new Error('unknown member in a secret_use detail')
+  if (type !== 'secret_use') throw new Error('not a secret_use detail')
+  if (typeof identifier !== 'string' || !identifier) throw new Error('a secret_use detail names its key (identifier)')
+  if (!listOf(locations, isLocation) || !locations.length) throw new Error('locations is one or more https origins: lowercase host, no path, no default port')
+  if (!listOf(actions, a => typeof a === 'string' && /^[A-Z]+$/.test(a))) throw new Error('actions is a list of methods in upper case')
+  if (!listOf(paths, x => typeof x === 'string' && /^\/[\x21-\x7e]*$/.test(x))) throw new Error('paths is a list of paths that start with /, in printable ASCII')
+  if (!listOf(deny_paths, denyPattern) || deny_paths.length > 64) throw new Error('deny_paths is a list of up to 64 plain paths, * only as a whole segment')
+  if (!APPROVAL.includes(approval)) throw new Error('approval is none, writes or each')
+  const out = { type, identifier, locations: [...locations], actions: [...actions], paths: [...paths], deny_paths: [...deny_paths], limits: { ...limits }, approval }
   // A limit is a positive integer: 0 would read as "no limit" in one implementation and "nothing" in another.
-  for (const m of ['per_minute', 'quota']) if (m in out.limits && !(Number.isInteger(out.limits[m]) && out.limits[m] > 0)) throw new Error(`${m} is a positive integer`)
+  for (const m of ['per_minute', 'quota']) if (m in out.limits && !(Number.isSafeInteger(out.limits[m]) && out.limits[m] > 0)) throw new Error(`${m} is a positive integer`)
   if ('hours' in out.limits) {
     const h = String(out.limits.hours).match(/^(\d{2})-(\d{2})$/)
     if (typeof out.limits.hours !== 'string' || !h || +h[1] > 24 || +h[2] > 24 || +h[1] === +h[2]) throw new Error('hours is "HH-HH", 0 to 24, start and end different')
   }
   if ('tz' in out.limits && !('hours' in out.limits && zone(out.limits.tz))) throw new Error('tz is an IANA time zone name, and only with hours')
-  if (!out.actions.every(a => /^[A-Z]+$/.test(a)) || !out.paths.every(x => typeof x === 'string' && x.startsWith('/'))) throw new Error('actions are methods and paths start with /')
   return out
 }
+const made = d => detail({ type: 'secret_use', ...d })
+
+// `sub` and `jti` name the consumer on the approval card and in receipts (sections 8 and 9), so they hold nothing a
+// person cannot see there: no control, zero-width, bidi or tag character. Cleaning such a name instead would make two
+// consumers one.
+export const UNSEEN = '\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff\\u{e0000}-\\u{e007f}'
+const HAS_UNSEEN = new RegExp(`[${UNSEEN}]`, 'u')
+const isName = (s, max) => typeof s === 'string' && s !== '' && s.length <= 2 * max && [...s].length <= max && s.isWellFormed() && !HAS_UNSEEN.test(s)
 
 // A time zone for `hours` (section 5.3): an IANA name as the database spells it, letter case included ("UTC",
 // "Europe/Belgrade"). Intl takes any case and some aliases, so a name counts only if Intl gives it back unchanged or
@@ -112,7 +136,7 @@ export function issue({ custodian, audience, holder, agent, details, ttl = 900, 
   if (!agent) throw new Error('a grant names the agent it is for')
   return signJWS({ typ: TYP }, {
     iss: custodian.id, sub: agent, aud: audience, iat, exp: iat + Math.min(ttl, 3600), jti: randomUUID(),
-    cnf: { jwk: holder }, depth: 0, max_depth: maxDepth, authorization_details: details.map(detail),
+    cnf: { jwk: holder }, depth: 0, max_depth: maxDepth, authorization_details: details.map(made),
   }, custodian.privateKey)
 }
 
@@ -125,7 +149,7 @@ export function derive({ chain, holderKey, child, agent, details, ttl = 900, now
   const jws = signJWS({ typ: TYP }, {
     iss: tpURI(parent.cnf.jwk), sub: agent, aud: parent.aud, iat, exp: Math.min(iat + ttl, parent.exp), jti,
     cnf: { jwk: child }, depth: parent.depth + 1, max_depth: parent.max_depth,
-    par: sha256u(links.at(-1).split('.').slice(0, 2).join('.')), authorization_details: details.map(detail),
+    par: sha256u(links.at(-1).split('.').slice(0, 2).join('.')), authorization_details: details.map(made),
   }, holderKey)
   return `${chain}~${jws}`
 }
@@ -142,19 +166,23 @@ export function verifyChain(chain, { anchor, audience, revoked = new Set(), now 
     const signer = parent ? parent.cnf.jwk : anchor.jwk
     const { header, claims, input } = verifyJWS(link, signer)
     if (header.typ !== TYP) throw new Error('not a grant')
+    if (!isName(claims.jti, 128)) throw new Error('a grant has a jti: text of 1 to 128 characters a person can see')
     if (seen.has(claims.jti)) throw new Error('grant chain repeats a link')
     if (revoked.has(claims.jti)) throw new Error('grant revoked')
-    if (typeof claims.sub !== 'string' || !claims.sub) throw new Error('grant names no agent')
+    if (!isName(claims.sub, 256)) throw new Error('a grant names its agent (sub): text of 1 to 256 characters a person can see')
     seen.add(claims.jti)
+    inTime(claims, now)
     if (claims.aud !== audience) throw new Error('grant is for another swap point')
     if (!(claims.exp > now) || !(claims.iat <= now + 60)) throw new Error('grant expired or not yet valid')
-    if (!Number.isInteger(claims.iat) || !Number.isInteger(claims.exp) || !(claims.exp - claims.iat <= 3600)) throw new Error('a grant lives an hour at most, in whole seconds')
-    if (!claims.cnf?.jwk) throw new Error('grant is not bound to a key')
+    if (!Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) || claims.exp < claims.iat || !(claims.exp - claims.iat <= 3600)) throw new Error('a grant lives an hour at most, in whole seconds')
+    // `kid` is a label; any other member of `cnf` would bind the grant some other way too (RFC 7800), which nothing here checks.
+    if (typeof claims.cnf !== 'object' || !claims.cnf?.jwk || Object.keys(claims.cnf).some(m => m !== 'jwk' && m !== 'kid')) throw new Error('a grant is bound to one key (cnf.jwk)')
     try { publicKey(claims.cnf.jwk) } catch { throw new Error('grant is bound to a key that is not a P-256 public key') }
-    const details = (claims.authorization_details ?? []).map(detail)
+    if (!Array.isArray(claims.authorization_details) || !claims.authorization_details.length) throw new Error('a grant says what it is for (authorization_details)')
+    const details = claims.authorization_details.map(detail)
     if (!parent) {
-      if (claims.iss !== anchor.id || claims.depth !== 0 || claims.par) throw new Error('root grant not from this custodian')
-      if (!Number.isInteger(claims.max_depth) || claims.max_depth < 0) throw new Error('a root grant says its max_depth, a whole number of 0 or more')
+      if (claims.iss !== anchor.id || claims.depth !== 0 || Object.hasOwn(claims, 'par')) throw new Error('root grant not from this custodian')
+      if (!Number.isSafeInteger(claims.max_depth) || claims.max_depth < 0) throw new Error('a root grant says its max_depth, a whole number of 0 or more')
     } else {
       if (claims.iss !== tpURI(parent.cnf.jwk)) throw new Error('child grant not signed by the parent holder')
       if (claims.par !== sha256u(parentInput)) throw new Error('child grant does not name its parent')

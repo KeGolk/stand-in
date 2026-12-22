@@ -14,6 +14,34 @@
 - `selftest.sh` names the case that caught each broken copy.
 - New conformance cases C50 and M9, and a row in M1. An implementation that passed the suite before may fail them.
 
+A review of the text against both programs found more (details in SPEC 16.15, 2026-12-22, evening). The most serious first:
+
+- A local swap point answers only requests sent to its own address (`127.0.0.1`, `localhost` or `[::1]` with its port), and
+  none that a web page sent: another `Host`, a foreign `Origin` or a cross-site `Sec-Fetch-Site` gets 403 (SPEC 7.1).
+  Before, a web page the user had open could point a name of its own at the swap point and use the handles in its
+  manifest, within their policies. It could not read a value. **If a client reaches your swap point by another name (a
+  container, `/etc/hosts`), list the name in the new configuration member `local_names`.**
+- GitHub's new app tokens (`ghs_`, about 520 characters), Cloudflare's 2026 keys and tokens, Google's `AQ.` keys and
+  Supabase's `sb_secret_` keys are cut from responses, and so are longer tokens of every format whose issuer sets no
+  length. Before, a token longer than 250 characters came through, whole or its end.
+- A value the agent itself typed into its request (path, host, method, a name in a grant) no longer stands in the receipt
+  log, nor in what a refusal says.
+- A read the user allowed for a while is asked for again when a header changed or was added.
+- The name of a remote agent belongs to its key. Before, another holder could derive a grant with the same name and get
+  what the user had allowed the first.
+- One approval card at a time for a root grant and key, however many grants are derived from it.
+- The last eight minted tokens and the last eight refresh tokens are masked, each counted on its own.
+- Grants, proofs, statements, approvals and configurations that two readers would read in two ways are refused: a member
+  twice, a lone surrogate, `crit`, an `nbf` ahead, another spelling of a method, host or path, a number past 2^53, a name
+  with characters nobody sees. **A key policy or configuration with one of these no longer starts:** methods in lower
+  case, hosts in upper case, a location ending in `/` or `:443`, `{secret}` twice, a receipt key under 32 bytes.
+- `STI-Grant` sent empty or twice makes a request remote and is refused; a handle in `DPoP` is found; a relay writes a
+  receipt for a request with no grant. Other paths under `/.well-known/` are 404, and `Retry-After` says when there is room.
+- `http_request` (MCP) takes the URL as written and only the arguments in its schema.
+- SigV4 requests for `s3-outposts`, `s3-object-lambda` and `s3express` are signed as AWS expects.
+- 6to4, Teredo and every IPv6 address outside `2000::/3` count as not public.
+- New conformance cases C51 to C60, M10 and X11, and rows in C10d, C11, C18, C21, C32 and C37.
+
 ## 1.0.2 (2026-12-22)
 
 Security release (details in SPEC 16.15, 2026-12-21 and 2026-12-22). The wire format is unchanged; receipts gain the

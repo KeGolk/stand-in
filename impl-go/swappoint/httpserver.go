@@ -23,6 +23,7 @@ type Request struct {
 	Headers []Header
 	Body    []byte
 	Peer    net.Addr
+	Local   net.Addr // the address the connection came in on
 	close   bool
 	length  int64 // Content-Length, -1 when there is none
 	chunked bool
@@ -307,7 +308,7 @@ func (sp *SwapPoint) serveConn(raw net.Conn) {
 			}
 			return
 		}
-		req.Peer = raw.RemoteAddr()
+		req.Peer, req.Local = raw.RemoteAddr(), raw.LocalAddr()
 		if req.length > sp.cfg.MaxBody {
 			sp.tooLarge(bw, raw, req)
 			return
@@ -367,6 +368,62 @@ func (sp *SwapPoint) tooLarge(bw *bufio.Writer, conn net.Conn, req *Request) {
 	}
 	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	io.CopyN(io.Discard, conn, 128<<20)
+}
+
+// notOwn is what a local swap point answers to a request forItself refuses.
+const notOwn = "this swap point answers programs on this machine at 127.0.0.1, localhost or [::1] with its own port, and no web page (local_names adds a name)\n"
+
+// forItself says whether a request to a local swap point is for its own
+// address and was not sent by another web page (section 7.1). A browser is a
+// loopback peer too, and it sends what any page asks it to. A page can point a
+// name of its own at 127.0.0.1 (DNS rebinding), but then Host is that name; and
+// a browser says which page asked: in Origin, or when it leaves that out, in
+// Sec-Fetch-Site. Programs send neither.
+func (sp *SwapPoint) forItself(req *Request) bool {
+	la, ok := req.Local.(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	port := strconv.Itoa(la.Port)
+	own := func(h string) bool {
+		h = strings.ToLower(h)
+		is := func(a string) bool {
+			short, web := strings.CutSuffix(a, ":80")
+			return h == a || web && h == short
+		}
+		for _, n := range [...]string{"127.0.0.1", "localhost", "[::1]"} {
+			if is(n + ":" + port) {
+				return true
+			}
+		}
+		for _, n := range sp.cfg.LocalNames {
+			if !strings.Contains(n, ":") {
+				n += ":" + port
+			}
+			if is(n) {
+				return true
+			}
+		}
+		return la.IP.IsLoopback() && is(net.JoinHostPort(la.IP.String(), port))
+	}
+	host, n := req.get("Host")
+	if n != 1 || !own(host) {
+		return false
+	}
+	origins, sameSite := 0, true
+	for _, h := range req.Headers {
+		if strings.EqualFold(h.Name, "Origin") {
+			origins++
+			o := strings.ToLower(h.Value)
+			if !strings.HasPrefix(o, "http://") || !own(o[len("http://"):]) {
+				return false
+			}
+		}
+		if strings.EqualFold(h.Name, "Sec-Fetch-Site") && !strings.EqualFold(h.Value, "same-origin") && !strings.EqualFold(h.Value, "none") {
+			sameSite = false
+		}
+	}
+	return origins > 0 || sameSite
 }
 
 func isLoopback(a net.Addr) bool {

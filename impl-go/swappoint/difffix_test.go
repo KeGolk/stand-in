@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-// rawStatus sends exactly text and returns the status and STI-Refusal.
+// rawStatus sends exactly text and returns the status and STI-Refusal. `Host: g`
+// in it stands for the swap point's own address, the only one it answers to.
 func rawStatus(t *testing.T, e *env, text string) (int, string) {
 	t.Helper()
 	c, err := net.Dial("tcp", strings.TrimPrefix(e.url, "http://"))
@@ -25,7 +26,7 @@ func rawStatus(t *testing.T, e *env, text string) (int, string) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	c.Write([]byte(text))
+	c.Write([]byte(strings.Replace(text, "\r\nHost: g\r\n", "\r\nHost: "+c.RemoteAddr().String()+"\r\n", 1)))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		return 0, ""
@@ -59,13 +60,14 @@ func TestNotForwardable(t *testing.T) {
 	}
 }
 
-// RFC 9112 3.2: an HTTP/1.1 request without Host gets 400.
+// RFC 9112 3.2: an HTTP/1.1 request without Host gets 400. An older one names
+// no address, so it is not for this swap point (SPEC 7.1).
 func TestHostHeaderRequired(t *testing.T) {
 	e := newEnv(t, okUp(t), gkeys(), nil)
 	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.1\r\nConnection: close\r\n\r\n"); st != 400 {
 		t.Errorf("HTTP/1.1 without Host got %d", st)
 	}
-	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.0\r\n\r\n"); st != 200 {
+	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.0\r\n\r\n"); st != 403 {
 		t.Errorf("HTTP/1.0 without Host got %d", st)
 	}
 }

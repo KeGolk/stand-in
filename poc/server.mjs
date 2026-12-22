@@ -6,7 +6,7 @@ import dns from 'node:dns'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { StreamScrub, FieldCut } from './scrub.mjs'
-import { refusal } from './gate.mjs'
+import { refusal, normalizeHost } from './gate.mjs'
 import { fieldText } from './dpop.mjs'
 
 function isPublicIPv4(ip) {
@@ -19,6 +19,7 @@ function isPublicIPv4(ip) {
   if (a === 172 && b >= 16 && b <= 31) return false
   if (a === 192 && b === 168) return false
   if (a === 192 && b === 0 && (c === 0 || c === 2)) return false
+  if (a === 192 && b === 88 && c === 99) return false // the old 6to4 relays (RFC 7526)
   if (a === 198 && (b === 18 || b === 19)) return false
   if (a === 198 && b === 51 && c === 100) return false
   if (a === 203 && b === 0 && c === 113) return false
@@ -39,9 +40,13 @@ export function isPublicIP(raw) {
     const hi = parseInt(mapped[1], 16), lo = parseInt(mapped[2], 16)
     return isPublicIPv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`)
   }
-  if (addr === '::' || addr === '::1') return false
-  if (addr.startsWith('fc') || addr.startsWith('fd') || addr.startsWith('fe8') || addr.startsWith('fe9') || addr.startsWith('fea') || addr.startsWith('feb') || addr.startsWith('ff')) return false
-  if (addr.startsWith('100::') || addr.startsWith('2001:db8:') || addr.startsWith('64:ff9b:')) return false
+  // Every public IPv6 address today is in 2000::/3, so only that is taken: loopback, private, link-local, multicast,
+  // NAT64, IPv4-compatible (`::7f00:1`) and whatever is set aside next are outside it. Not from inside it: 6to4 (2002::)
+  // and Teredo (2001::), which carry an IPv4 address, 127.0.0.1 too, the rest of the protocol block 2001::/23, and
+  // documentation.
+  const [a, b] = addr.split('::')[0].split(':').map(x => parseInt(x || '0', 16)).concat(0, 0)
+  if (a < 0x2000 || a > 0x3fff) return false
+  if (a === 0x2002 || a === 0x2001 && (b < 0x200 || b === 0xdb8) || a === 0x3fff && b < 0x1000) return false
   return true
 }
 
@@ -155,6 +160,24 @@ export function noticeOf(gate, forward, seen) {
 // STI-Reason is percent-encoded UTF-8 (section 8), so any language fits in a header; undecodable means none.
 const reason = v => { if (v == null) return null; try { return decodeURIComponent(v) } catch { return null } }
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+// Section 7.1: a browser is a loopback peer too, and it sends what any web page asks it to. So a local swap point answers
+// a request only when its Host is this swap point's own address (a page can point a name of its own at 127.0.0.1, but
+// then the Host is that name: DNS rebinding) and nothing says another web page sent it: an Origin is its own address, or
+// there is none and Sec-Fetch-Site, which browsers add to every request, does not name another site either. Programs
+// send neither. `names` are the other names it is reached by (`local_names`), each with its port when it is another one.
+export const localNames = v => {
+  if (v === undefined) return []
+  if (!Array.isArray(v) || v.length > 16 || !v.every(n => typeof n === 'string' && normalizeHost(n) === n && !n.endsWith(':443'))) throw new Error('local_names is a list of up to 16 host names in lower case, each with a port when it is not this swap point\'s')
+  return v
+}
+export const NOT_OWN = 'this swap point answers programs on this machine at 127.0.0.1, localhost or [::1] with its own port, and no web page (local_names adds a name)\n'
+export function forItself(rawHeaders, port, names = []) {
+  const all = n => { const out = []; for (let i = 0; i < rawHeaders.length; i += 2) if (rawHeaders[i].toLowerCase() === n) out.push(rawHeaders[i + 1].toLowerCase()); return out }
+  const own = h => ['127.0.0.1', 'localhost', '[::1]', ...names].some(n => { const a = /:\d+$/.test(n) ? n : `${n}:${port}`; return h === a || a.endsWith(':80') && h === a.slice(0, -3) })
+  const hosts = all('host'), origins = all('origin')
+  if (hosts.length !== 1 || !own(hosts[0])) return false
+  return origins.length ? origins.every(o => o.startsWith('http://') && own(o.slice(7))) : all('sec-fetch-site').every(s => s === 'same-origin' || s === 'none')
+}
 // The headers the decision reads, from [name, value] pairs as the request gave them (7.4, before step 1): whether it
 // asks to change protocol (an Upgrade or HTTP2-Settings header, or `upgrade` listed in Connection), then the hop-by-hop ones and every one a Connection header names dropped. Proxy-Authorization
 // is kept to be searched (step 3); it is never sent on. The HTTP binding and http_request (MCP) both use it.
@@ -164,7 +187,17 @@ export function forThisHop(pairs) {
   const headers = pairs.filter(([h]) => { const n = h.toLowerCase(); return n === 'proxy-authorization' || !HOP.has(n) && !named.has(n) })
   return { headers, upgrade }
 }
-export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null, port = 0 } = {}) {
+export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null, port = 0, names = [] } = {}) {
+  // Origin-form targets only (RFC 9112 3.2.1): another form names its own destination, and gets 404 below. A relay's
+  // requests each carry a proof for its public URL, which no web page can make.
+  // An STI-Grant header, an empty one too, makes a request remote, and so does a relay (7.4 step 4). Neither header twice.
+  const remoteOf = headers => {
+    const all = n => headers.filter(([h]) => h.toLowerCase() === n).map(([, v]) => v), one = l => l.length === 1 ? l[0] : ''
+    const grants = all('sti-grant')
+    return grants.length || relay ? { grant: one(grants), proof: one(all('dpop')) } : null
+  }
+  const pairsOf = req => { const out = []; for (let i = 0; i < req.rawHeaders.length; i += 2) out.push([req.rawHeaders[i], req.rawHeaders[i + 1]]); return out }
+  const foreign = req => !relay && req.url.startsWith('/') && !forItself(req.rawHeaders, req.socket.localPort, names)
   // One request of a connection at a time, as the answers go out: node:http hands over the next one while the first still
   // waits, and stops reading a connection whose answers pile up, so it would not see that the client left (section 8).
   const turn = new WeakMap()
@@ -184,40 +217,41 @@ export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null
       return send(413, { 'content-type': 'application/problem+json', 'sti-refusal': 'too-large', connection: 'close' }, JSON.stringify(refuse.problem))
     }
     if (!relay && !LOOPBACK.has(req.socket.remoteAddress)) return send(403, { 'content-type': 'text/plain' }, 'local swap point: loopback only')
-    if (req.url === '/.well-known/stand-in') {
+    if (foreign(req)) return send(403, { 'content-type': 'text/plain' }, NOT_OWN)
+    // Routes of the swap point's own are found by path; the query is no part of the name (on a relay the proof binds it).
+    const [route, query] = [req.url.split('?', 1)[0], req.url.slice(req.url.split('?', 1)[0].length)]
+    const only = allow => send(405, { 'content-type': 'text/plain', allow }, `this path takes ${allow}`)
+    if (route === '/.well-known/stand-in') {
       // On a relay the key list is for grant holders only, and only the keys their grant names.
-      if (!relay) return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifest()))
-      try { return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifestFor({ grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' }))) }
-      catch (e) {
-        const { refuse } = refusal('consumer-proof', `this swap point is a relay: the manifest needs STI-Grant and DPoP (${e.message})`)
+      if (!relay) return req.method === 'GET' || req.method === 'HEAD' ? send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifest())) : only('GET, HEAD')
+      try {
+        if (req.method !== 'GET' || body.length) throw new Error('a GET with no body')
+        return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifestFor({ ...remoteOf(pairsOf(req)), query, contentType: req.headers['content-type'] ?? '' })))
+      } catch (e) {
+        const { refuse } = refusal('consumer-proof', gate.scrubber.receiptText(`this swap point is a relay: the manifest needs STI-Grant and DPoP (${e.message})`))
         return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(refuse.problem))
       }
     }
-    if (req.url === '/.well-known/stand-in/statements' && req.method === 'POST') {
+    if (route === '/.well-known/stand-in/statements') {
+      if (req.method !== 'POST') return only('POST')
       try { return send(200, { 'content-type': 'application/json' }, JSON.stringify({ taken: gate.statement(body.toString('utf8').trim()) })) }
       catch (e) {
-        const { status, code, problem } = refusal(e.code === 'audit-failed' ? e.code : 'bad-statement', e.message).refuse
+        const { status, code, problem } = refusal(e.code === 'audit-failed' ? e.code : 'bad-statement', gate.scrubber.receiptText(e.message)).refuse
         return send(status, { 'content-type': 'application/problem+json', 'sti-refusal': code }, JSON.stringify(problem))
       }
     }
-    if (control && req.url.startsWith('/.sti-test/')) return control(req, body, send)
+    if (control && route.startsWith('/.sti-test/') && req.method === 'POST') return control(req, body, send)
+    if (/^\/\.(?:well-known|sti-test)\//.test(route)) return send(404, { 'content-type': 'text/plain' }, 'no such path')
 
     const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
     if (!m) return send(404, { 'content-type': 'text/plain' }, 'route is /<host>/<path>')
     // The headers the decision reads are the ones that go on: hop-by-hop ones, and every one Connection names, are
     // dropped first (7.4 step 1). Proxy-Authorization is kept to be searched (step 3); it is never sent on.
-    const pairs = []
-    for (let i = 0; i < req.rawHeaders.length; i += 2) pairs.push([req.rawHeaders[i], req.rawHeaders[i + 1]])
-    const { headers, upgrade } = forThisHop(pairs)
-    const get = n => headers.find(([h]) => h.toLowerCase() === n)?.[1]
-    const remote = get('sti-grant') ? { grant: get('sti-grant'), proof: get('dpop') ?? '' } : null
-    if (relay && !remote) {
-      const problem = { type: 'tag:ivanm.dev,2026:stand-in:refusal:consumer-proof', title: 'consumer proof', status: 401, detail: 'this swap point is a relay: send STI-Grant and DPoP' }
-      return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(problem))
-    }
-    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade, gone: () => req.socket.destroyed })
+    const { headers, upgrade } = forThisHop(pairsOf(req))
+    const why = headers.find(([h]) => h.toLowerCase() === 'sti-reason')?.[1]
+    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers, body, reason: reason(why), remote: remoteOf(headers), upgrade, gone: () => req.socket.destroyed })
     if (d.refuse) {
-      const extra = d.refuse.status === 401 ? { 'www-authenticate': 'DPoP algs="ES256"' } : d.refuse.status === 429 ? { 'retry-after': '60' } : {}
+      const extra = d.refuse.status === 401 ? { 'www-authenticate': 'DPoP algs="ES256"' } : d.refuse.status === 429 ? { 'retry-after': String(d.refuse.retry ?? 60) } : {}
       return send(d.refuse.status, { 'content-type': 'application/problem+json', 'sti-refusal': d.refuse.code, ...extra }, JSON.stringify(d.refuse.problem))
     }
 
@@ -228,7 +262,7 @@ export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null
     }
     let up
     try { up = await sendUpstream(fwd, { method: req.method, body, dial }) } catch {
-      const { refuse } = refusal('upstream', 'the upstream did not answer; the receipt says the request was sent')
+      const { refuse } = refusal('upstream', 'the upstream could not be reached or did not answer')
       return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
     }
     const seen = {}
@@ -267,10 +301,10 @@ export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null
   const refuseRaw = (what, upgrade) => async (req, socket) => {
     socket.on('error', () => {})
     if (!relay && !LOOPBACK.has(socket.remoteAddress)) return socket.destroy()
-    const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
+    if (foreign(req)) return socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: ${NOT_OWN.length}\r\nconnection: close\r\n\r\n${NOT_OWN}`)
+    const m = !/^\/\.(?:well-known|sti-test)\//.test(req.url) && req.url.match(/^\/([^/?#]+)(\/.*)?$/)
     if (!m) return socket.end('HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 23\r\nconnection: close\r\n\r\nroute is /<host>/<path>')
-    const remote = req.headers['sti-grant'] ? { grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' } : relay ? { grant: '', proof: '' } : null
-    const d = await gate.decide({ method: upgrade ? req.method : 'CONNECT', host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote, ...(upgrade ? { upgrade } : {}) })
+    const d = await gate.decide({ method: upgrade ? req.method : 'CONNECT', host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote: remoteOf(forThisHop(pairsOf(req)).headers), ...(upgrade ? { upgrade } : {}) })
     const problem = JSON.stringify(d.refuse?.problem ?? refusal('bad-request', `${what} is not forwarded`).refuse.problem)
     const status = d.refuse?.status ?? 400
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\ncontent-type: application/problem+json\r\nsti-refusal: ${d.refuse?.code ?? 'bad-request'}\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`)

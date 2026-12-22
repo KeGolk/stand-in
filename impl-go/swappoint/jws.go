@@ -58,7 +58,10 @@ type jws struct {
 	sig          []byte
 }
 
-// parseJWS splits and decodes a compact JWS. It checks the shape, not the signature.
+// parseJWS splits and decodes a compact JWS. It checks the shape, not the
+// signature: two JSON objects, read strictly; ES256 only; and no crit, which
+// lists header members a reader must understand or refuse the JWS (RFC 7515
+// 4.1.11), and Stand-in defines none.
 func parseJWS(s string) (*jws, error) {
 	parts := strings.Split(s, ".")
 	if len(parts) != 3 {
@@ -76,18 +79,38 @@ func parseJWS(s string) (*jws, error) {
 	if err != nil || len(sb) != 64 {
 		return nil, errors.New("signature encoding")
 	}
-	h, err := parseObj(hb)
+	h, err := strictObj(hb)
 	if err != nil {
 		return nil, errors.New("header json")
 	}
-	c, err := parseObj(pb)
+	c, err := strictObj(pb)
 	if err != nil {
 		return nil, errors.New("payload json")
 	}
 	if alg, _ := asStr(h["alg"]); alg != "ES256" {
 		return nil, errors.New("alg is not ES256")
 	}
+	if _, has := h["crit"]; has {
+		return nil, errors.New("a JWS with crit is not taken")
+	}
 	return &jws{header: h, claims: c, signingInput: parts[0] + "." + parts[1], sig: sb}, nil
+}
+
+// inTime says whether a JWT may be used at now, by nbf and exp (RFC 7519
+// 4.1.4, 4.1.5). They count wherever a signer put them, also where Stand-in
+// names neither (a proof's exp).
+func (j *jws) inTime(now int64) bool {
+	if v, has := j.claims["nbf"]; has {
+		if t, ok := asNum(v); !ok || t > float64(now+60) {
+			return false
+		}
+	}
+	if v, has := j.claims["exp"]; has {
+		if t, ok := asNum(v); !ok || t <= float64(now) {
+			return false
+		}
+	}
+	return true
 }
 
 func (j *jws) typ() string { t, _ := asStr(j.header["typ"]); return t }

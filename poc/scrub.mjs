@@ -83,38 +83,53 @@ export const decodedView = (s, bytes = false, seen = null) => {
 // whole text is withheld rather than sent with part of a secret in it.
 export const WITHHELD = '[response withheld: a secret was still readable in it after scrubbing]'
 export const WITHHELD_KEY = '[response withheld: it held a private key]'
+// What stands in a receipt for a member in which a value was still readable (section 9).
+export const RECEIPT_WITHHELD = '[withheld]'
 
 // Credentials the upstream hands out (section 7.5): a key that can make keys (GitLab, Slack, OpenAI admin, Stripe)
 // must not become a new key the agent holds, since nothing would then bound or record its use. Each shape is a
 // prefix the issuer chose so scanners can find it, so a match is very unlikely to be anything else. A match is
-// replaced by CREDENTIAL wherever it stands, at most SHAPE_MAX characters of it. A PEM private key withholds the
-// body (or cuts the stream): its base64 lines have no prefix to find them by.
+// replaced by CREDENTIAL wherever it stands. A PEM private key withholds the body (or cuts the stream): its base64
+// lines have no prefix to find them by.
+// A shape whose length the issuer does not fix has no upper bound here either (2026-12-22). GitHub's app tokens
+// (`ghs_`) now hold a JWT, about 520 characters with dots in it, and grow with the claims; GitLab's job tokens hold
+// one too, and its other tokens may hold a dot. A bound of 250 characters, there only so that a stream need not hold
+// back more, let the rest of such a token out after the mark, and a class without the dot missed it whole.
 export const CREDENTIAL = '[credential]'
 export const SHAPES = [
-  'gh[pousr]_[A-Za-z0-9]{36,252}', 'github_pat_[A-Za-z0-9_]{22,245}', 'glpat-[A-Za-z0-9_-]{20,250}',
-  'xox[abeoprs]-[A-Za-z0-9-]{10,251}', 'sk-(?:proj|svcacct|admin|ant|None)-[A-Za-z0-9_-]{20,248}', 'sk-[A-Za-z0-9]{48}',
-  '[rs]k_(?:live|test)_[A-Za-z0-9]{16,248}', 'whsec_[A-Za-z0-9]{24,250}', 'AIza[0-9A-Za-z_-]{35}',
-  'ya29\\.[0-9A-Za-z_-]{20,251}', 'npm_[A-Za-z0-9]{36}', 'hf_[A-Za-z0-9]{34}', 'dop_v1_[0-9a-f]{64}',
+  'gh[su]_[A-Za-z0-9._-]{36,}', 'gh[por]_[A-Za-z0-9]{36,}', 'github_pat_[A-Za-z0-9_]{22,}',
+  'gl(?:pat|ptt|dt|rtr?|soat|cbt|imt|agent|oas|ft|jsrt|wt|ffct|hcat)-[A-Za-z0-9_.-]{20,}',
+  'xox[abeoprs]-[A-Za-z0-9-]{10,}', 'sk-(?:proj|svcacct|admin|ant|None)-[A-Za-z0-9_-]{20,}', 'sk-[A-Za-z0-9]{48}',
+  '[rs]k_(?:org|live|test)_[A-Za-z0-9_]{16,}', 'whsec_[A-Za-z0-9+/=_-]{24,}', 'AIza[0-9A-Za-z_-]{35}',
+  // Google's new API keys (`AQ.Ab`), and its OAuth tokens, some of which hold a dot (`ya29.c.`).
+  'AQ\\.Ab[A-Za-z0-9_-]{30,}', 'ya29\\.[0-9A-Za-z_.-]{20,}', 'npm_[A-Za-z0-9]{36}', 'hf_[A-Za-z0-9]{34}', 'dop_v1_[0-9a-f]{64}',
   // Added in round 3 (2026-10-29): OpenRouter, Groq, Slack app, Shopify, SendGrid, Linear, more GitLab, Grafana,
   // Docker Hub, PyPI, Figma, Replicate, xAI, Perplexity, Atlassian, Postman, Doppler, Pulumi, Sentry, Databricks,
   // DigitalOcean OAuth, Netlify, Supabase, Mapbox secret, Square, HashiCorp Vault.
-  'sk-or-v1-[0-9a-f]{64}', 'gsk_[A-Za-z0-9]{52}', 'xapp-[A-Za-z0-9-]{10,251}', 'shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}',
-  'SG\\.[A-Za-z0-9_.-]{66}', 'lin_api_[A-Za-z0-9]{40}', 'lin_oauth_[0-9a-f]{64}', 'gl(?:ptt|dt|rt|soat|cbt|imt|agent|oas|ft)-[A-Za-z0-9_-]{20,245}',
-  'glsa_[A-Za-z0-9_]{32,64}', 'dckr_pat_[A-Za-z0-9_-]{20,64}', 'pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,230}', 'figd_[A-Za-z0-9_-]{30,100}',
-  'r8_[A-Za-z0-9]{30,40}', 'xai-[A-Za-z0-9]{60,100}', 'pplx-[A-Za-z0-9]{40,60}', 'ATATT3[A-Za-z0-9_=-]{50,250}', 'PMAK-[0-9a-f-]{59}',
-  'dp\\.(?:pt|st|ct|sa|scim|audit)\\.[A-Za-z0-9]{40,240}', 'pul-[0-9a-f]{40}', 'sntrys_[A-Za-z0-9+/=_-]{50,245}', 'sntryu_[0-9a-f]{64}',
-  'dapi[0-9a-f]{32}', 'do[or]_v1_[0-9a-f]{64}', 'nfp_[A-Za-z0-9]{36}', 'sbp_[0-9a-f]{40}', 'sk\\.eyJ[A-Za-z0-9_.-]{30,250}',
-  'sq0(?:atp|csp)-[A-Za-z0-9_-]{22,60}', 'hv[sbr]\\.[A-Za-z0-9_-]{24,250}',
+  'sk-or-v1-[0-9a-f]{64}', 'gsk_[A-Za-z0-9]{52}', 'xapp-[A-Za-z0-9-]{10,}', 'shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}',
+  'SG\\.[A-Za-z0-9_.-]{66}', 'lin_api_[A-Za-z0-9]{40}', 'lin_oauth_[0-9a-f]{64}',
+  'glsa_[A-Za-z0-9_]{32,}', 'dckr_(?:pat|oat)_[A-Za-z0-9_-]{20,}', 'pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}', 'figd_[A-Za-z0-9_-]{30,}',
+  'r8_[A-Za-z0-9]{30,40}', 'xai-[A-Za-z0-9]{60,}', 'pplx-[A-Za-z0-9]{40,}', 'ATATT3[A-Za-z0-9_=-]{50,}', 'PMAK-[0-9a-f-]{59}',
+  'dp\\.(?:pt|st|ct|sa|scim|audit)\\.[A-Za-z0-9]{40,}', 'pul-[0-9a-f]{40}', 'sntrys_[A-Za-z0-9+/=_-]{50,}', 'sntryu_[0-9a-f]{64}',
+  'dapi[0-9a-f]{32}', 'do[or]_v1_[0-9a-f]{64}', 'nfp_[A-Za-z0-9]{36}', 'sbp_[A-Za-z0-9_]{40,}', 'sb_secret_[A-Za-z0-9_-]{20,}', 'sk\\.eyJ[A-Za-z0-9_.-]{30,}',
+  'sq0(?:atp|csp)-[A-Za-z0-9_-]{22,}', 'hv[sbr]\\.[A-Za-z0-9_-]{24,}',
   // Added 2026-12-02: Tailscale (`tskey-api-`, `-auth-`, `-client-`, `-scim-`, `-webhook-`, and the older untyped
   // `tskey-k`). An API token creates auth keys and returns them as `key`.
-  'tskey-[A-Za-z0-9_-]{20,245}',
+  'tskey-[A-Za-z0-9_-]{20,}',
+  // Added 2026-12-22: Cloudflare gave its keys and tokens prefixes in 2026.
+  'cf(?:k|ut|at|oat|ast)_[A-Za-z0-9_-]{40,}',
 ]
-// The longest text a shape can match, taken from the list so the two cannot drift: a stream holds back one character
-// less. It said 256 until 2026-12-21, and `sk-svcacct-` with its longest run is 259: a stream that came one byte at a
-// time let the last three out after the mark.
-const longestMatch = sh => [...sh.matchAll(/(?:\\.|\(\?:([^)]*)\)|\[[^\]]*\]|[^\\])(?:\{(?:\d+,)?(\d+)\})?/g)]
-  .reduce((n, [, words, max]) => n + (words ? Math.max(...words.split('|').map(w => w.length)) : 1) * Number(max ?? 1), 0)
-export const SHAPE_MAX = Math.max(...SHAPES.map(longestMatch))
+// How much of a shape a stream must have before it can tell: the whole of one with a greatest length, and the
+// shortest match of one without (`{36,}`), since the stream drops the rest of that as it comes. Taken from the list so
+// the two cannot drift. Never less than 259, what 1.0 held back (one character less): a credential written with escapes
+// is six times as long, and a longer hold sees more of it before any goes out.
+const longestMatch = sh => [...sh.matchAll(/(?:\\.|\(\?:([^)]*)\)|\[[^\]]*\]|[^\\])(?:\{(\d+)(?:,(\d*))?\})?/g)]
+  .reduce((n, [, words, min, max]) => n + (words ? Math.max(...words.split('|').map(w => w.length)) : 1) * Number(max || min || 1), 0)
+export const SHAPE_MAX = Math.max(259, ...SHAPES.map(longestMatch))
+// The class whose characters go on with a shape that has no greatest length, or null for the others.
+const RUNS = SHAPES.map(sh => { const c = /(\[[^\]]*\])\{\d+,\}$/.exec(sh); return { re: new RegExp('^' + sh), more: c && new RegExp('^' + c[1] + '+') } })
+// Which text goes on with this match, when more could follow: the first shape that matches there is the one that did.
+const moreOf = m => RUNS.find(r => r.re.test(m))?.more ?? null
 // The shapes grouped by their first character (a leading class such as `[rs]` counts for each), in their order within
 // each group: at any place only one group can start, so the matches are the same, and V8 tries a few alternatives
 // there instead of 41 (1 MB of base64 text: 9.8 ms with the flat list, 6.0 ms grouped).
@@ -278,6 +293,11 @@ export class Scrubber {
     if (PRIVATE_KEY.test(out) || PRIVATE_KEY.test(d) || (dFlat !== d && PRIVATE_KEY.test(dFlat))) { if (seen) seen.withheld = true; return WITHHELD_KEY }
     return out
   }
+
+  // A member of a receipt line that holds text an agent or a grant wrote (section 9). A value can be typed into a path, a
+  // host, a method or a name, in any encoding: it is marked as in a response, and where it would still be readable the
+  // whole member goes.
+  receiptText(text) { const t = this.scrub(text); return t === WITHHELD || t === WITHHELD_KEY ? RECEIPT_WITHHELD : t }
 }
 
 export const scrub = (text, secrets) => new Scrubber(secrets).scrub(text)
@@ -290,6 +310,8 @@ export const scrub = (text, secrets) => new Scrubber(secrets).scrub(text)
 const MAX_TAIL = 1 << 20
 // A NUL as the decoded view reads one: raw, or escaped once or twice in the usual ways. These decode to nothing.
 const NUL_LEAD = /^(?:\0|%(?:25)?00|&#[xX]?0+;|\\u0000|\\x00)+/
+// A credential of a shape with no greatest length may still be arriving when its start must go out. Its mark then goes
+// out at once, and every character that goes on with it is dropped until one that does not (`#more`).
 export class StreamScrub {
   constructor(scrubber) {
     this.s = scrubber
@@ -307,6 +329,7 @@ export class StreamScrub {
 
   #held
   #capped
+  #more = null
 
   #release(final) {
     const re = this.s.re
@@ -317,6 +340,7 @@ export class StreamScrub {
       const k = this.s.markOf(m[0])
       this.seen[k === CREDENTIAL ? 'credential' : 'value'] = true
       out += p.slice(at, m.index) + k; at = m.index + m[0].length
+      if (k === CREDENTIAL && at === p.length && !final) this.#more = moreOf(m[0])
     }
     const cut = Math.max(at, boundary, 0)
     out += p.slice(at, cut)
@@ -376,6 +400,11 @@ export class StreamScrub {
   // A large window (text that decodes to little, such as a run of `%00`) costs a decode of up to a megabyte per check,
   // so the check then waits until the pending text is half the window's size: more held back, never less.
   push(chunk) {
+    if (this.#more) {
+      chunk = chunk.replace(this.#more, '')
+      if (chunk === '') return ''
+      this.#more = null
+    }
     this.pending += chunk
     const p = this.pending.length
     if (p <= this.keep || (this.window.length > this.large && p < this.window.length >> 1)) return ''
