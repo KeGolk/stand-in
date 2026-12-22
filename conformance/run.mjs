@@ -36,7 +36,7 @@ const fetchAs = (host, url, { method, headers, body, signal }) => new Promise((r
   const q = request(url, { method, headers: { ...headers, host }, signal }, r => {
     const out = new Headers()
     for (let i = 0; i < r.rawHeaders.length; i += 2) out.append(r.rawHeaders[i], r.rawHeaders[i + 1])
-    resolve({ status: r.statusCode, headers: out, arrayBuffer: async () => { const all = []; for await (const c of r) all.push(c); return Buffer.concat(all) } })
+    resolve({ status: r.statusCode, headers: out, body: r })
   })
   q.on('error', reject)
   q.end(body)
@@ -58,8 +58,11 @@ async function instance(name, { keys, relay = false, deviceKeys = [], handleTTL 
     async call(method, path, { headers = {}, body, quiet = false, timeout } = {}) {
       let r
       try { r = await (relay || again?.relay ? fetchAs.bind(null, new URL(config.public_url).host) : fetch)(proc.url + path, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual', signal: timeout ? AbortSignal.timeout(timeout) : undefined }) } catch { return { status: 0, headers: new Headers(), text: '', view: '', cut: true } }
-      let text = '', cut = false, bytes = Buffer.alloc(0)
-      try { bytes = Buffer.from(await r.arrayBuffer()); text = new TextDecoder().decode(bytes) } catch { cut = true }
+      // Read as it comes: of an answer that is cut, what came before the cut is what the agent has.
+      let cut = false
+      const got = []
+      try { for await (const c of r.body ?? []) got.push(c) } catch { cut = true }
+      const bytes = Buffer.concat(got), text = new TextDecoder().decode(bytes)
       const view = `${r.status}\n${[...r.headers].map(([h, v]) => `${h}: ${v}`).join('\n')}\n\n${text}`
       if (!quiet || views.length < 5000) see(view)
       return { status: r.status, headers: r.headers, text, bytes, view, cut, refusal: r.headers.get('sti-refusal') ?? undefined }

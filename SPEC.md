@@ -14,7 +14,7 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) a
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 73/73, MCP 10/10, run binding 11/11 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 73/73, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 246 of 246 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 248 of 248 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21, those C10d, C11, C16, C18, C21, C32 and C37 gained on 2026-12-22, and C48 to C60, M9, M10 and X11 (16.15) have not run against it yet |
@@ -1289,7 +1289,7 @@ An implementation conforms to Stand-in 1.0 when the black-box suite in `protocol
 suite (`cli.mjs`) does too. The suite plays every party around the
 implementation under test: the agent and consumer over HTTP, the upstream (a loopback server that records and
 reflects), the custodian (grants and statements) and the approver. It ends with a leak check over everything the
-agent saw, every receipts file and the implementation's own output, with the upstream as the positive control.
+agent saw (of an answer that was cut, what came before the cut), every receipts file and the implementation's own output, with the upstream as the positive control.
 The leak check decodes with code of its own as well as the reference's, so an encoding the reference misses is not
 missed by the judge too. `selftest.sh` runs the suite against broken copies of the reference to show it can fail.
 
@@ -1380,9 +1380,10 @@ port and an empty query never go out; C30 a key's quota across a restart, and no
 the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST change
 (Belgrade); C32 credentials the upstream mints (ten shapes, then the 45 in 7.5, made from the pattern each run: every
 prefix in the table at its shortest, and one of each shape at its greatest length, or at 600 characters a run where
-there is none, in a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and
-inside base64 as Google and Kubernetes return one, whole and streamed, and credentials with a JSON escape inside,
-whole and streamed) never reach the agent; C33 WebSocket and h2c upgrades refused, never forwarded; C34 notice lines
+there is none, in a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly, with
+no line end after its last line, cut inside that line and before it, and inside base64 as Google and Kubernetes return
+one, whole and streamed, and credentials with a JSON escape inside or with every character escaped, whole and streamed)
+never reach the agent, not even the first part of one before a stream is cut; C33 WebSocket and h2c upgrades refused, never forwarded; C34 notice lines
 after a reflected value and a minted credential, none after a clean answer; C35 a path under `deny_paths` in 24
 spellings (case, escapes, `;`, a wildcard segment, an undecodable escape, a format suffix, white space around a
 segment) and six with dot segments or an escaped `;`, never forwarded, and ten near misses forwarded; C36
@@ -2292,6 +2293,19 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   the suite failed programs that are right: a notice line is written a moment after its answer, and C34, C36 and C50
   read the log at once; C60 counted a wait from the wrong moment. They wait for what they read now. C32 tries all 94
   prefixes of 7.5 on every run, where it picked one of each shape.
+- 2026-12-22, later: the run of all planted faults on the review above caught 244 of 246. Both programs were right in both
+  places; two tests had become too weak.
+  - `approval-times` took out the check that `iat` and `exp` of an approval are whole numbers. The row for it sent both as
+    text, and since `exp` is now also read as in every JWT (RFC 7519, 4.1.4), that alone refused it. C16 now sends each of
+    the two left out, as text and not whole; an approval without `exp` is refused by this check only. The mutant became two,
+    `approval-iat` and `approval-exp`.
+  - `shape-max` made a stream hold back 255 bytes in place of 258, which no shape needs since the long ones have no greatest
+    length. What the 258 are for is a credential with every character escaped, 240 bytes. The mutant now takes the floor
+    away, and C32 sends one: without the floor, 23 of its 40 characters went out before the cut.
+  - That row passed at first, because the suite's client threw away what had come before a cut. So neither the streamed
+    bodies of C32 nor the leak check could see it. Now they do, and find nothing on either program.
+  - C32 also sends a PEM private key with no line end after its last line, cut inside that line and cut before it.
+    `private-key-end`, a copy that waits for the last line, is caught by it. 248 mutants.
 - 2026-12-22, daily review, after 1.0.2 was closed: full check green on it. An approved write went out when its client
   had left. A client that waits a minute and a person who answers after two are both common; the client got no answer
   and asked again, and the person approved the same write a second time. Both implementations did it, over HTTP and MCP.

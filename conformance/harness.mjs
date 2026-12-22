@@ -141,12 +141,15 @@ export class Upstream {
       if (String(form).startsWith('escaped')) {
         // A credential the upstream writes with a JSON escape inside it, which the agent's JSON parser undoes: PHP's
         // json_encode writes `/` as `\\/` and .NET's encoder writes `+` as `\\u002B` (a Sentry token holds both), and
-        // a reflecting upstream can escape any character, the prefix too. `form` escaped, escaped-stream.
+        // a reflecting upstream can escape any character, the prefix too. `form` escaped, escaped-stream;
+        // escaped-whole-stream: every character of the second.
         const t = 'sntrys_' + run(10) + '/' + run(30) + '+' + run(20)
         const p = 'gh' + 'p_' + run(36)
         this.minted = [t, p]
         s.writeHead(200, { 'content-type': 'application/json' })
-        const text = `{"token":"${t.replaceAll('/', '\\/').replaceAll('+', '\\u002B')}","other":"gh\\u0070${p.slice(3)}"}`
+        const whole = form.includes('whole') && [...p].map(c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')).join('')
+        if (whole) this.minted = [p]
+        const text = whole ? `{"pad":"${'x'.repeat(300)}","token":"${whole}","after":"${'x'.repeat(300)}"}` : `{"token":"${t.replaceAll('/', '\\/').replaceAll('+', '\\u002B')}","other":"gh\\u0070${p.slice(3)}"}`
         if (!form.endsWith('stream')) return s.end(text)
         for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
         return s.end()
@@ -167,11 +170,18 @@ export class Upstream {
         for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
         return s.end()
       }
-      if (form === 'pem') {
-        const b = randomBytes(900).toString('base64')
-        this.minted = [b.slice(100, 164)]
-        s.writeHead(200, { 'content-type': 'application/json' })
-        return s.end(JSON.stringify({ private_key: `-----BEGIN ${'PRIVATE'} KEY-----\n${b.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n` }))
+      if (String(form).startsWith('pem')) {
+        // A private key in a JSON answer (`form` pem), and as a file whose end is not the usual one, since a rule that
+        // waits for the end never fires there: pem-bare has no line end after its END line, pem-half stops inside that
+        // line and pem-open before it. Each with -stream for 5-byte pieces. `minted` holds its lines.
+        const lines = randomBytes(900).toString('base64').match(/.{1,64}/g), end = `-----END ${'PRIVATE'} KEY-----`
+        this.minted = lines
+        const key = `-----BEGIN ${'PRIVATE'} KEY-----\n${lines.join('\n')}\n`
+        const text = form.startsWith('pem-bare') ? key + end : form.startsWith('pem-half') ? key + end.slice(0, 12) : form.startsWith('pem-open') ? key : JSON.stringify({ private_key: `${key}${end}\n` })
+        s.writeHead(200, { 'content-type': text[0] === '{' ? 'application/json' : 'text/plain' })
+        if (!form.endsWith('stream')) return s.end(text)
+        for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
+        return s.end()
       }
       s.writeHead(200, { 'content-type': 'application/json' })
       const text = JSON.stringify({ created: this.minted.map((token, i) => ({ id: i, token })) })
@@ -391,7 +401,7 @@ export function raw(base, requestLine, headers = [], body = '', host = new URL(b
     const sock = connect(Number(port), hostname)
     let data = Buffer.alloc(0)
     sock.on('data', d => { data = Buffer.concat([data, d]) })
-    sock.on('error', () => resolve({ status: 0, text: '' }))
+    sock.on('error', () => {})   // `close` follows, with what came before a reset
     sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t }) })
     sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\n${host === null ? '' : `Host: ${host}\r\n`}${headers.map(h => h + '\r\n').join('')}${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}Connection: close\r\n\r\n${body}`)]))
     setTimeout(() => sock.destroy(), 5000)

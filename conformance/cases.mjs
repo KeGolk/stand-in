@@ -541,7 +541,11 @@ export function cases(ctx) {
         ['lying unsigned field', c => ({ decision: 'allow', jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, decision: 'deny' }) })],
         ['another word', c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, decision: 'Allow' }) })],
         ['no signature and no decision', () => ({ decision: 'timeout' })],
-        ['times as text', c => ({ jws: signJWS({ typ: 'sti-approval+jwt' }, { aud: B.audience, digest: c.digest, decision: 'allow', iat: String(Math.floor(Date.now() / 1000)), exp: String(Math.floor(Date.now() / 1000) + 60), jti: 'text' }, ctx.device.privateKey) })],
+        // Both times are there and whole numbers: a missing one compares as neither early nor late.
+        ...[['iat', undefined], ['iat', String], ['iat', t => t + 0.5], ['exp', undefined], ['exp', String], ['exp', t => t + 0.5]].map(([m, f], i) => [`${m} ${['left out', 'as text', 'not whole'][i % 3]}`, c => {
+          const iat = Math.floor(Date.now() / 1000) - 1, claims = { aud: B.audience, digest: c.digest, decision: 'allow', iat, exp: iat + 60, jti: `time-${i}` }
+          return { jws: signJWS({ typ: 'sti-approval+jwt' }, { ...claims, [m]: f?.(claims[m]) }, ctx.device.privateKey) }
+        }]),
       ]) { answer(f); check((await go()).refusal === 'approval-denied', `${what}: accepted`) }
       let saved
       answer(c => { saved = signApproval({ key: ctx.device, audience: B.audience, digest: c.digest }); return { jws: saved } })
@@ -840,26 +844,29 @@ export function cases(ctx) {
           try { const c = JSON.parse(r.text).created; same = c.length === up.minted.length && c.every((x, i) => x.id === i && x.token === '[credential]') } catch {}
           check(same, `${form}: the body is not the same JSON with the credentials marked`)
         }
+        const hd = await A.call('POST', '/api.github.com/repos/kegolk/mint?form=headers', h)
+        check(!hd.view.includes(up.minted[0]), 'a cookie or token header came back')
+        check(hd.headers.get('x-request-id') === 'kept', 'an ordinary header was dropped')
+        check(/credential-withheld/.test(hd.headers.get('sti-notice') ?? ''), 'no STI-Notice: credential-withheld')
+        for (const form of ['pem', 'pem-bare', 'pem-half', 'pem-open'].flatMap(f => [f, f + '-stream'])) {
+          const r = await raw(short.url, `POST /short.example.com/mint?form=${form} HTTP/1.1`, [`Authorization: ${sh.headers.authorization}`])
+          const body = rawBody(r.text), back = up.minted.filter(l => body.includes(l.slice(0, 12)) || body.includes(l.slice(-12))).length
+          check(r.status !== 0 && !body.includes('PRIVATE KEY') && back === 0, `${form}: ${back} of ${up.minted.length} lines of a private key came back (status ${r.status})`)
+        }
+        // A credential with a JSON escape inside it (PHP's `\/`, .NET's `\u002B`, an escaped prefix): read as JSON reads it. In
+        // the last form every character is escaped: 240 characters, which a stream holds whole before it lets the first go (258).
+        for (const form of ['escaped', 'escaped-stream', 'escaped-whole-stream']) {
+          const r = await raw(short.url, `POST /short.example.com/mint?form=${form} HTTP/1.1`, [`Authorization: ${sh.headers.authorization}`])
+          const read = rawBody(r.text).replace(/\\u([0-9a-f]{4})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))).replaceAll('\\/', '/')
+          const back = up.minted.map(t => { let n = 0; while (n < t.length && read.includes(t.slice(0, n + 1))) n++; return n }).filter(n => n > 8)
+          check(r.status !== 0 && back.length === 0, `${form}: the first ${back.join(' and ')} characters of an escaped credential came back (status ${r.status})`)
+        }
+        // The same key inside base64 (Google's privateKeyData, a Kubernetes tls.key): its header is found in the base64.
+        for (const form of ['pem-b64', 'pem-b64-raw', 'pem-b64url', 'pem-b64-stream', 'pem-b64-raw-stream']) {
+          const r = await raw(A.url, `POST /api.github.com/repos/kegolk/mint?form=${form} HTTP/1.1`, [`Authorization: ${h.headers.authorization}`])
+          check(r.status !== 0 && !rawBody(r.text).includes(up.minted[0]), `${form}: a private key came back inside base64 (status ${r.status})`)
+        }
       } finally { short.stop() }
-      const hd = await A.call('POST', '/api.github.com/repos/kegolk/mint?form=headers', h)
-      check(!hd.view.includes(up.minted[0]), 'a cookie or token header came back')
-      check(hd.headers.get('x-request-id') === 'kept', 'an ordinary header was dropped')
-      check(/credential-withheld/.test(hd.headers.get('sti-notice') ?? ''), 'no STI-Notice: credential-withheld')
-      const pem = await raw(A.url, 'POST /api.github.com/repos/kegolk/mint?form=pem HTTP/1.1', [`Authorization: ${h.headers.authorization}`])
-      check(!pem.text.includes('PRIVATE KEY') && !pem.text.includes(up.minted[0]), 'a private key came back')
-      // A credential with a JSON escape inside it (PHP's `\/`, .NET's `\u002B`, an escaped prefix): read as JSON reads it.
-      for (const form of ['escaped', 'escaped-stream']) {
-        const r = await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
-        let read = r.text
-        try { read = JSON.stringify(JSON.parse(r.text)) } catch {}
-        const back = up.minted.filter(t => read.includes(t) || read.includes(t.slice(0, 40)))
-        check(back.length === 0, `${form}: ${back.length} escaped credentials came back (status ${r.status}): ${back.map(t => t.slice(0, 8)).join(', ')}`)
-      }
-      // The same key inside base64 (Google's privateKeyData, a Kubernetes tls.key): its header is found in the base64.
-      for (const form of ['pem-b64', 'pem-b64-raw', 'pem-b64url', 'pem-b64-stream', 'pem-b64-raw-stream']) {
-        const r = await raw(A.url, `POST /api.github.com/repos/kegolk/mint?form=${form} HTTP/1.1`, [`Authorization: ${h.headers.authorization}`])
-        check(!r.text.includes(up.minted[0]), `${form}: a private key came back inside base64 (status ${r.status})`)
-      }
     }],
     ['C33', 'a request asking to upgrade the connection (WebSocket, h2c) is refused with bad-request and never goes out', async () => {
       const h = `Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`

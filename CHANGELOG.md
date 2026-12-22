@@ -46,6 +46,8 @@ A review of the text against both programs found more (details in SPEC 16.15, 20
   registered yet, against RFC 4151). The code, `STI-Refusal` and the status are the same. A client that compared the whole
   string must read the code after the last colon, or `STI-Refusal` (SPEC 7.6).
 - New conformance cases C51 to C60, M10 and X11, and rows in C10d, C11, C18, C21, C32 and C37.
+- The suite also judges what a stream let out before it was cut, sends a private key whose end is missing (C32), and sends
+  approvals with a time left out (C16).
 
 ## 1.0.2 (2026-12-22)
 
