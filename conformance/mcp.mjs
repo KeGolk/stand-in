@@ -123,7 +123,7 @@ const cases = [
     ]) {
       up.clear()
       const r = await call('http_request', args)
-      check(r.isError && r.structuredContent?.type === `tag:ivanm.dev,2026:stand-in:refusal:${code}`, `expected ${code}, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
+      check(r.isError && r.structuredContent?.type === `tag:ivanm.dev,2026-03:stand-in:refusal:${code}`, `expected ${code}, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
       check(up.seen.length === 0, `${code}: something reached the upstream`)
     }
     const handleElsewhere = await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/x', headers: { 'x-copy': (await call('list_keys', {})).structuredContent.keys[0].handle } })
@@ -132,7 +132,7 @@ const cases = [
   ['M8', 'http_request headers go through the same hop rules as the HTTP binding: an upgrade is refused, hop-by-hop headers and those Connection names are dropped (7.4)', async () => {
     up.clear()
     const u = await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/kegolk/x', headers: { Upgrade: 'websocket', Connection: 'Upgrade' } })
-    check(u.isError && u.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:bad-request', `an upgrade: expected bad-request, got ${u.isError ? u.structuredContent?.type : 'a result'}`)
+    check(u.isError && u.structuredContent?.type === 'tag:ivanm.dev,2026-03:stand-in:refusal:bad-request', `an upgrade: expected bad-request, got ${u.isError ? u.structuredContent?.type : 'a result'}`)
     check(up.seen.length === 0, 'an upgrade reached the upstream')
     const r = await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/kegolk/x', headers: { Connection: 'x-extra', 'X-Extra': '1', 'Keep-Alive': '5', TE: 'trailers', Expect: '100-continue', 'X-Kept': '1' } })
     check(!r.isError && r.structuredContent?.status === 200, `hop-by-hop headers: got ${r.isError ? r.structuredContent?.type : r.structuredContent?.status}`)
@@ -155,7 +155,7 @@ const cases = [
     for (const path of ['/v1/tokens', '/v1/Tokens/abc', '/v1/%74okens', '/accounts/x/keys?page=2']) {
       up.clear()
       const r = await call('http_request', { key: 'DENY_KEY', url: `https://deny.example.com${path}` })
-      check(r.isError && r.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:out-of-scope', `${path}: expected out-of-scope, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
+      check(r.isError && r.structuredContent?.type === 'tag:ivanm.dev,2026-03:stand-in:refusal:out-of-scope', `${path}: expected out-of-scope, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
       check(up.seen.length === 0, `${path}: something reached the upstream`)
     }
     for (const form of ['json', 'stream']) {
@@ -186,7 +186,7 @@ const cases = [
     check(!hs.some(([, v]) => v.includes(allKeys[3].value) || v.includes(handle)) && !rec.target.includes(handle), 'the value or the handle went upstream')
     up.clear()
     const t = await call('http_request', { key: 'AWS_S3', url: 'https://s3.eu-central-1.amazonaws.com/my-bucket/m.json', headers: { 'x-amz-security-token': 'x' } })
-    check(t.isError && t.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:site-shape' && up.seen.length === 0, 'a session token was not refused')
+    check(t.isError && t.structuredContent?.type === 'tag:ivanm.dev,2026-03:stand-in:refusal:site-shape' && up.seen.length === 0, 'a session token was not refused')
   }],
   ['M10', 'http_request takes the URL as it is written and only what its schema names: a fragment, a port or a dot segment is refused, and so is a body, a method or a header that is not a string; a value typed as the method is in no receipt', async () => {
     const url = 'https://api.github.com/repos/kegolk/x'
@@ -198,7 +198,7 @@ const cases = [
     ]) {
       up.clear()
       const r = await call('http_request', { key: 'GITHUB_TOKEN', ...args })
-      check(r.isError && r.structuredContent?.type === `tag:ivanm.dev,2026:stand-in:refusal:${code}`, `${what}: expected ${code}, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
+      check(r.isError && r.structuredContent?.type === `tag:ivanm.dev,2026-03:stand-in:refusal:${code}`, `${what}: expected ${code}, got ${r.isError ? r.structuredContent?.type : 'a result'}`)
       check(up.seen.length === 0, `${what}: something reached the upstream`)
     }
     up.clear()

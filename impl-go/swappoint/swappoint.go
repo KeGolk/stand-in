@@ -424,7 +424,7 @@ func (sp *SwapPoint) manifest(names map[string]bool) []byte {
 }
 
 func problem(code string, status int, detail string) []byte {
-	return newObj().str("type", "tag:ivanm.dev,2026:stand-in:refusal:"+code).
+	return newObj().str("type", "tag:ivanm.dev,2026-03:stand-in:refusal:"+code).
 		str("title", strings.ReplaceAll(code, "-", " ")).num("status", int64(status)).str("detail", detail).bytes()
 }
 

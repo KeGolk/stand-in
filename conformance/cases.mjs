@@ -131,7 +131,7 @@ export function cases(ctx) {
       const r = await A.call('GET', '/evil.example/x', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
       check(r.status === 403 && r.refusal === 'host-not-bound', `expected 403 host-not-bound, got ${r.status} ${r.refusal}`)
       check(r.headers.get('content-type')?.startsWith('application/problem+json'), 'the refusal is not a problem object')
-      check(JSON.parse(r.text).type === 'tag:ivanm.dev,2026:stand-in:refusal:host-not-bound', 'the problem type is not the refusal URN')
+      check(JSON.parse(r.text).type === 'tag:ivanm.dev,2026-03:stand-in:refusal:host-not-bound', 'the problem type is not the refusal URN')
       check(up.seen.length === 0, 'something reached the upstream')
     }],
     ['C3', 'host spellings: case and trailing dot are the same host; userinfo, percent, empty labels and ports are not', async () => {

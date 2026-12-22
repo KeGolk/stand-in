@@ -24,7 +24,7 @@ const sha = b => createHash('sha256').update(b).digest('hex')
 
 // `retry`: the seconds of Retry-After on a 429 (7.6).
 export function refusal(code, detail, retry) {
-  return { refuse: { status: REFUSALS[code], code, ...(retry ? { retry } : {}), problem: { type: `tag:ivanm.dev,2026:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
+  return { refuse: { status: REFUSALS[code], code, ...(retry ? { retry } : {}), problem: { type: `tag:ivanm.dev,2026-03:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
 }
 
 export { normalizeHost }

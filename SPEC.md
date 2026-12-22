@@ -907,13 +907,15 @@ A status, an `STI-Refusal: CODE` header, and an RFC 9457 body. A 401 adds `WWW-A
 rounded up, and for `quota` 3600, since only a new key or grant gives a quota back.
 
 ```json
-{ "type": "tag:ivanm.dev,2026:stand-in:refusal:host-not-bound", "title": "host not bound", "status": 403,
+{ "type": "tag:ivanm.dev,2026-03:stand-in:refusal:host-not-bound", "title": "host not bound", "status": 403,
   "detail": "evil.example is not bound to any key" }
 ```
 
-The `type` is a tag URI (RFC 4151): a stable name that needs no registry, not a URL to fetch. `title` is the code with
-dashes as spaces. `detail` is for people and never holds a value: what the agent typed is not repeated in it, or is
-cleaned first as in a receipt (section 9).
+The `type` is a tag URI (RFC 4151): a stable name that needs no registry, not a URL to fetch. The date in it is one on
+which the name's owner held the domain; releases up to 1.0.2 wrote `2026`, which RFC 4151 reads as 1 January, before
+it was registered. So a client takes the code after the last colon, or from `STI-Refusal`, and never compares the
+whole string. `title` is the code with dashes as spaces. `detail` is for people and never holds a value: what the
+agent typed is not repeated in it, or is cleaned first as in a receipt (section 9).
 
 | Code | Status | The agent should |
 | --- | --- | --- |
@@ -2253,6 +2255,10 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-22, evening, the names of refusals: `tag:ivanm.dev,2026-03:stand-in:refusal:CODE`, with the month, in place
+  of `2026`. RFC 4151 asks for a date on which the tag's owner held the domain, a year alone means its 1 January, and
+  ivanm.dev was registered on 2026-02-15. The code, `STI-Refusal` and the status did not change. 7.6 says how a client
+  reads either. C2, M4, M6, M7, M8 and M10 failed first.
 - 2026-12-22, evening: a review of this text against both programs, sentence by sentence, by reviewers who had seen no
   earlier conclusion. It found faults in 1.0.2, most in one program only, and sentences here that neither followed.
   Every one below has a case or a unit test that failed first on the program that had it.
@@ -2487,7 +2493,7 @@ HTTP/1.1 403 Forbidden
 STI-Refusal: method-override
 Content-Type: application/problem+json
 
-{"type":"tag:ivanm.dev,2026:stand-in:refusal:method-override","title":"method override","status":403,
+{"type":"tag:ivanm.dev,2026-03:stand-in:refusal:method-override","title":"method override","status":403,
  "detail":"X-HTTP-Method-Override is not allowed with a handle"}
 ```
 

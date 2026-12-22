@@ -68,7 +68,7 @@ const TOOLS = [
 
 const text = o => [{ type: 'text', text: JSON.stringify(o) }]
 const toolError = problem => ({ isError: true, content: text(problem), structuredContent: problem })
-const no = (code, status, detail) => toolError({ type: `tag:ivanm.dev,2026:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status, detail })
+const no = (code, status, detail) => toolError({ type: `tag:ivanm.dev,2026-03:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status, detail })
 const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 async function httpRequest(a, gone) {
