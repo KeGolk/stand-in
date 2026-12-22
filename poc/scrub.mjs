@@ -98,7 +98,7 @@ export const RECEIPT_WITHHELD = '[withheld]'
 export const CREDENTIAL = '[credential]'
 export const SHAPES = [
   'gh[su]_[A-Za-z0-9._-]{36,}', 'gh[por]_[A-Za-z0-9]{36,}', 'github_pat_[A-Za-z0-9_]{22,}',
-  'gl(?:pat|ptt|dt|rtr?|soat|cbt|imt|agent|oas|ft|jsrt|wt|ffct|hcat)-[A-Za-z0-9_.-]{20,}',
+  'gl(?:pat|ptt|dt|rt|rtr|soat|cbt|imt|agent|oas|ft|jsrt|wt|ffct|hcat)-[A-Za-z0-9_.-]{20,}',
   'xox[abeoprs]-[A-Za-z0-9-]{10,}', 'sk-(?:proj|svcacct|admin|ant|None)-[A-Za-z0-9_-]{20,}', 'sk-[A-Za-z0-9]{48}',
   '[rs]k_(?:org|live|test)_[A-Za-z0-9_]{16,}', 'whsec_[A-Za-z0-9+/=_-]{24,}', 'AIza[0-9A-Za-z_-]{35}',
   // Google's new API keys (`AQ.Ab`), and its OAuth tokens, some of which hold a dot (`ya29.c.`).

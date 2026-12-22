@@ -125,7 +125,7 @@ export class Upstream {
       ]
       // `form` all: one credential of each shape the spec lists (7.5), made here from the pattern, so a shape that
       // one implementation lacks or spells differently shows.
-      if (form === 'all' || form === 'all-stream') this.minted = SHAPES.map(sh => sample(sh))
+      if (form === 'all' || form === 'all-stream') this.minted = SHAPES.flatMap(prefixes).map(sh => sample(sh))
       // `form` longest, longest-stream: the same at each shape's greatest length, the last characters arriving one by one.
       if (form === 'longest' || form === 'longest-stream') this.minted = SHAPES.map(sh => sample(sh, true))
       // `form` long-stream: the formats issuers have grown (GitHub's app tokens hold a JWT, about 520 characters today and
@@ -251,7 +251,16 @@ export function sample(pattern, longest = false) {
     if (q) i += q[0].length
     for (let k = 0; k < n; k++) out += pick(atom)
   }
+  if (!new RegExp(`^(?:${pattern})$`).test(out)) throw new Error(`the sample made for ${pattern} is not one: sample() does not know its syntax`)
   return out
+}
+// The same shape once for each way its prefix can be spelt: every word of a group, every character of a class that
+// stands for one (`gh[su]_`). A shape whose prefixes were picked at random would be tested in part on each run.
+export function prefixes(pattern) {
+  const m = /\(\?:([^)]*)\)|\[([^\]]*)\](?!\{)/.exec(pattern)
+  if (!m) return [pattern]
+  const all = m[1] !== undefined ? m[1].split('|') : [...m[2]]
+  return all.flatMap(x => prefixes(pattern.slice(0, m.index) + x + pattern.slice(m.index + m[0].length)))
 }
 
 const HE_NAMES = { _: 'lowbar', '.': 'period', ',': 'comma', '@': 'commat', '!': 'excl', '?': 'quest', $: 'dollar', '(': 'lpar', ')': 'rpar', '[': 'lsqb', ']': 'rsqb', '{': 'lcub', '}': 'rcub', '*': 'ast', ';': 'semi', '^': 'Hat', '`': 'grave', '|': 'vert', '%': 'percnt', '/': 'sol', ':': 'colon', '=': 'equals', '+': 'plus', '#': 'num' }

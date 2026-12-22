@@ -17,6 +17,16 @@ import { plant, sha, digestOf, raw, rawBody, leaks, longestRun, REFLECT_FORMS } 
 
 export class Failed extends Error {}
 const check = (cond, msg) => { if (!cond) throw new Failed(msg) }
+// The lines of a receipt log after the first `from`, without notices about earlier requests. A notice follows once its
+// answer has gone, a moment after the client has it, so this waits for `want` lines, two seconds at most.
+const linesFrom = async (path, from, want) => {
+  for (let i = 0; ; i++) {
+    const all = readFileSync(path, 'utf8').trim().split('\n').slice(from).map(JSON.parse), first = all.find(l => l.decision !== 'notice')?.n
+    const mine = all.filter(l => l.decision !== 'notice' || l.of >= first)
+    if (mine.length >= want || i === 40) return mine
+    await new Promise(r => setTimeout(r, 50))
+  }
+}
 const HANDLE_RE = /^sti1_[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}$/
 
 // The keys every instance A run uses. Values are planted fresh per run.
@@ -862,11 +872,13 @@ export function cases(ctx) {
     }],
     ['C34', 'what the scrub found is written down after the response: a notice line chained after the forward it answers', async () => {
       const before = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').length
-      await A.call('GET', '/api.github.com/repos/kegolk/reflect?form=json', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
-      await A.call('POST', '/api.github.com/repos/kegolk/mint?form=json', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+      for (const [method, what, want] of [['GET', 'reflect?form=json', 2], ['POST', 'mint?form=json', 4]]) {
+        await A.call(method, `/api.github.com/repos/kegolk/${what}`, { headers: bearer(await A.handle('GITHUB_TOKEN')) })
+        await linesFrom(A.config.receipts.path, before, want)
+      }
       await A.call('GET', '/api.github.com/repos/kegolk/binary', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
       await new Promise(r => setTimeout(r, 200))
-      const lines = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').slice(before).map(JSON.parse)
+      const lines = await linesFrom(A.config.receipts.path, before, 5)
       const kinds = lines.map(l => l.decision === 'notice' ? `notice:${(l.notices ?? []).join('+')}` : l.decision)
       check(kinds.join(' ') === 'forward notice:value-reflected forward notice:credential-withheld forward',
         `the lines after these three requests were: ${kinds.join(' ')}`)
@@ -917,8 +929,7 @@ export function cases(ctx) {
         let j = null
         try { j = JSON.parse(r.text) } catch { /* judged below */ }
         check(j?.result?.value === '[credential]' && j.result.id === 'tok1' && j.valued === 'keep' && j.x === 'value', `${form}: the body is not the same JSON with the fields cut`)
-        await new Promise(r => setTimeout(r, 100))
-        const lines = readFileSync(A.config.receipts.path, 'utf8').trim().split('\n').slice(before).map(JSON.parse)
+        const lines = await linesFrom(A.config.receipts.path, before, 2)
         check(lines.at(-1)?.decision === 'notice' && (lines.at(-1).notices ?? []).includes('credential-withheld'), `${form}: no notice line with credential-withheld`)
       }
       const other = await A.call('GET', '/api.github.com/repos/kegolk/fields', { headers: bearer(await A.handle('GITHUB_TOKEN')) })
@@ -1552,7 +1563,8 @@ export function cases(ctx) {
       const wait = ms => new Promise(r => setTimeout(r, ms))
       try {
         const handle = await E.handle('GONE_KEY'), { hostname, port } = new URL(E.url)
-        const last = () => { try { return JSON.parse(readFileSync(E.config.receipts.path, 'utf8').trim().split('\n').at(-1)) } catch { return null } }
+        // The last decision: a notice about an answer may come a moment after the answer, when the next request is on its way.
+        const last = () => { try { return readFileSync(E.config.receipts.path, 'utf8').trim().split('\n').map(JSON.parse).filter(l => l.decision !== 'notice').at(-1) ?? null } catch { return null } }
         // Sends the request on a connection of its own, leaves it with `leave` once the card is open, says yes 300 ms later,
         // and gives the receipt line that follows.
         const left = async (method, leave, next = '') => {

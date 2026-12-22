@@ -1376,93 +1376,94 @@ bytes, 200,000 and 300,000), does not stream out before the cut, on A and on a s
 three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method, `#`, a default
 port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at the end (with
 the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST change
-(Belgrade); C32 credentials the upstream mints (ten shapes, then one of each of the 45 in 7.5 made from the pattern
-each run, at its shortest and its greatest length, or at 600 characters a run where there is none, in a body, streamed
-in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and inside base64 as Google and
-Kubernetes return one, whole and streamed, and credentials with a JSON escape inside, whole and streamed) never reach
-the agent; C33 WebSocket and h2c upgrades refused, never forwarded; C34 notice lines after a reflected value and a
-minted credential, none after a clean answer; C35 a path under `deny_paths` in 24 spellings (case, escapes, `;`, a
-wildcard segment, an undecodable escape, a format suffix, white space around a segment) and six with dot segments or
-an escaped `;`, never forwarded, and ten near misses forwarded; C36 `withhold_fields` cut buffered and in 3-byte
-pieces (nested, spaced, an escaped name), another key's response untouched, a notice line; C37 a SigV4 key: the
-upstream request signed with the real access key id and value (checked with the reference signer, which botocore
-agrees with), a fresh `X-Amz-Date`, the body's hash, no value or handle on the wire, the path signed as it is sent and
-the payload's hash sent for the S3 family (`s3-outposts`, `s3-object-lambda`, `s3express`), and fifteen other shapes
-refused (a presigned URL, and each SigV4 query parameter beside `Authorization`); C38 six minted keys, one of each
-kind and a JWT one naming its audience and subject: the token request each kind makes (form fields, an RS256 JWT
-checked with the public key and its claims, `sub` and a fresh `jti` among them, the Cloudflare body), the minted token
-in the site, one mint for two requests, a mint receipt line before its token request, the manifest showing only the
-kind, and neither value nor token reaching the agent; C39 a token minted again after its life, a rotated refresh token
-used for the next mint and scrubbed, a token under a minute from expiry minted again per request, and five requests at
-once sharing one mint; C40 eight bad token answers (401, not JSON, no token, a token with a line break or a space, a
-redirect, a GitHub `expires_at` that is a date alone or has a one-digit hour) each 502 `upstream` with nothing at the
-API or the redirect target, and twenty-five bad mint policies that stop the start (an audience or subject on a kind
-with no assertion, an audience that is `http`, has a query, fragment or userinfo, a subject that is empty or holds a
-space among them); C41 a key with `body_handles` `"pass"`: a body holding its own handle and another key's goes out
-byte for byte with the value only in the site and `"body_handles": 2` on the forward line (none on a forward without
-one), the same body refused `handle-outside-site` with a key that refuses them, with no handle in the headers and with
-a second one there, nothing reaching the upstream, the manifest showing `body_handles` on that key alone, and three
-bad values that stop the start; C42 a Basic site: git's upload-pack request with the handle as the password goes out
-with the value instead, a gzip body sent byte for byte, and refused: another username, the handle with more after it,
-the handle as Bearer, a Bearer key's handle in Basic, a Basic handle in another header or in `Proxy-Authorization`, a
-second Basic handle in lower case, a handle or a method override inside a gzip body, gzip that does not decompress,
-gzip twice, two members, a member after zero bytes, a member with a file name, and gzip on a header site;
-`Proxy-Authorization` never sent on; the manifest site; and six bad sites or values that stop the start; C43 the
-handle of a SigV4, a Basic and two minted keys in every shape but its own (Bearer, bare, `token`, another header,
-Basic, SigV4, the query) refused `site-shape` or `handle-outside-site`, with nothing reaching the upstream or a token
-endpoint; C44 header values read as bytes: a `Content-Encoding` of `identity` and a no-break space, a second or an
-empty charset, a charset and a no-break space, and `gzip` and a no-break space on a Basic site refused `encoded-body`;
-`identity, identity`, `Charset="UTF-8"` and `GZIP` forwarded; `rqh` over a Latin-1 capital and a no-break space in
-Content-Type; a no-break space in a signed Content-Type and a Latin-1 letter in S3 metadata refused `site-shape`; C45
-`Expect: 100-continue` on a POST, a header `Connection` names, a second handle in one, and the site's own header named
-there, each forwarded with what `Connection` names gone (the last with no `Authorization` at all), `upgrade` after a
-no-break space in `Connection` with no `Upgrade` header forwarded, and an `Upgrade` named among others refused
-`bad-request`; C46 a reflecting upstream's body in `gzip`, `x-gzip` and `deflate` decoded and scrubbed, and in `zstd`,
-`br`, `x-br`, `gzip` and a no-break space, `gzip, gzip`, `gzip, identity` and two headers (`identity`, then `zstd`)
-withheld, the value readable after no decompression; C47 a pass answer: its id in the receipt, never remembered, so
-the next request asks again, a malformed id not written, and refused `approval-denied` for an `always_ask` key that a
-person's answer approves; a person's answer for that key with `remember` not remembered; `always_ask` with no
-`approval` or `none` stopping the start, with `writes` or `each` starting; C48 a card open while a link is revoked or
-runs out, the grant's or the key's hours end (the key's in its own time zone), the handle expires or is rotated, or
-the key expires: refused after the yes, nothing upstream, the quota given back, the approval on the refusal's line; a
-yes after 130 seconds taken, and a SigV4 request approved after ten minutes signed for the time it goes out; C49 a
-restart: a revoked link, a removed device, a statement sent again, and a used approval or proof refused after it, sent
-or not, each statement in the log as signed, and another custodian's statements in the log not counting; C50 a client
-that closes, half-closes or resets its connection while its card is open, also with its next request sent already or
-an earlier answer unread: nothing upstream after the yes, `approval-timeout` with the approval on the receipt, the
-quota given back, and a read approved for ten minutes still approved; C51 a value the agent types into its own request
-(in the path or the query, percent-encoded once or twice, in lower case as the host, as the method, across the host
-and the path, as a name in a grant) in no receipt, and a clean path written as typed; C52 twelve minted tokens and
-twelve refresh tokens, the last eight of each kind masked; C53 a consumer's name taken by another holder key, refused
-`consumer-proof`, with nothing the user allowed the first; C54 one card at a time for a root grant and key, whatever
-is derived from it, with other roots and a local agent asking on their own; C55 grants and proofs with `crit`, an
-`nbf` ahead, a member twice, a lone surrogate, a `cnf` with more in it, no `jti`, a name with characters nobody sees,
-or a detail without a type or in another spelling, all refused; C56 a handle in `DPoP`, an empty and a second
-`STI-Grant`, a request with no handle that keeps its other headers and loses `DPoP`, and a relay's requests with no
-grant refused in the order of 7.4 and written down; C57 a local swap point asked under other names (another `Host`, an
-`Origin` of a page or `null`, two of them, `Sec-Fetch-Site` of another site, a WebSocket from a page), 403 on every
-route with no handle in the answer and nothing upstream, and its own names and origin served; C58 a remembered read
-with a header added, changed, sent twice or left out asks again, and one that only counts tries or names a trace does
-not, on a SigV4 site either; C59 key policies in another spelling, each member of a site on its own, `{secret}` twice,
-an `STI-*` site, a member twice, a receipt key of 16 bytes, and a configuration that is not JSON, whose error repeats
-none of it; C60 paths under `/.well-known/` that are not the swap point's 404, its own under another method 405 with
-`Allow`, and `Retry-After` on a rate the seconds until there is room; R4 targets that are not exact, sent byte for
-byte; R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated
-requests judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line
-that is not JSON or not an object, and an answer after each); M6 deny_paths and withhold_fields through
-`http_request`, M7 a SigV4 key signed again, M8 an upgrade and hop-by-hop headers given to `http_request`; M9 a
-request cancelled, or the server's input closed, while its card is open: nothing upstream after the yes, and another
-request's cancellation stops nothing; M10 a URL with a fragment, userinfo, a port, a dot segment or a space, arguments
-of another type or that the tool does not know, all refused, `null` taken as left out, and a value typed as the method
-in no receipt. Run binding: X1 a listed run with the value in the environment only, the exit status passed through,
-the output scrubbed in five encodings and the receipt written first; X2 commands that are not listed; X3 only the
-bound file (not another of the same name, not a changed one, a symlink to it allowed, a code runner never); X4 the
-environment built from nothing, `env_allow`, and each program's forced settings; X5 git only for push, fetch,
-ls-remote and clone, and no option, abbreviated or in a cluster, that runs another program; X6 psql meta-commands in
-every spelling, attached and after `=`; X7 mysql client commands and options, abbreviated too; X8 sqlite3 dot commands
-in any abbreviation and functions that reach outside the database; X9 configs that break the rules; X10 chained,
-value-free receipts, nothing run when the receipt cannot be written, and 128 plus the signal; X11 a value typed as a
-key name, a program or a path to one, in neither the receipt nor the refusal.
+(Belgrade); C32 credentials the upstream mints (ten shapes, then the 45 in 7.5, made from the pattern each run: every
+prefix in the table at its shortest, and one of each shape at its greatest length, or at 600 characters a run where
+there is none, in a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly and
+inside base64 as Google and Kubernetes return one, whole and streamed, and credentials with a JSON escape inside,
+whole and streamed) never reach the agent; C33 WebSocket and h2c upgrades refused, never forwarded; C34 notice lines
+after a reflected value and a minted credential, none after a clean answer; C35 a path under `deny_paths` in 24
+spellings (case, escapes, `;`, a wildcard segment, an undecodable escape, a format suffix, white space around a
+segment) and six with dot segments or an escaped `;`, never forwarded, and ten near misses forwarded; C36
+`withhold_fields` cut buffered and in 3-byte pieces (nested, spaced, an escaped name), another key's response
+untouched, a notice line; C37 a SigV4 key: the upstream request signed with the real access key id and value (checked
+with the reference signer, which botocore agrees with), a fresh `X-Amz-Date`, the body's hash, no value or handle on
+the wire, the path signed as it is sent and the payload's hash sent for the S3 family (`s3-outposts`,
+`s3-object-lambda`, `s3express`), and fifteen other shapes refused (a presigned URL, and each SigV4 query parameter
+beside `Authorization`); C38 six minted keys, one of each kind and a JWT one naming its audience and subject: the
+token request each kind makes (form fields, an RS256 JWT checked with the public key and its claims, `sub` and a fresh
+`jti` among them, the Cloudflare body), the minted token in the site, one mint for two requests, a mint receipt line
+before its token request, the manifest showing only the kind, and neither value nor token reaching the agent; C39 a
+token minted again after its life, a rotated refresh token used for the next mint and scrubbed, a token under a minute
+from expiry minted again per request, and five requests at once sharing one mint; C40 eight bad token answers (401,
+not JSON, no token, a token with a line break or a space, a redirect, a GitHub `expires_at` that is a date alone or
+has a one-digit hour) each 502 `upstream` with nothing at the API or the redirect target, and twenty-five bad mint
+policies that stop the start (an audience or subject on a kind with no assertion, an audience that is `http`, has a
+query, fragment or userinfo, a subject that is empty or holds a space among them); C41 a key with `body_handles`
+`"pass"`: a body holding its own handle and another key's goes out byte for byte with the value only in the site and
+`"body_handles": 2` on the forward line (none on a forward without one), the same body refused `handle-outside-site`
+with a key that refuses them, with no handle in the headers and with a second one there, nothing reaching the
+upstream, the manifest showing `body_handles` on that key alone, and three bad values that stop the start; C42 a Basic
+site: git's upload-pack request with the handle as the password goes out with the value instead, a gzip body sent byte
+for byte, and refused: another username, the handle with more after it, the handle as Bearer, a Bearer key's handle in
+Basic, a Basic handle in another header or in `Proxy-Authorization`, a second Basic handle in lower case, a handle or
+a method override inside a gzip body, gzip that does not decompress, gzip twice, two members, a member after zero
+bytes, a member with a file name, and gzip on a header site; `Proxy-Authorization` never sent on; the manifest site;
+and six bad sites or values that stop the start; C43 the handle of a SigV4, a Basic and two minted keys in every shape
+but its own (Bearer, bare, `token`, another header, Basic, SigV4, the query) refused `site-shape` or
+`handle-outside-site`, with nothing reaching the upstream or a token endpoint; C44 header values read as bytes: a
+`Content-Encoding` of `identity` and a no-break space, a second or an empty charset, a charset and a no-break space,
+and `gzip` and a no-break space on a Basic site refused `encoded-body`; `identity, identity`, `Charset="UTF-8"` and
+`GZIP` forwarded; `rqh` over a Latin-1 capital and a no-break space in Content-Type; a no-break space in a signed
+Content-Type and a Latin-1 letter in S3 metadata refused `site-shape`; C45 `Expect: 100-continue` on a POST, a header
+`Connection` names, a second handle in one, and the site's own header named there, each forwarded with what
+`Connection` names gone (the last with no `Authorization` at all), `upgrade` after a no-break space in `Connection`
+with no `Upgrade` header forwarded, and an `Upgrade` named among others refused `bad-request`; C46 a reflecting
+upstream's body in `gzip`, `x-gzip` and `deflate` decoded and scrubbed, and in `zstd`, `br`, `x-br`, `gzip` and a
+no-break space, `gzip, gzip`, `gzip, identity` and two headers (`identity`, then `zstd`) withheld, the value readable
+after no decompression; C47 a pass answer: its id in the receipt, never remembered, so the next request asks again, a
+malformed id not written, and refused `approval-denied` for an `always_ask` key that a person's answer approves; a
+person's answer for that key with `remember` not remembered; `always_ask` with no `approval` or `none` stopping the
+start, with `writes` or `each` starting; C48 a card open while a link is revoked or runs out, the grant's or the key's
+hours end (the key's in its own time zone), the handle expires or is rotated, or the key expires: refused after the
+yes, nothing upstream, the quota given back, the approval on the refusal's line; a yes after 130 seconds taken, and a
+SigV4 request approved after ten minutes signed for the time it goes out; C49 a restart: a revoked link, a removed
+device, a statement sent again, and a used approval or proof refused after it, sent or not, each statement in the log
+as signed, and another custodian's statements in the log not counting; C50 a client that closes, half-closes or resets
+its connection while its card is open, also with its next request sent already or an earlier answer unread: nothing
+upstream after the yes, `approval-timeout` with the approval on the receipt, the quota given back, and a read approved
+for ten minutes still approved; C51 a value the agent types into its own request (in the path or the query,
+percent-encoded once or twice, in lower case as the host, as the method, across the host and the path, as a name in a
+grant) in no receipt, and a clean path written as typed; C52 twelve minted tokens and twelve refresh tokens, the last
+eight of each kind masked; C53 a consumer's name taken by another holder key, refused `consumer-proof`, with nothing
+the user allowed the first; C54 one card at a time for a root grant and key, whatever is derived from it, with other
+roots and a local agent asking on their own; C55 grants and proofs with `crit`, an `nbf` ahead, a member twice, a lone
+surrogate, a `cnf` with more in it, no `jti`, a name with characters nobody sees, or a detail without a type or in
+another spelling, all refused; C56 a handle in `DPoP`, an empty and a second `STI-Grant`, a request with no handle
+that keeps its other headers and loses `DPoP`, and a relay's requests with no grant refused in the order of 7.4 and
+written down; C57 a local swap point asked under other names (another `Host`, an `Origin` of a page or `null`, two of
+them, `Sec-Fetch-Site` of another site, a WebSocket from a page), 403 on every route with no handle in the answer and
+nothing upstream, and its own names and origin served; C58 a remembered read with a header added, changed, sent twice
+or left out asks again, and one that only counts tries or names a trace does not, on a SigV4 site either; C59 key
+policies in another spelling, each member of a site on its own, `{secret}` twice, an `STI-*` site, a member twice, a
+receipt key of 16 bytes, and a configuration that is not JSON, whose error repeats none of it; C60 paths under
+`/.well-known/` that are not the swap point's 404, its own under another method 405 with `Allow`, and `Retry-After` on
+a rate the seconds until there is room; R4 targets that are not exact, sent byte for byte; R7 a value with `$`
+patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests judged at the
+upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is not JSON or not
+an object, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed
+again, M8 an upgrade and hop-by-hop headers given to `http_request`; M9 a request cancelled, or the server's input
+closed, while its card is open: nothing upstream after the yes, and another request's cancellation stops nothing; M10
+a URL with a fragment, userinfo, a port, a dot segment or a space, arguments of another type or that the tool does not
+know, all refused, `null` taken as left out, and a value typed as the method in no receipt. Run binding: X1 a listed
+run with the value in the environment only, the exit status passed through, the output scrubbed in five encodings and
+the receipt written first; X2 commands that are not listed; X3 only the bound file (not another of the same name, not
+a changed one, a symlink to it allowed, a code runner never); X4 the environment built from nothing, `env_allow`, and
+each program's forced settings; X5 git only for push, fetch, ls-remote and clone, and no option, abbreviated or in a
+cluster, that runs another program; X6 psql meta-commands in every spelling, attached and after `=`; X7 mysql client
+commands and options, abbreviated too; X8 sqlite3 dot commands in any abbreviation and functions that reach outside
+the database; X9 configs that break the rules; X10 chained, value-free receipts, nothing run when the receipt cannot
+be written, and 128 plus the signal; X11 a value typed as a key name, a program or a path to one, in neither the
+receipt nor the refusal.
 
 The reference also has unit cases for what HTTP cannot reach (the Kelvin-sign host never gets past Node's HTTP
 parser), and seeded property tests: P1 20000 generated requests, P2 3000 derived grants, P3 1500 one-byte changes to
@@ -2281,7 +2282,10 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
     signs the whole S3 family as AWS does (C37).
   In the text: 5.2, 7.3 to 7.8, 9, 11.1 and 11.2 say what the suite asks and both programs do. Not done here, because
   each changes what goes over the wire or into the log: `Via` on forwarded requests, and starting on a log that is
-  ahead of its head (ROADMAP, 1.1). 55 new mutants (246 in all).
+  ahead of its head (ROADMAP, 1.1). 55 new mutants (246 in all). Run eight times side by side on a busy machine,
+  the suite failed programs that are right: a notice line is written a moment after its answer, and C34, C36 and C50
+  read the log at once; C60 counted a wait from the wrong moment. They wait for what they read now. C32 tries all 94
+  prefixes of 7.5 on every run, where it picked one of each shape.
 - 2026-12-22, daily review, after 1.0.2 was closed: full check green on it. An approved write went out when its client
   had left. A client that waits a minute and a person who answers after two are both common; the client got no answer
   and asked again, and the person approved the same write a second time. Both implementations did it, over HTTP and MCP.
