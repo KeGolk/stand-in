@@ -545,3 +545,10 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   approval was taken. A statement is the compact JWS and nothing else; it used to be taken inside a JSON object too, and with
   `exp` and `jti` claims.
 - A device list clears the remembered approvals.
+
+## Daily review, 2026-12-22, after 1.0.2 (SPEC 8)
+
+- `changed` first asks `Request.gone` whether the client still waits. Over HTTP that is `hungUp`: it peeks at the
+  connection for 20 ms, so an end of input or a reset shows, and a next request that came early stays in the buffer.
+  Over MCP a request is marked by `notifications/cancelled` with its id, or by the end of the input. C50 and M9 failed
+  first: the approved write went out.

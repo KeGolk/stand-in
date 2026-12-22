@@ -21,7 +21,7 @@ Status: Version 1.0.2 (security release 2026-12-22; wire format frozen at 1.0.0 
 | `SPEC.md` | The protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order, refusals, approval, receipts, minted credentials, conformance, benchmarks, and the review log (section 16). Section 0 says what holds before 1.0 freezes. |
 | `poc/` | The reference swap point in plain Node 22 with no dependencies, plus unit, review and property tests, the leak check and benchmarks. |
 | `impl-go/` | A second swap point, written clean-room in Go from the spec alone, standard library only. Builds for Linux, macOS and Windows. The swap point is the package `impl-go/swappoint`; `impl-go/main.go` only starts it. |
-| `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (62 cases), MCP (8), run binding (10), the differential fuzzer and the mutant selftest. |
+| `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (63 cases), MCP (9), run binding (10), the differential fuzzer and the mutant selftest. |
 | `IMPLEMENTING.md` | Worked HTTP request, harness adapter rules and one-command binding checks. |
 | `check.sh` | Every check the status table rests on, in one run, with a log. |
 
@@ -33,7 +33,7 @@ files are at the root.
 
 ## Run it
 
-Node 22 and Go 1.26 or newer (`go.mod` asks for Go 1.27.5, which the go command fetches when yours is older; on macOS: `brew install node@22 go`).
+Node 22 and Go 1.26 or newer (`go.mod` asks for Go 1.27.5, which the go command fetches when yours is older; on macOS: `brew install node@22 go`). With Node 26, use 26.15.1 or newer: older ones have a critical fault in `JSON.parse` (CVE-2026-143945), and the reference refuses to reach real hosts on them.
 
 ```
 ./check.sh                 # everything, about an hour
@@ -51,7 +51,7 @@ For a worked API request, the test adapter contract and one-command checks for e
 - Two independent implementations, each judged `CONFORMS` by every suite.
 - 6,000 random requests per run through both, compared byte for byte (decision, upstream bytes, signatures,
   responses and receipts).
-- 185 deliberately broken copies of the reference, each caught by the suite.
+- 191 deliberately broken copies of the reference, each caught by the suite.
 - A planted random value never shows up on the agent side or in transcripts, with a positive control proving the
   check can see it.
 

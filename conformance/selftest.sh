@@ -145,6 +145,8 @@ mutate always-none       gate.mjs   's/  if \(k\.always_ask === true && \(k\.app
 mutate mint-host         mint.mjs   's/  if \(!\/\^\[a-z0-9\.-\]\+\$\/\.test\(h\)[^\n]*\n//'
 mutate dup-content-type  gate.mjs   's/filter\(\(\[h\]\) => h\.toLowerCase\(\) === \x27content-type\x27\)\.length > 1/filter(([h]) => h.toLowerCase() === \x27content-type\x27).length > 9/'
 mutate plain-3b          gate.mjs   's/\|%3b//'
+mutate late-gone         gate.mjs   's/^    if \(gone\?\.\(\)\) [^\n]*while the card was open[^\n]*\n//m'
+mutate late-gone-half    server.mjs 's/ \|\| req\.socket\.readableEnded//'
 mutate late-revoked      gate.mjs   's/^    if \(leaf\?\.links\.some\([^\n]*while the card was open[^\n]*\n//m'
 mutate late-grant        gate.mjs   's/^    if \(leaf && !\(leaf\.until > now\)\)[^\n]*while the card was open[^\n]*\n//m'
 mutate late-handle       gate.mjs   's/^    if \(h\.exp && now >= h\.exp\)[^\n]*while the card was open[^\n]*\n//m'
@@ -218,7 +220,11 @@ mutate run-mysql-hosts   runner.mjs 's/if \(hosts > 1 \|\| ports > 1\) return/if
 mutate run-mysql-skipssl runner.mjs 's/if \(\(n\.startsWith\(\x27ssl\x27\) && off\) \|\| /if (/'
 mutate run-mysql-sslmode runner.mjs 's/if \(!\[\x27required\x27, /if (false \&\& ![\x27required\x27, /'
 suite=mcp
-mutate mcp-hop           mcp.mjs    's/headers: hop\.headers, /headers, /; s/, upgrade: hop\.upgrade \}/ }/'
+mutate mcp-hop           mcp.mjs    's/headers: hop\.headers, /headers, /; s/, upgrade: hop\.upgrade, /, /'
+mutate mcp-gone          mcp.mjs    's/for \(const c of live\) if \(c\.id === msg\.params\?\.requestId\) c\.gone = true; return/return/'
+mutate mcp-gone-any      mcp.mjs    's/ if \(c\.id === msg\.params\?\.requestId\) c\.gone/ c.gone/'
+mutate mcp-gone-input    mcp.mjs    's/^lines\.on\(\x27close\x27[^\n]*\n//m'
+mutate mcp-null          mcp.mjs    's/    if \(msg\?\.id == null\) return/    if (msg.id == null) return/'
 wait
 cat "$work"/r* 
 grep -qv ': caught (' "$work"/r* && bad=1 || bad=0

@@ -68,7 +68,7 @@ const TOOLS = [
 const text = o => [{ type: 'text', text: JSON.stringify(o) }]
 const toolError = problem => ({ isError: true, content: text(problem), structuredContent: problem })
 
-async function httpRequest(a) {
+async function httpRequest(a, gone) {
   const k = gate.manifest().keys.find(x => x.name === a.key)
   if (!k) return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:unknown-key', title: 'unknown key', status: 404, detail: `no key named ${a.key}; call list_keys` })
   let u
@@ -90,7 +90,7 @@ async function httpRequest(a) {
   else headers.push([k.site.header, k.site.template.replace('{secret}', () => k.site.prefix + k.handle)])
   // The same hop rules as the HTTP binding (7.4, before step 1): an upgrade is refused, hop-by-hop headers dropped.
   const hop = forThisHop(headers)
-  const d = await gate.decide({ method, host: u.host, path: target, headers: hop.headers, body, reason: a.reason ?? null, upgrade: hop.upgrade })
+  const d = await gate.decide({ method, host: u.host, path: target, headers: hop.headers, body, reason: a.reason ?? null, upgrade: hop.upgrade, gone })
   if (d.refuse) return toolError(d.refuse.problem)
   let fwd
   try { fwd = await gate.prepare(d.forward) } catch { return toolError({ type: 'tag:ivanm.dev,2026:stand-in:refusal:upstream', title: 'upstream', status: 502, detail: 'the token endpoint gave no token for this key; nothing went to the upstream' }) }
@@ -106,7 +106,7 @@ async function httpRequest(a) {
   return { content: text(out), structuredContent: out }
 }
 
-async function handle(msg, modern) {
+async function handle(msg, modern, gone) {
   const { method, params } = msg
   switch (method) {
     case 'server/discover':
@@ -121,7 +121,7 @@ async function handle(msg, modern) {
     case 'tools/list': return { tools: TOOLS }
     case 'tools/call': {
       if (params?.name === 'list_keys') { const keys = gate.manifest().keys; return { content: text({ keys }), structuredContent: { keys } } }
-      if (params?.name === 'http_request') return httpRequest(params.arguments ?? {})
+      if (params?.name === 'http_request') return httpRequest(params.arguments ?? {}, gone)
       throw Object.assign(new Error(`unknown tool ${params?.name}`), { code: -32602 })
     }
   }
@@ -129,18 +129,26 @@ async function handle(msg, modern) {
 }
 
 const out = o => process.stdout.write(JSON.stringify(o) + '\n')
-for await (const line of createInterface({ input: process.stdin })) {
-  if (!line.trim()) continue
+// The requests being answered, each on its own: a card can be open for minutes, and what comes meanwhile is read. A client
+// that cancels one (notifications/cancelled) or closes the input no longer waits for it (section 8).
+const live = new Set()
+const lines = createInterface({ input: process.stdin })
+lines.on('close', () => { for (const c of live) c.gone = true })
+lines.on('line', async line => {
+  if (!line.trim()) return
   let msg
-  try { msg = JSON.parse(line) } catch { out({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); continue }
+  try { msg = JSON.parse(line) } catch { return out({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }) }
+  if (msg?.method === 'notifications/cancelled' && msg.id == null) { for (const c of live) if (c.id === msg.params?.requestId) c.gone = true; return }
+  const call = { id: msg?.id, gone: false }
+  live.add(call)
   try {
-    if (msg.id == null) continue
+    if (msg?.id == null) return
     const modern = modernRequest(msg.method, msg.params?._meta)
-    const result = await handle(msg, modern)
+    const result = await handle(msg, modern, () => call.gone)
     if (modern) {
       result.resultType = 'complete'
       result._meta = { [prefix + 'serverInfo']: serverInfo }
     }
     out({ jsonrpc: '2.0', id: msg.id, result })
-  } catch (e) { if (msg.id !== undefined) out({ jsonrpc: '2.0', id: msg.id, error: { code: e.code ?? -32603, message: e.code ? e.message : 'internal error', data: e.data } }) }
-}
+  } catch (e) { out({ jsonrpc: '2.0', id: msg.id, error: { code: e.code ?? -32603, message: e.code ? e.message : 'internal error', data: e.data } }) } finally { live.delete(call) }
+})

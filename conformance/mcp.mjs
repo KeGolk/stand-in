@@ -10,26 +10,27 @@ import { writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
-import { Upstream, scratch, leaks, plant, sha, track } from './harness.mjs'
+import { Upstream, Approver, scratch, leaks, plant, sha, track } from './harness.mjs'
 import { signV4 } from '../poc/sigv4.mjs'
 import { checkDiscovery } from './mcp-discovery.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dash = process.argv.indexOf('--')
 const command = dash >= 0 ? process.argv.slice(dash + 1) : ['node', join(here, '..', 'poc', 'mcp.mjs'), '--config', '{config}']
-const work = scratch(), up = await new Upstream().start()
+const work = scratch(), up = await new Upstream().start(), approver = await new Approver().start()
 const allKeys = [
   { name: 'GITHUB_TOKEN', value: plant(), locations: ['https://api.github.com'], actions: ['GET'], paths: ['/repos/'] },
   { name: 'MAPS_KEY', value: plant(), locations: ['https://maps.example.com'], site: { query: 'key' } },
   { name: 'DENY_KEY', value: plant(), locations: ['https://deny.example.com'], deny_paths: ['/v1/tokens', '/accounts/*/keys'], withhold_fields: ['value', 'secret'] },
   { name: 'AWS_S3', value: plant(), locations: ['https://s3.eu-central-1.amazonaws.com'], site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0002', region: 'eu-central-1', service: 's3' } } },
+  { name: 'ASK_KEY', value: plant(), locations: ['https://ask.example.com'], approval: 'writes' },
 ]
 // Keys for features added after the first suite. A server that will not start with one (as it must refuse a member
 // it does not know) is started without it, so the rest can still be scored; the cases that need it fail.
 const FEATURES = { DENY_KEY: 'deny_paths and withhold_fields (5.3, 7.5)', AWS_S3: 'SigV4 sites (5.2)' }
 const spawnWith = (keys, tag) => {
   const cfgPath = join(work.dir, `config-${tag}.json`)
-  const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, receipts: { path: join(work.dir, `receipts-${tag}.jsonl`), key_hex: randomBytes(32).toString('hex') }, keys }
+  const config = { standin_harness: 1, audience: 'https://mcp.gate.example', upstream: up.url, approver: { url: approver.url, device_keys: [] }, receipts: { path: join(work.dir, `receipts-${tag}.jsonl`), key_hex: randomBytes(32).toString('hex') }, keys }
   writeFileSync(cfgPath, JSON.stringify(config), { mode: 0o600 })
   const c = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', cfgPath)), { stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true })
   c.stop = track(c)
@@ -88,6 +89,8 @@ const cases = [
     child.stdin.write('{"jsonrpc":"2.0","id":\n')
     await new Promise(r => setTimeout(r, 300))
     check(seen.slice(before).some(l => { try { const m = JSON.parse(l); return m.id === null && m.error?.code === -32700 } catch { return false } }), 'a line that is not JSON did not get a -32700 parse error')
+    // JSON that is not a request object.
+    child.stdin.write('null\n5\n[]\n')
     check((await rpc('tools/list', {})).result?.tools?.length >= 2, 'the server stopped answering after an error')
   }],
   ['M2', 'list_keys gives every key with its handle, site and locations, and no value', async () => {
@@ -183,6 +186,39 @@ const cases = [
     const t = await call('http_request', { key: 'AWS_S3', url: 'https://s3.eu-central-1.amazonaws.com/my-bucket/m.json', headers: { 'x-amz-security-token': 'x' } })
     check(t.isError && t.structuredContent?.type === 'tag:ivanm.dev,2026:stand-in:refusal:site-shape' && up.seen.length === 0, 'a session token was not refused')
   }],
+  ['M9', 'a client that gave up while its card was open (notifications/cancelled, or its input closed): a yes that comes after sends nothing; one that waited gets its answer (section 8)', async () => {
+    const wait = ms => new Promise(r => setTimeout(r, ms))
+    const ask = id => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'http_request', arguments: { key: 'ASK_KEY', url: 'https://ask.example.com/pay', method: 'POST', body: '1' } } }) + '\n'
+    // Asks on `c`, does `leave` once the card is open, says yes 300 ms later and gives the receipt line that follows.
+    const left = async (c, id, leave) => {
+      const lines = () => { try { return work.read(c.receiptsPath).toString().trim().split('\n').filter(Boolean) } catch { return [] } }
+      const before = lines().length
+      up.clear(); approver.cards = []
+      approver.answer = async card => { leave(); await wait(300); return { body: { decision: 'allow', digest: card.digest } } }
+      c.stdin.write(ask(id))
+      for (let i = 0; i < 50 && lines().length === before; i++) await wait(100)
+      await wait(200)
+      check(approver.cards.length === 1 && lines().length > before, `${approver.cards.length} cards and ${lines().length - before} receipt lines, not one of each`)
+      return JSON.parse(lines()[before])
+    }
+    const judge = (how, l) => {
+      check(up.seen.length === 0, `the client ${how} while the card was open, and the approved write went out`)
+      check(l.decision === 'refuse' && l.code === 'approval-timeout' && l.approved === approver.cards[0].digest, `the client ${how}: the receipt says ${l.decision} ${l.code ?? ''}`)
+    }
+    const cancel = requestId => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'timed out' } }) + '\n')
+    judge('cancelled its request', await left(child, 'gone-1', () => cancel('gone-1')))
+    // Another request's id cancels nothing, and the same id used again after a cancelled one is a new request.
+    const other = await left(child, 'gone-2', () => { cancel('gone-1'); cancel(2); cancel(null) })
+    check(other.decision === 'forward' && up.seen.length === 1, `cancelling other requests stopped this one: ${other.code ?? other.decision}`)
+    const reused = await left(child, 'gone-1', () => {})
+    check(reused.decision === 'forward' && up.seen.length === 1, `a new request with the id of a cancelled one: ${reused.code ?? reused.decision}`)
+    approver.answer = async card => ({ body: { decision: 'allow', digest: card.digest } })
+    const stayed = await call('http_request', { key: 'ASK_KEY', url: 'https://ask.example.com/pay', method: 'POST', body: '1' })
+    check(!stayed.isError && stayed.structuredContent?.status === 200, 'a client that waited did not get its answer')
+    const c = spawnWith(keys, 'gone')
+    c.stdout.on('data', d => seen.push(String(d)))
+    try { judge('closed the server\'s input', await left(c, 'gone-3', () => c.stdin.end())) } finally { c.stop(); approver.answer = () => ({ status: 408 }) }
+  }],
 ]
 
 let pass = 0, fail = 0
@@ -190,7 +226,7 @@ for (const [id, title, fn] of cases) {
   try { await fn(); pass++; console.log(`ok      ${id}  ${title}`) }
   catch (e) { fail++; console.log(`not ok  ${id}  ${title}\n        ${e instanceof Failed ? e.message : 'error: ' + String(e.message).slice(0, 200)}`) }
 }
-child.stop(); up.stop()
+child.stop(); up.stop(); approver.stop()
 await new Promise(r => setTimeout(r, 100))
 const values = allKeys.map(k => k.value)
 const receiptsText = (() => { try { return work.read(child.receiptsPath).toString() } catch { return '' } })()

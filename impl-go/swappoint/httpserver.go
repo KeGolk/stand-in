@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ type Request struct {
 	close   bool
 	length  int64 // Content-Length, -1 when there is none
 	chunked bool
+	gone    func() bool // whether the client stopped waiting for the answer (section 8); nil: not known
 }
 
 func (r *Request) get(name string) (string, int) {
@@ -330,12 +332,23 @@ func (sp *SwapPoint) serveConn(raw net.Conn) {
 		}
 		req.Body = body
 		raw.SetReadDeadline(time.Time{})
+		req.gone = func() bool { return hungUp(raw, br) }
 		keep := sp.handle(req, bw)
 		bw.Flush()
 		if !keep || req.close {
 			return
 		}
 	}
+}
+
+// hungUp says whether the client closed its side of the connection. It reads
+// ahead for a moment: a client that waits sends nothing, or its next request,
+// which stays in br.
+func hungUp(raw net.Conn, br *bufio.Reader) bool {
+	raw.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	_, err := br.Peek(1)
+	raw.SetReadDeadline(time.Time{})
+	return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // tooLarge answers 413 before any decision. The body is not kept; what the

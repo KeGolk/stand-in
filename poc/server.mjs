@@ -209,7 +209,7 @@ export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null
       const problem = { type: 'tag:ivanm.dev,2026:stand-in:refusal:consumer-proof', title: 'consumer proof', status: 401, detail: 'this swap point is a relay: send STI-Grant and DPoP' }
       return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(problem))
     }
-    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade })
+    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade, gone: () => req.socket.destroyed || req.socket.readableEnded })
     if (d.refuse) {
       const extra = d.refuse.status === 401 ? { 'www-authenticate': 'DPoP algs="ES256"' } : d.refuse.status === 429 ? { 'retry-after': '60' } : {}
       return send(d.refuse.status, { 'content-type': 'application/problem+json', 'sti-refusal': d.refuse.code, ...extra }, JSON.stringify(d.refuse.problem))

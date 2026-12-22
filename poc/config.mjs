@@ -13,10 +13,13 @@ export const EGRESS_ENV = ['NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJE
 // A flag on Node's own command line can do the same (--tls-min-v1.0, --tls-keylog, --use-openssl-ca, --openssl-config)
 // or load code before the swap point's (--import, --require), so real egress starts with none at all. The Go swap
 // point's equivalent is its build's GODEBUG defaults.
-export function egressReady(env = process.env, argv = process.execArgv) {
+export function egressReady(env = process.env, argv = process.execArgv, version = process.versions.node) {
   const set = EGRESS_ENV.find(v => Object.hasOwn(env, v))
   if (set) throw new Error(`${set} is set: a swap point that reaches real hosts takes no trust root or TLS setting from its environment (section 7.7)`)
   if (argv.length) throw new Error(`Node was started with ${String(argv[0]).split('=')[0]}: a swap point that reaches real hosts starts with no Node flag (section 7.7)`)
+  // CVE-2026-143945: a crafted JSON text corrupts the memory of the process that holds the values.
+  const [major, minor] = version.split('.').map(Number)
+  if (version.includes('-') || major === 26 && (minor < 15 || version === '26.15.0')) throw new Error(`Node ${version} is a pre-release or has a fault in JSON.parse that can run code (CVE-2026-143945): use Node 22, 24, or 26.15.1 and newer (section 7.7)`)
 }
 
 export function fromConfig(path, env = process.env, argv = process.execArgv) {

@@ -989,7 +989,12 @@ func (d *Detail) openAt(at time.Time) bool {
 // at what can change while a card is open (section 8): the request goes out
 // under what is in force then (G10). The proof was fresh and used when the
 // request came, and the limits have counted it, so neither is asked twice.
+// First whether the client still waits: one that left sees no answer and asks
+// again, and the user would approve the same write twice.
 func (sp *SwapPoint) changed(d *dec) *refusal {
+	if d.req.gone != nil && d.req.gone() {
+		return refuse("approval-timeout", "the client left while the card was open, so nothing was sent")
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	nowMs := sp.nowMs()

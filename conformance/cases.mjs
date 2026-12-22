@@ -4,6 +4,7 @@
 import { randomBytes, generateKeyPairSync, createPublicKey, createVerify } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { issue, derive } from '../poc/grant.mjs'
 import { prove, requestHash } from '../poc/dpop.mjs'
 import { newKey, signJWS, peekJWS, sha256u } from '../poc/jose.mjs'
@@ -1519,6 +1520,47 @@ export function cases(ctx) {
         check((await pay()).status === 200, 'the device of the configuration could not approve under a new custodian')
         check((await Q.statement(say('sti-devices+jwt', { seq: 1, devices: [{ name: 'phone', jwk: next.jwk }] }, heir))).status === 200, 'the new custodian could not start its own seq')
       } finally { Q?.stop(); approver.answer = () => ({ status: 408 }) }
+    }],
+    // Section 8: an agent that hangs up while the card is open sees no answer, asks again, and the user approves the same
+    // write twice. So a yes that comes after the client left sends nothing.
+    ['C50', 'a client that left while its card was open: a yes that comes after sends nothing, takes nothing from the limits and is on the receipt; one that waited gets its answer', async () => {
+      const E = await ctx.fresh('E', { keys: [{ name: 'GONE_KEY', value: plant(), locations: ['https://gone.example.com'], approval: 'each', limits: { quota: 2 } }] })
+      const wait = ms => new Promise(r => setTimeout(r, ms))
+      try {
+        const handle = await E.handle('GONE_KEY'), { hostname, port } = new URL(E.url)
+        const last = () => { try { return JSON.parse(readFileSync(E.config.receipts.path, 'utf8').trim().split('\n').at(-1)) } catch { return null } }
+        // Sends the request on a connection of its own, leaves it with `leave` once the card is open, says yes 300 ms later,
+        // and gives the receipt line that follows.
+        const left = async (method, leave) => {
+          up.clear(); approver.cards = []
+          const before = last()?.n ?? -1
+          const s = connect(Number(port), hostname)
+          s.on('error', () => {}); s.resume()
+          approver.answer = async c => { leave(s); await wait(300); return { body: { decision: 'allow', digest: c.digest, remember: 600 } } }
+          s.write(`${method} /gone.example.com/pay HTTP/1.1\r\nHost: ${hostname}:${port}\r\nAuthorization: Bearer ${handle}\r\n${method === 'POST' ? 'Content-Length: 1\r\n\r\n1' : '\r\n'}`)
+          let l
+          for (let i = 0; i < 50 && !((l = last())?.n > before); i++) await wait(100)
+          await wait(200)
+          s.destroy()
+          check(l?.n > before, `${method}: no receipt within 5 s of the answer`)
+          return l
+        }
+        for (const [how, leave] of [['closed its connection', s => s.destroy()], ['closed its side of the connection', s => s.end()], ['reset its connection', s => s.resetAndDestroy()]]) {
+          const l = await left('POST', leave)
+          check(up.seen.length === 0, `the client ${how} while the card was open, and the approved write went out`)
+          check(approver.cards.length === 1 && l.decision === 'refuse' && l.code === 'approval-timeout' && l.approved === approver.cards[0].digest, `the client ${how}: the receipt says ${l.decision} ${l.code ?? ''}, not the refusal with the approval that was given`)
+        }
+        // A client that waits as long gets its answer, and three requests that never went out took nothing from a quota of two.
+        const stay = body => { up.clear(); approver.cards = []; approver.answer = async c => { await wait(300); return { body: { decision: 'allow', digest: c.digest } } }; return E.call('POST', '/gone.example.com/pay', { headers: bearer(handle), body }) }
+        const one = await stay('1')
+        check(one.status === 200 && up.seen.length === 1 && approver.cards.length === 1, `a client that waited: got ${one.status} ${one.refusal ?? ''}, ${up.seen.length} sent`)
+        // A read the user said yes to for ten minutes is remembered, though the client that asked had left.
+        await left('GET', s => s.destroy())
+        check(up.seen.length === 0, 'the client closed its connection while the card was open, and the approved read went out')
+        approver.cards = []; approver.answer = () => ({ status: 408 })
+        const again = await E.call('GET', '/gone.example.com/pay', { headers: bearer(handle) })
+        check(again.status === 200 && approver.cards.length === 0, `a read approved for ten minutes after its client left: got ${again.status} ${again.refusal ?? ''}, ${approver.cards.length} cards`)
+      } finally { E.stop(); approver.answer = () => ({ status: 408 }) }
     }],
   ]
 }

@@ -497,7 +497,8 @@ export class Gate {
     return leaf
   }
 
-  // req: { method, host, path, headers: [[name, value]], body: Buffer, reason?, remote?: { grant, proof, url } }
+  // req: { method, host, path, headers: [[name, value]], body: Buffer, reason?, remote?: { grant, proof, url }, gone? }
+  // `gone()` says whether the client stopped waiting for the answer (section 8).
   // Counters for expired grant links, empty minute windows and lapsed remembered reads are dropped every 1024
   // decisions, so a long-running relay holds state for live grants only. A key's own quota stays for the process.
   #sweep(now) {
@@ -538,9 +539,11 @@ export class Gate {
 
   // What can change while a card is open, looked at again when the answer is in and before the receipt (section 8): the
   // request goes out under what is in force then (G10). The proof was fresh and used when the request came, and the
-  // limits have counted it, so neither is asked twice. Returns a refusal, or null.
-  #changed(handle, h, k, leaf, budgets, ctx) {
+  // limits have counted it, so neither is asked twice. First whether the client still waits: one that left sees no
+  // answer and asks again, and the user would approve the same write twice. Returns a refusal, or null.
+  #changed(gone, handle, h, k, leaf, budgets, ctx) {
     const at = this.clock(), now = at.getTime() / 1000
+    if (gone?.()) return this.#refuse('approval-timeout', 'the client left while the card was open, so nothing was sent', ctx)
     if (leaf?.links.some(l => this.#revoked.has(l.jti))) return this.#refuse('consumer-proof', 'the grant was revoked while the card was open', ctx)
     if (leaf && !(leaf.until > now)) return this.#refuse('consumer-proof', 'the grant ran out while the card was open', ctx)
     if (h.exp && now >= h.exp) return this.#refuse('expired', `this handle for ${k.name} expired while the card was open; read the manifest again`, ctx)
@@ -708,7 +711,7 @@ export class Gate {
         if (this.#pending.has(slot)) { this.#refund(budgets, now); return this.#refuse('approval-timeout', `a card for ${name} is already waiting for the user`, ctx) }
         this.#pending.add(slot)
         let refused
-        try { refused = await this.#ask(card, digest, method, ctx, k.always_ask === true) ?? this.#changed(p.handle, h, k, leaf, budgets, ctx) } finally { this.#pending.delete(slot) }
+        try { refused = await this.#ask(card, digest, method, ctx, k.always_ask === true) ?? this.#changed(req.gone, p.handle, h, k, leaf, budgets, ctx) } finally { this.#pending.delete(slot) }
         if (refused) { this.#refund(budgets, now); return refused }
       }
       ctx.approved = digest

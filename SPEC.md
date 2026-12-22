@@ -11,13 +11,13 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) a
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 62/62, MCP 8/8, run binding 10/10 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 62/62, MCP 8/8, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 63/63, MCP 9/9, run binding 10/10 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 63/63, MCP 9/9, run binding 10/10 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 185 of 185 (133 on 1.0.0, 148 on 1.0.1) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 191 of 191 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21, those C11, C16 and C18 gained on 2026-12-22, and C48 and C49 (16.15) have not run against it yet |
+| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21, those C11, C16 and C18 gained on 2026-12-22, and C48, C49, C50 and M9 (16.15) have not run against it yet |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -885,7 +885,9 @@ swap point when its build's default `GODEBUG` holds an old TLS, certificate or U
 older Go than the toolchain does this; the 1.0.0 binary, built by Go 1.27.5 from `go 1.24`, allowed SHA-1 signatures
 in TLS 1.2; built by Go 1.28 from `go 1.26.0`, a build skips UPKI revocation checks unless its main package sets
 `//go:debug tlsupki=1`, as `impl-go/debug_go128.go` does), the reference when Node was started with any flag of its own (`--tls-min-v1.0`, `--tls-keylog`,
-`--use-openssl-ca` and `--import` among them). Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
+`--use-openssl-ca` and `--import` among them). The reference also stops it on Node 26 before 26.15.1 and on any
+pre-release of Node: there a crafted JSON text can corrupt the memory of the process that holds the values, and run
+code in it (CVE-2026-143945). Neither uses a proxy. The Go swap point dials the host itself (TLS 1.2 or newer, HTTP/1.1, no client
 certificate) and checks the certificate for that host against roots a user-level process cannot add to. On Linux that
 is the first system bundle that only root can change: the file, every directory above it and any link on the way
 belong to root and are not writable by group or others. On macOS it is the system's anchor certificates, never the
@@ -1037,12 +1039,17 @@ Unicode code points, never inside one.
   most `min(remember, 3600)` seconds and `min(uses, 20)` requests counting the approved one (`uses` defaults to 20).
   An answer whose `remember` or `uses` is not a whole number approves its request and is not remembered.
 - What was true when the card opened may not be when it is answered. Before the receipt the swap point MUST look again,
-  by the clock at that time, in this order: a link of the grant that was revoked or has run out (`consumer-proof`), the
+  by the clock at that time, in this order: a client that no longer waits (`approval-timeout`), a link of the grant that was revoked or has run out (`consumer-proof`), the
   handle expired (`expired`) or rotated (`unknown-handle`), the key expired (`expired`), and the `hours` of the key and
   of every applying detail (`outside-hours`). Nothing goes upstream on a grant, a handle or a key that no longer
   holds, whatever the user said. A swap point that takes changes to a key's policy while it runs checks the request
   against the new policy too, from step 5 of section 7.4. The proof is not asked for again: it was fresh and was used up when
   the request came, and a person who reads the card for three minutes has not made it stale.
+- A client no longer waits when it closed its side of the connection (HTTP), or cancelled the request with
+  `notifications/cancelled` or closed the server's input (MCP over stdio). Many clients give up after a minute, and a
+  person may take longer. A client that left sees no answer and asks again, so a write sent after it left would be
+  approved, and done, twice. The card stays until it is answered or times out, so hanging up brings no second card
+  sooner. A read the user approved for a time stays approved.
 - The approval link or token MUST NOT appear in any process's argv or environment.
 
 ### 8.1 Signed approvals
@@ -1302,11 +1309,14 @@ expires or is rotated, or the key expires: refused after the yes, nothing upstre
 approval on the refusal's line; a yes after 130 seconds taken, and a SigV4 request approved after ten minutes signed
 for the time it goes out; C49 a restart: a revoked link, a removed device, a statement sent again, and a used
 approval or proof refused after it, sent or not, each statement in the log as signed, and another custodian's
-statements in the log not counting; R4 targets
+statements in the log not counting; C50 a client that closes, half-closes or resets its connection while its card is
+open: nothing upstream after the yes, `approval-timeout` with the approval on the receipt, the quota given back, and a
+read approved for ten minutes still approved; R4 targets
 that are not exact, sent byte for byte;
 R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests
 judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is
-not JSON, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed again, M8 an upgrade and hop-by-hop headers given to `http_request`.
+not JSON or not an object, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed again, M8 an upgrade and hop-by-hop headers given to `http_request`; M9 a request cancelled, or the server's input closed, while
+its card is open: nothing upstream after the yes, and another request's cancellation stops nothing.
 Run binding: X1 a listed run with the value in the environment only, the exit status passed through, the output
 scrubbed in five encodings and the receipt written first; X2 commands that are not listed; X3 only the bound file (not
 another of the same name, not a changed one, a symlink to it allowed, a code runner never); X4 the environment built
@@ -2092,6 +2102,20 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-22, daily review, after 1.0.2 was closed: full check green on it. An approved write went out when its client
+  had left. A client that waits a minute and a person who answers after two are both common; the client got no answer
+  and asked again, and the person approved the same write a second time. Both implementations did it, over HTTP and MCP.
+  Section 8 now looks first whether the client still waits. C50 and M9 failed first on both. The reference answered MCP
+  requests one after another, so it could not read a cancellation while a card was open; it answers each on its own now,
+  as the Go swap point does. A line holding only `null` ended its MCP server; M1 has a row. Six new mutants (191 in all).
+  Node 26.15.1 (17 December) fixes CVE-2026-143945: `JSON.parse` in Node 26.0 to 26.15.0 corrupts memory on a crafted
+  text, a working exploit exists, and catching the error does not help. The reference parses JSON from agents and
+  upstreams, so its real egress refuses those versions and pre-releases (7.7; `test/realegress.mjs` failed first). Node 22
+  and 24 and the Go swap point are not affected. No Go release since 8 December. Agent incidents of 15 to 22 December add
+  no class: secrets printed to public CI logs in base64 and compressed, past masking that looks for the plain value (Bex,
+  15 December; Julia, 16 December), keys kept in a "do not ask again" list (Claude Code settings files in public
+  repositories), and a permission reply that also deletes a deny rule (arXiv 2611.32195). Here a job holds handles, a
+  remembered approval holds a digest, and an answer to a card has no member that changes a policy.
 - 2026-12-22, daily review: what a swap point forgot. Running the refusal cases that other credential drafts for agents
   list against both 1.0.1 implementations found two gaps, the same in both.
   - Nothing was looked at again once a card was answered. A grant revoked, or run out, while the person read the card

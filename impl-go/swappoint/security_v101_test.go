@@ -186,7 +186,7 @@ func TestV101_MCPMethodAndSTIHeaders(t *testing.T) {
 		{"non-alpha method", map[string]any{"key": "K1", "url": "https://api.example/x", "method": "GET-1"}, "bad-request"},
 		{"spoofed STI-Reason header", map[string]any{"key": "K1", "url": "https://api.example/x", "headers": map[string]any{"STI-Reason": "spoof"}}, "site-shape"},
 	} {
-		body, isErr := sp.mcpHTTP(tc.args)
+		body, isErr := sp.mcpHTTP(tc.args, nil)
 		if !isErr {
 			t.Fatalf("HIGH-04 %s: expected error, got %s", tc.name, string(body))
 		}

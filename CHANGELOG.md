@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A write approved after its client had left is not sent, in both implementations, over HTTP and MCP (SPEC 8). Before, the
+  client saw no answer and asked again, and the user could approve the same write twice. The receipt says
+  `approval-timeout` with the approval that was given.
+- The reference refuses to reach real hosts on Node 26 before 26.15.1 and on pre-releases of Node (CVE-2026-143945).
+- The reference's MCP server answers requests side by side, and a line that holds only `null` no longer ends it.
+- New conformance cases C50 and M9, and a row in M1. An implementation that passed the suite before may fail them.
+
 ## 1.0.2 (2026-12-22)
 
 Security release (details in SPEC 16.15, 2026-12-21 and 2026-12-22). The wire format is unchanged; receipts gain the

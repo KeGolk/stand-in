@@ -31,6 +31,13 @@ test('the start stops while Node was started with a flag', () => {
   egressReady({}, [])   // the control: no flag
 })
 
+// CVE-2026-143945: JSON.parse of Node 26 before 26.15.1 corrupts memory on a crafted text, and a program that runs in the
+// swap point's process has every value. Agents and upstreams send it JSON all day.
+test('the start stops on a Node whose JSON.parse can be made to corrupt memory, and on a pre-release', () => {
+  for (const v of ['26.0.0', '26.4.1', '26.15.0', '27.0.0-alpha.0.3.0', '28.0.0-nightly20261201']) assert.throws(() => egressReady({}, [], v), e => e.message.startsWith(`Node ${v} `), v)
+  for (const v of ['22.0.0', '22.23.5', '24.24.0', '25.9.0', '26.15.1', '26.16.0', '27.0.0', process.versions.node]) egressReady({}, [], v)
+})
+
 // Starts the HTTP binding with a config that has no upstream; resolves with its exit code and output, or 'listening'.
 function start(env, flags = []) {
   const d = dir(), p = join(d, 'cfg.json')
