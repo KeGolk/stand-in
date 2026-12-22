@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.3 (2026-12-22)
+## 1.0.3 (2026-12-23)
 
 Security release (details in SPEC 16.15, the entries of 2026-12-22). Most of it comes from a review of the text against both
 programs, sentence by sentence, on the day 1.0.2 came out. The wire format is unchanged, except the text in front of the
