@@ -220,6 +220,7 @@ mutate receipt-key       receipts.mjs 's/\(\?:\[0-9a-f\]\{2\}\)\{32,\}/(?:[0-9a-
 mutate own-paths         server.mjs 's/^    if \(\/\^\\\/\\\.\(\?:well-known\|sti-test\)\\\/\/\.test\(route\)\)[^\n]*\n//m'
 mutate own-method        server.mjs 's/return req\.method === \x27GET\x27 \|\| req\.method === \x27HEAD\x27 \? send/return true ? send/'
 mutate retry-after       server.mjs 's/String\(d\.refuse\.retry \?\? 60\)/\x2760\x27/'
+mutate retry-early       gate.mjs 's/Math\.ceil\(\(this\.#recent/Math.floor((this.#recent/'
 mutate dpop-unread       gate.mjs   's/const placed = req\.headers\.flatMap/const placed = req.headers.filter(([h]) => !\/^(?:dpop|sti-.*)\$\/i.test(h)).flatMap/'
 suite=cli
 mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'

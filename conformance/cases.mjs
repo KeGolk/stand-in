@@ -1896,10 +1896,11 @@ export function cases(ctx) {
       try {
         const t = Math.floor(Date.now() / 1000) + 3600, h = { headers: bearer(await R.handle('SLOW_KEY')) }
         const at = async s => { await R.control('clock', { now: t + s }); return R.call('GET', '/slow.example.com/x', h) }
-        const first = [await at(0), await at(40)], late = await at(45), wait = Number(late.headers.get('retry-after'))
+        const first = [await at(0), await at(40)], sent = Date.now(), late = await at(45.5), took = (Date.now() - sent) / 1000, wait = Number(late.headers.get('retry-after'))
         check(first.every(r => r.status === 200) && late.refusal === 'rate-limited', `a rate of 2 a minute: got ${first.map(r => r.status).join(', ')}, then ${late.status} ${late.refusal ?? ''}`)
         check(wait >= 13 && wait <= 16, `the first of two requests is 45 seconds old: Retry-After should be about 15, got ${late.headers.get('retry-after')}`)
-        check((await at(45 + wait)).status === 200, 'after Retry-After there was no room')
+        // The clock runs on from where it is set, so the wait starts when the answer came, not at 45.5.
+        check((await at(45.5 + took + wait)).status === 200, 'after Retry-After there was no room')
       } finally { R.stop() }
     }],
     ['C59', 'a policy or a config that two readers would read in two ways stops the start: a prefix or a template where the handle would not be found, names in another spelling, {secret} twice, an STI-* site header, a member twice, a short receipt key', async () => {

@@ -14,7 +14,7 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) a
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 73/73, MCP 10/10, run binding 11/11 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 73/73, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 245 of 245 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 246 of 246 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21, those C10d, C11, C16, C18, C21, C32 and C37 gained on 2026-12-22, and C48 to C60, M9, M10 and X11 (16.15) have not run against it yet |
@@ -2281,7 +2281,7 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
     signs the whole S3 family as AWS does (C37).
   In the text: 5.2, 7.3 to 7.8, 9, 11.1 and 11.2 say what the suite asks and both programs do. Not done here, because
   each changes what goes over the wire or into the log: `Via` on forwarded requests, and starting on a log that is
-  ahead of its head (ROADMAP, 1.1). 54 new mutants (245 in all).
+  ahead of its head (ROADMAP, 1.1). 55 new mutants (246 in all).
 - 2026-12-22, daily review, after 1.0.2 was closed: full check green on it. An approved write went out when its client
   had left. A client that waits a minute and a person who answers after two are both common; the client got no answer
   and asked again, and the person approved the same write a second time. Both implementations did it, over HTTP and MCP.
