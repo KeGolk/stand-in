@@ -20,7 +20,7 @@ const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : realDi
 const MODERN = '2026-07-28'
 const LEGACY = '2025-06-18'
 const supportedVersions = [MODERN, LEGACY]
-const serverInfo = { name: 'stand-in-reference', version: '1.0.0-rc' }
+const serverInfo = { name: 'stand-in-reference', version: '1.0.3' }
 const capabilities = { tools: {} }
 const prefix = 'io.modelcontextprotocol/'
 
