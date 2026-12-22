@@ -26,7 +26,7 @@ Status: Version 1.0.3 (security release 2026-12-22; wire format frozen at 1.0.0 
 | `check.sh` | Every check the status table rests on, in one run, with a log. |
 
 Both swap points here are test implementations: they read the harness config and talk to the harness's plain-HTTP
-upstream. A product swap point (Hushporter's gate, for macOS) passes the same suites.
+upstream. A product swap point runs against the same suites: SPEC section 12 has the results of Hushporter's three gates.
 
 SPEC.md was written inside the Hushporter repository and some of its paths still start with `protocol/`; here those
 files are at the root.
