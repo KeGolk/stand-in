@@ -68,7 +68,7 @@ mutate text-body      server.mjs "s/chunk\.byteLength\)\.toString\(\x27latin1\x2
 mutate body-limit     server.mjs 's/if \(size > gate\.maxBody\) \{/if (false) {/'
 mutate relay-manifest server.mjs 's/if \(!relay\) return send\(200/if (true) return send(200/'
 mutate header-name    server.mjs 's/if \(gate\.scrubber\.holdsAnyCase\(h\)\) \{ seen\.value = true; return \}//'
-mutate stream-batch   scrub.mjs 's/ \|\| \(this\.window\.length > 65536 && p < this\.window\.length >> 1\)//'
+mutate stream-batch   scrub.mjs 's/ \|\| \(this\.window\.length > this\.large && p < this\.window\.length >> 1\)//'
 mutate padded-stream  scrub.mjs 's/ \|\| view\.padded \|\| PRIVATE_KEY/ || PRIVATE_KEY/'
 mutate named-ascii    scrub.mjs 's/ lowbar: \x27_\x27, underbar: \x27_\x27,//'
 mutate deny-suffix    grant.mjs 's/ \|\| \(cut !== null && matches\(pat, cut\)\)//'

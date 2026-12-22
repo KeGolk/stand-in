@@ -724,7 +724,9 @@ decision and may still be served.
   of a value (all of a shorter one), so no more than that goes out however thinly a value is spread. The decoded-view check runs on what is released, the held-back tail (its forms
   marked as they will be) and the end of what went before: enough of that end that its decoded view holds at least
   twice the longest value plus 8 characters (up to 1 MiB), so an encoding of any length is seen whole, as a buffered
-  check would see it. If the check finds a value before any of the body went out, the body is withheld: the status
+  check would see it. Text that decodes to little makes that end long, and reading it again for every piece that
+  arrives costs the square of its length: a swap point SHOULD then wait until the pending text is half as long as it.
+  Waiting only holds back more. If the check finds a value before any of the body went out, the body is withheld: the status
   and scrubbed headers go out with `STI-Notice: body-withheld` and an empty body. After, the stream is cut where it
   stands; what already went out held no form and no more of a value than the tail allows. A numeric entity padded with 32 or more zeros, in the text or after one round
   of decoding, is treated the same way: it is how a value is spread over more text than any window holds (one
@@ -1456,6 +1458,17 @@ single runs move by a third): the Go stream scrub no longer grows with keys. 1 k
 keys 22 and 18.4, 50 keys 44 and 21.7, escape-dense JSON with 50 keys 96 and 27.6. A bit set over the hash of each
 form's first four bytes skips most places, and the values are searched in one pass instead of one per value.
 
+2026-12-22, same kind of VM, one key, text that decodes to nothing in 64-byte pieces, before and after the scrub waits
+earlier (16.15). Plain text did not move: 1 MB in 64-byte pieces takes about 120 ms in Go and 0.2 s in the reference.
+
+| Text | Go, 64 KB | Go, 1 MB | Reference, 64 KB | Reference, 1 MB |
+| --- | --- | --- | --- | --- |
+| `%00` | 122 to 2.4 ms | 152 to 28 ms | 258 to 12 ms | 386 to 245 ms |
+| `%2500` | 213 to 2.6 ms | 282 to 41 ms | 869 to 38 ms | 1,565 to 671 ms |
+| `&#0;` | 980 to 10 ms | 1,121 to 141 ms | 1,013 to 40 ms | 1,877 to 1,017 ms |
+| `\u0000` | 377 to 4.2 ms | 413 to 65 ms | 777 to 52 ms | 1,375 to 649 ms |
+| `\x00` | 400 to 6.7 ms | 496 to 58 ms | 1,252 to 37 ms | 2,035 to 1,187 ms |
+
 ### macOS conformance, 2026-12-10
 
 On macOS 27.2.1 (arm64), the unmodified protocol implementations at `081f749` produced the following full-suite
@@ -2124,6 +2137,13 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   15 December; Julia, 16 December), keys kept in a "do not ask again" list (Claude Code settings files in public
   repositories), and a permission reply that also deletes a deny rule (arXiv 2611.32195). Here a job holds handles, a
   remembered approval holds a digest, and an answer to a card has no member that changes a policy.
+- 2026-12-22, later: text that decodes to nothing (`%00`, `%2500`, `&#0;`, `\u0000`, `\x00`), sent in small pieces, was
+  slow to scrub until the text looked at again reached 64 KB, because only from there on did both implementations wait
+  for more before looking. 64 KB of it in 64-byte pieces was looked at 1,024 times by the Go swap point and 204 times by
+  the reference. Both now wait from twice what plain text leaves, 4 KB at least (7.5, times in section 15). Nothing goes
+  out without a look, so the wait holds more back and lets nothing through: a value after 3,000 to 140,000 characters of
+  such text is still caught. D17 in `poc/test/gaps.mjs` and `TestStreamLooksAtEmptyTextSeldom` failed first; they also
+  hold plain text behind a long value to its usual wait. HTTP cannot count the looks, so there is no suite case.
 - 2026-12-22, daily review: what a swap point forgot. Running the refusal cases that other credential drafts for agents
   list against both 1.0.1 implementations found two gaps, the same in both.
   - Nothing was looked at again once a card was answered. A grant revoked, or run out, while the person read the card

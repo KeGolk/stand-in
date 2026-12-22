@@ -554,3 +554,7 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   request and left counted as waiting (C50 and `TestHungUp` failed first). More than the buffer holds counts as gone.
   Over MCP a request is marked by `notifications/cancelled` with its id, or by the end of the input. C50 and M9 failed
   first: the approved write went out.
+- `feed` waits for half a window once the window is larger than twice what plain text leaves (`8*need`, 4 KB at least)
+  instead of 64 KB. 64 KB of `%00` or `&#0;` in 64-byte pieces was looked at once per piece, 1,024 times, each time with the
+  whole window: 122 to 980 ms, now 2 to 10. A look still comes before anything goes out.
+  `TestStreamLooksAtEmptyTextSeldom` failed first.

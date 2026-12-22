@@ -7,7 +7,7 @@ import { connect } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
-import { StreamScrub, WITHHELD, decodedView } from '../scrub.mjs'
+import { Scrubber, StreamScrub, WITHHELD, decodedView } from '../scrub.mjs'
 import { Gate } from '../gate.mjs'
 import { ProofChecker, prove } from '../dpop.mjs'
 import { issue, derive } from '../grant.mjs'
@@ -304,6 +304,28 @@ test('D7 a value spread over runs of NUL, raw or escaped, does not stream out be
     assert.ok(cut, `${JSON.stringify(sep)} x ${gap} in pieces of ${piece}: not cut`)
     assert.ok(longestRun(out, v) < 8, `${JSON.stringify(sep)} x ${gap} in pieces of ${piece}: ${longestRun(out, v)} characters of the value went out`)
   }
+})
+
+test('D17 text that decodes to nothing is not read again at every piece, plain text still flows, and a value after it is caught', () => {
+  const { gate, values } = setup()
+  const v = values.OPENAI_API_KEY, s = gate.scrubber.forBytes()
+  // Every look at the text gives what it releases, so the pieces that give any count the looks. One per piece reads
+  // the whole window again each time: four times the text then costs sixteen times as much.
+  const looks = (st, text) => { let n = 0; for (let i = 0; i < text.length; i += 64) if (st.push(text.slice(i, i + 64))) n++; return n }
+  for (const nothing of ['%00', '%2500', '&#0;', '\\u0000', '\\x00']) {
+    const n = looks(new StreamScrub(s), nothing.repeat(65536 / nothing.length))
+    assert.ok(n < 100, `64 KB of ${nothing} in 64-byte pieces was looked at ${n} times`)
+    for (const size of [3000, 4090, 4200, 9000, 40000, 140000]) for (const enc of [c => c, (c, i) => (i % 2 ? `&#${c.codePointAt(0)};` : c), (c, i) => (i % 2 ? '%' + c.codePointAt(0).toString(16) : c)]) {
+      const text = nothing.repeat(size / nothing.length) + [...v].map(enc).join('') + nothing.repeat(300), stream = new StreamScrub(s)
+      let out = ''
+      try { for (let i = 0; i < text.length; i += 64) out += stream.push(text.slice(i, i + 64)); out += stream.end() } catch { /* cut */ }
+      assert.ok(longestRun(out, v) < 8 && longestRun(decodedView(out), v) < 8, `after ${size} characters of ${nothing}: ${longestRun(decodedView(out), v)} characters of the value went out`)
+    }
+  }
+  // A long value holds more back and keeps a longer window, and that alone is no reason to wait.
+  const long = new Scrubber([{ name: 'K', value: randomBytes(2400).toString('base64url') }]).forBytes(), st = new StreamScrub(long)
+  st.push('a plain line of text\n'.repeat(12000))
+  for (let i = 0; i < 1000; i++) { st.push('a plain line of text, 64 bytes of it, over and over in a stream\n'); assert.ok(st.pending.length <= st.keep * 9 / 8 + 64, `${st.pending.length} characters of plain text waited, ${st.keep} have to`) }
 })
 
 test('D6 a value readable before any of the body went out withholds the body with a notice, not a reset connection', async () => {

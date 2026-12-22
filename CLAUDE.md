@@ -33,7 +33,7 @@ Needs Node 22, Go 1.26 or newer (`go.mod` asks for 1.27.5 and the go command fet
 ```
 ./check.sh                                   # everything (about an hour on a 4-core VM; faster on an M-series Mac)
 ./check.sh --quick                           # without the mutant selftest
-(cd poc && npm test)                         # 139 reference tests
+(cd poc && npm test)                         # 140 reference tests
 (cd impl-go && go test ./...)                # Go tests
 (cd conformance && node run.mjs --only C38,C40 -- node ../poc/standin-gate.mjs --config {config})
 (cd conformance && node run.mjs --only C38 -- ../impl-go/standin-go --http --config {config})

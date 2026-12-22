@@ -298,6 +298,9 @@ export class StreamScrub {
     this.#held = 0
     this.#capped = false
     this.keep = Math.max(SHAPE_MAX, ...[...scrubber.mark.keys()].map(f => f.length)) - 1
+    // The window plain text leaves is `least` long; one more than twice that holds text that decodes to little.
+    this.least = Math.max(this.keep + 1, 2 * scrubber.longestValue + 8)
+    this.large = Math.max(4096, 2 * this.least)
     // What the stream found so far, as Scrubber.scrub's `seen`.
     this.seen = {}
   }
@@ -363,7 +366,7 @@ export class StreamScrub {
   // releases, as the buffered check would decode it. Grows by doubling; most text stops at the first try.
   #tail(seen) {
     const need = 2 * this.s.longestValue + 8
-    let n = Math.max(this.keep + 1, need)
+    let n = this.least
     while (n < seen.length && n < MAX_TAIL && decodedView(seen.slice(-n), this.s.bytes).length < need) n *= 2
     return seen.slice(-n)
   }
@@ -375,7 +378,7 @@ export class StreamScrub {
   push(chunk) {
     this.pending += chunk
     const p = this.pending.length
-    if (p <= this.keep || (this.window.length > 65536 && p < this.window.length >> 1)) return ''
+    if (p <= this.keep || (this.window.length > this.large && p < this.window.length >> 1)) return ''
     return this.#held < 4096 || p - this.#held >= this.#held >> 3 ? this.#release(false) : ''
   }
   end() { return this.#release(true) }

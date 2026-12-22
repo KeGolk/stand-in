@@ -195,6 +195,73 @@ func TestStreamHoldsNULSpread(t *testing.T) {
 	}
 }
 
+// Text that decodes to nothing is not read again at every piece: each look
+// gives what it releases, so the pieces that give any count the looks, and one
+// per piece reads the whole window each time. Plain text still flows behind a
+// long value, and a value that follows such text is caught.
+func TestStreamLooksAtEmptyTextSeldom(t *testing.T) {
+	v := []byte("pv_" + randBase62(32))
+	sc := newScrubber([]*Key{{Name: "K", value: secret(v)}})
+	looks := func(st *stream, text []byte) (n int) {
+		for i := 0; i < len(text); i += 64 {
+			if out, _ := st.feed(text[i:min(i+64, len(text))], false); len(out) > 0 {
+				n++
+			}
+		}
+		return
+	}
+	encodings := []func(byte, int) string{
+		func(c byte, _ int) string { return string(c) },
+		func(c byte, i int) string {
+			if i%2 == 1 {
+				return fmt.Sprintf("&#%d;", c)
+			}
+			return string(c)
+		},
+		func(c byte, i int) string {
+			if i%2 == 1 {
+				return fmt.Sprintf("%%%02x", c)
+			}
+			return string(c)
+		},
+	}
+	for _, nothing := range []string{"%00", "%2500", "&#0;", `\u0000`, `\x00`} {
+		if n := looks(sc.newStream(), []byte(strings.Repeat(nothing, 65536/len(nothing)))); n >= 100 {
+			t.Errorf("64 KB of %s in 64-byte pieces was looked at %d times", nothing, n)
+		}
+		for _, size := range []int{3000, 4090, 4200, 9000, 40000, 140000} {
+			for _, enc := range encodings {
+				var b strings.Builder
+				b.WriteString(strings.Repeat(nothing, size/len(nothing)))
+				for i, c := range v {
+					b.WriteString(enc(c, i))
+				}
+				b.WriteString(strings.Repeat(nothing, 300))
+				text, st := []byte(b.String()), sc.newStream()
+				var out []byte
+				for i := 0; i < len(text); i += 64 {
+					chunk, cut := st.feed(text[i:min(i+64, len(text))], i+64 >= len(text))
+					if cut {
+						break
+					}
+					out = append(out, chunk...)
+				}
+				if n := max(longestRun(out, v), longestRun(decodedView(out), v)); n >= 8 {
+					t.Errorf("after %d bytes of %s: %d characters of the value went out", size, nothing, n)
+				}
+			}
+		}
+	}
+	st := newScrubber([]*Key{{Name: "K", value: secret(randBase62(3200))}}).newStream()
+	st.feed([]byte(strings.Repeat("a plain line of text\n", 12000)), false)
+	for range 1000 {
+		st.feed([]byte("a plain line of text, 64 bytes of it, over and over in a stream\n"), false)
+		if n, most := len(st.pending), st.sc.maxLen*9/8+64; n > most {
+			t.Fatalf("%d bytes of plain text waited, at most %d have to", n, most)
+		}
+	}
+}
+
 // Methods are case-sensitive (RFC 9110 9.1): "get" is not GET. A method that
 // is not all uppercase letters gets 400 before any decision, and is never
 // sent upstream with a value.
