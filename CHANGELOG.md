@@ -34,7 +34,9 @@ A review of the text against both programs found more (details in SPEC 16.15, 20
 - Grants, proofs, statements, approvals and configurations that two readers would read in two ways are refused: a member
   twice, a lone surrogate, `crit`, an `nbf` ahead, another spelling of a method, host or path, a number past 2^53, a name
   with characters nobody sees. **A key policy or configuration with one of these no longer starts:** methods in lower
-  case, hosts in upper case, a location ending in `/` or `:443`, `{secret}` twice, a receipt key under 32 bytes.
+  case, hosts in upper case, a location ending in `/` or `:443`, `{secret}` twice, a site prefix that ends in a letter or a
+  digit or a letter or digit next to `{secret}` (the handle was never found there), `null` for `exp`, `note` or `site`, a
+  receipt key under 32 bytes.
 - `STI-Grant` sent empty or twice makes a request remote and is refused; a handle in `DPoP` is found; a relay writes a
   receipt for a request with no grant. Other paths under `/.well-known/` are 404, and `Retry-After` says when there is room.
 - `http_request` (MCP) takes the URL as written and only the arguments in its schema.
