@@ -20,7 +20,7 @@ const mcpLegacy = "2025-06-18"
 const mcpPrefix = "io.modelcontextprotocol/"
 
 var mcpVersions = []byte(`["` + mcpVersion + `","` + mcpLegacy + `"]`)
-var mcpInfo = []byte(`{"name":"standin-go","version":"1.0.1"}`)
+var mcpInfo = []byte(`{"name":"standin-go","version":"1.0.2"}`)
 var mcpDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 type rpcMsg struct {

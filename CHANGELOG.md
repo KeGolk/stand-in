@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 (2026-12-22)
 
-Security fixes (details in SPEC 16.15, 2026-12-21 and 2026-12-22). The wire format is unchanged; receipts gain the
+Security release (details in SPEC 16.15, 2026-12-21 and 2026-12-22). The wire format is unchanged; receipts gain the
 optional member `proof` and the line `statement`.
 
 Approvals and restarts (SPEC 5.5, 8 and 9), both implementations:

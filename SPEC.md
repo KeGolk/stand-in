@@ -1,11 +1,11 @@
 # Stand-in 1.0
 
-Version 1.0.1, a security release of 18 December 2026. The wire format is the one frozen in 1.0.0, public since
-2026-12-11 under the Apache License 2.0. Changes after 1.0.1 are in `CHANGELOG.md` under Unreleased and in 16.15.
+Version 1.0.2, a security release of 22 December 2026. The wire format is the one frozen in 1.0.0, public since
+2026-12-11 under the Apache License 2.0. Changes after 1.0.2 are in `CHANGELOG.md` under Unreleased and in 16.15.
 
 ## 0. Status
 
-The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) did not change it: handles
+The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) and 1.0.2 (2026-12-22) did not change it: handles
 (`sti1_`), headers (`STI-*`), refusal codes, receipt lines and the discovery manifest are fixed; incompatible changes require 2.0 (`sti2_`), and section 13 says what a 1.x revision may add. All freeze conditions hold:
 
 | Condition | State |
