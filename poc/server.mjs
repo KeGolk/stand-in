@@ -189,7 +189,10 @@ export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null
     }
     if (req.url === '/.well-known/stand-in/statements' && req.method === 'POST') {
       try { return send(200, { 'content-type': 'application/json' }, JSON.stringify({ taken: gate.statement(body.toString('utf8').trim()) })) }
-      catch (e) { return send(400, { 'content-type': 'application/problem+json' }, JSON.stringify({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-statement', title: 'bad statement', status: 400, detail: e.message })) }
+      catch (e) {
+        const { status, code, problem } = refusal(e.code === 'audit-failed' ? e.code : 'bad-statement', e.message).refuse
+        return send(status, { 'content-type': 'application/problem+json', 'sti-refusal': code }, JSON.stringify(problem))
+      }
     }
     if (control && req.url.startsWith('/.sti-test/')) return control(req, body, send)
 

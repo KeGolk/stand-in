@@ -26,12 +26,14 @@ export function fromConfig(path, env = process.env, argv = process.execArgv) {
   let offset = 0   // seconds the harness moved the clock
   const clock = () => new Date(Date.now() + offset * 1000)
 
-  // The approver is the harness: it gets the card and answers. Anything but a 200 with JSON is a timeout.
+  // The approver is the harness: it gets the card and answers. Anything but a 200 with a JSON object is no answer. Read
+  // as JSON.parse reads it: fetch's own json() takes away a byte order mark, which JSON does not have.
   const approver = cfg.approver?.url ? async card => {
     try {
       const r = await fetch(cfg.approver.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(card), signal: AbortSignal.timeout(10_000) })
-      return r.status === 200 ? await r.json() : { decision: 'timeout' }
-    } catch { return { decision: 'timeout' } }
+      const a = r.status === 200 ? JSON.parse(Buffer.from(await r.arrayBuffer()).toString('utf8')) : null
+      return a !== null && typeof a === 'object' && !Array.isArray(a) ? a : null
+    } catch { return null }
   } : null
 
   // A relay syncs every receipt to disk (section 9). `head`: what the custodian kept of the log, checked at start.

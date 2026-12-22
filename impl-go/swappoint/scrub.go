@@ -90,8 +90,17 @@ var shapes = []shape{
 	{[]string{"tskey-"}, alnumUD, 20, 245},
 }
 
-// shapeMax is the longest a shape match can be; a stream holds back one less.
-const shapeMax = 256
+// shapeMax is the longest a shape match can be, taken from the list so the two
+// cannot drift; a stream holds back one byte less.
+var shapeMax = func() int {
+	n := 0
+	for _, sh := range shapes {
+		for _, p := range sh.prefixes {
+			n = max(n, len(p)+sh.max)
+		}
+	}
+	return n
+}()
 
 var credentialMark = []byte("[credential]")
 
@@ -815,6 +824,12 @@ func (st *stream) feed(chunk []byte, final bool) (out []byte, cut bool) {
 	// the pending bytes have grown by an eighth: a body that arrives a byte at
 	// a time costs a few passes over the tail, not one per byte.
 	if !final && st.held >= 4096 && len(st.pending)-st.held < st.held>>3 {
+		return nil, false
+	}
+	// A large window (text that decodes to little, such as a run of %00) is
+	// decoded again at every look, so the next look waits until the pending
+	// bytes are half its size, as in the reference: more held back, never less.
+	if !final && len(st.window) > 65536 && len(st.pending) < len(st.window)>>1 {
 		return nil, false
 	}
 	limit := len(st.pending)

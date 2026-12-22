@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -192,6 +193,75 @@ func FuzzGunzip(f *testing.F) {
 		got := gunzipped(&Request{Headers: []Header{{"Content-Encoding", coding}}, Body: body}, int64(max))
 		if want == nil && got != nil || want != nil && (got == nil || *want != b64(got)) {
 			t.Fatalf("gunzipped(%q, %x, %d): reference %v, this %x", coding, body, max, want, got)
+		}
+	})
+}
+
+// overrideWords are the pieces an override is spelled with, and the pieces that
+// could make two readers disagree. FuzzMethodOverride builds bodies from them.
+var overrideWords = []string{"_method", "method", "_", "name", "*", "0", "1", "=", `"`, "'", "utf-8''", "%5F", "%255F", "%25", "%", `\`, `\u005f`,
+	" ", "\t", "\v", "\u0085", "\u00a0", "\ufeff", "\x00", "%00", "[", "]", "{", "}", ":", ",", "&", ";", "?", ".", "+", "\xc2", "%C2", "%85", "%FF", "x-http-method",
+	"-override", "$http", "Headers", "_Http", "a", "\r\n", `{"`, `":1}`, `"_method"`, "name=", "name*=", "1e999", "null", "true"}
+
+// FuzzMethodOverride: both implementations read an override in the same
+// queries and bodies, whatever type the body is sent as.
+func FuzzMethodOverride(f *testing.F) {
+	word := func(ws ...string) (b []byte) {
+		for _, w := range ws {
+			for i, x := range overrideWords {
+				if x == w {
+					b = append(b, byte(i))
+				}
+			}
+		}
+		return b
+	}
+	types := []any{nil, "", "application/json", "Application/JSON", "text/plain", "multipart/form-data; boundary=b"}
+	for i := range types {
+		f.Add(word("_method", "="), []byte(nil), byte(i))
+		f.Add(word("a", "?", "&", "_method", "="), []byte(nil), byte(i))
+		f.Add(word("_method", "%00", "a", "="), []byte(nil), byte(i))
+		f.Add(word("name", "*", "0", " "), []byte("x"), byte(i))
+		f.Add(word("name*=", "utf-8''", "%5F", "method"), []byte(nil), byte(i))
+		f.Add(word("name=", `"`, "_", `\`, "method", `"`), []byte(nil), byte(i))
+		f.Add(word(`{"`, `\u005f`, "method", `":1}`), []byte(" x"), byte(i))
+		f.Add(word("\xc2", "%85", "_method"), []byte("=1"), byte(i))
+		f.Add(word("\ufeff", `{"`, "a", `":1}`), []byte("%"), byte(i))
+		// One seed for each rule of the step: the plain test run compares them all.
+		for _, b := range []string{"%255Fmethod=1", "%2525252525Fmethod=1", "a;_method=1", "?_method=1", "a?b&_method=1", "%00_method", "_me%00thod=1",
+			"_HttpMethod=PATCH", "$httpMethod=PUT", "$httpHeaders=a", "%24httpheaders", "x-http-method=1", "X-HTTP-Method-Override=1", "x-method-override", "x-tunneled-method", "x-http-method-overr\u0130de", "_method \t=1", "_method\t =1", "_method\t=1", "a[_method]=1",
+			`["\\\\","[[","\\"[",{"a":"%"}]`,
+			"httpMethod=1", "method=1", "xmethod=1", "_method[a]=1", "[method=1", "[]_method=1", ".method=1", "+.method=1", "_method\u0085=1", "\v_method=1",
+			`name="_meth\od"`, `name="\_method"`, `name="_method\"`, "name*0=x", "name*3 times", "name*1*=x", "name**=_method", "name*=%", "name*=a'b'%FF", "name*=a'b'c'_method",
+			`{"_method":1}`, `{"_meth\u006fd":1} x`, `{"_method\u0000x":1}`, `{"x-http-method":1}`, `{"a":"%"`, `{"a":1e999,"b":"%"}`, "x \"_method\"\u00a0:", "\ufeff{\"a\":\"%\"}",
+			strings.Repeat("[", 64) + strings.Repeat("]", 64), strings.Repeat("[", 65), "\xc2%85_method=1", "_m\x00ethod=1", "_\x00m\x00e\x00t\x00h\x00o\x00d\x00=\x00"} {
+			f.Add([]byte(nil), []byte(b), byte(i))
+		}
+	}
+	f.Fuzz(func(t *testing.T, words, raw []byte, kind byte) {
+		if len(words) > 200 {
+			return
+		}
+		var body []byte
+		for _, w := range words {
+			body = append(body, overrideWords[int(w)%len(overrideWords)]...)
+		}
+		body = append(body, raw...)
+		ct := types[int(kind)%len(types)]
+		req := &Request{Body: body}
+		if s, ok := ct.(string); ok {
+			req.Headers = []Header{{"Content-Type", s}}
+		}
+		var want bool
+		ask(t, map[string]any{"op": "override", "type": ct, "query": "", "body": b64(body)}, &want)
+		if got := methodOverride(req, ""); got != want {
+			t.Fatalf("a body %q sent as %v: reference %v, this %v", body, ct, want, got)
+		}
+		if printable(string(body)) {
+			ask(t, map[string]any{"op": "override", "type": nil, "query": b64(body), "body": ""}, &want)
+			if got := methodOverride(&Request{}, string(body)); got != want {
+				t.Fatalf("a query %q: reference %v, this %v", body, want, got)
+			}
 		}
 	})
 }

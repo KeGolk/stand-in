@@ -1,10 +1,11 @@
 # Roadmap
 
-Where Stand-in stands on 2026-12-11 (version 1.0.0) and what comes next, in order. Items marked **Ivan** wait for his decision; the rest can go ahead, each through the usual loop (fails first, both implementations, mutant, `./check.sh`, review log).
+Where Stand-in stands on 2026-12-22 (version 1.0.2) and what comes next, in order. Items marked **Ivan** wait for his decision; the rest can go ahead, each through the usual loop (fails first, both implementations, mutant, `./check.sh`, review log).
 
 ## Where it stands
 
-- Version 1.0.0 frozen and public (2026-12-11). Every condition in SPEC section 0 is met: both implementations conform (HTTP 60/60, MCP 8/8, run binding 10/10), 0 differences in differential fuzzing, 133 of 133 mutants caught, leak check clean with its positive control, Hushporter's gate passes.
+- Version 1.0.0 frozen and public (2026-12-11). Every condition in SPEC section 0 is met: both implementations conform (HTTP 62/62, MCP 8/8, run binding 10/10), 0 differences in differential fuzzing, every mutant caught (185 on main), leak check clean with its positive control, Hushporter's gate passes.
+- Versions 1.0.1 (2026-12-18) and 1.0.2 (2026-12-22), security releases.
 - Own public repository at `KeGolk/stand-in`, Apache-2.0, full history from Hushporter's `protocol/`.
 - Research up to 2026-12-08 (SPEC section 2): nothing
   else published combines a handle in place, host and site binding, refusal elsewhere, a response scrub for new

@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto'
 import { inflateRawSync, crc32 } from 'node:zlib'
 import { find, mint } from './handle.mjs'
 import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
-import { ProofChecker, fieldText } from './dpop.mjs'
-import { verifyJWS, newKey, thumbprint } from './jose.mjs'
+import { ProofChecker, fieldText, trimEnds } from './dpop.mjs'
+import { verifyJWS, peekJWS, publicKey, newKey } from './jose.mjs'
 import { Scrubber, FIELD_NAME } from './scrub.mjs'
 import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
 import { Minter, mintPolicy } from './mint.mjs'
@@ -15,7 +15,7 @@ export const REFUSALS = {
   'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
   'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
   'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
-  'upstream': 502, 'too-large': 413, 'bad-request': 400,
+  'upstream': 502, 'too-large': 413, 'bad-request': 400, 'bad-statement': 400,
   // 7.4: a swap point whose values sit behind the device's lock; the reference has no such lock and never sends it.
   'locked': 423,
 }
@@ -33,7 +33,7 @@ export function normalizeHost(raw) {
   let h = String(raw).toLowerCase()
   if (/[@/\\%]/.test(h)) return null
   const m = h.match(/^(.*?)(:\d+)?$/)
-  h = m[1].replace(/\.+$/, '')
+  h = trimEnds(m[1], c => c === '.', { start: false })
   if (!h || !/^[a-z0-9.-]+$/.test(h) || h.startsWith('.') || h.includes('..')) return null
   return h + (m[2] ?? '')
 }
@@ -63,18 +63,78 @@ export function plainPath(p) {
 // body, a multipart part or a JSON body at any depth. Field names are read the way PHP reads them (leading spaces
 // dropped, space, dot and an unclosed `[` turned into `_`, `name[...]` taken as `name`), so `.method` counts. The body
 // is read as UTF-8 and again with NUL bytes dropped, which is how UTF-16 text with ASCII names reads.
-const fieldName = k => {
-  let n = String(k).replace(/^\s+/, '')
-  const b = n.indexOf('[')
-  if (b > 0 && n.indexOf(']', b) > b) n = n.slice(0, b)
-  return n.replace(/[ .[]/g, '_').trim().toLowerCase()
+// White space in these checks is one set in both implementations: JavaScript's \s and Go's unicode.IsSpace together
+// (\s has U+FEFF, IsSpace has U+0085), so neither reads `name\v*0=` or `"_method"\u00a0:` differently from the other.
+const WS = '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff'
+const IS_WS = new RegExp(`^[${WS}]$`)
+const MAY_HOLD = new RegExp(`method|httpheaders|%|\\\\|name[${WS}]*\\*`, 'i')
+const VALUE = `[${WS}]*=[${WS}]*(?:"([^"]*)"|([^;${WS}]+))`
+const NAME = new RegExp(`name${VALUE}`, 'gi')
+const NAME_EXT = new RegExp(`name[${WS}]*\\*${VALUE}`, 'gi')
+const NAME_CONT = new RegExp(`name[${WS}]*\\*[${WS}]*[0-9]+(?:[${WS}]*\\*)?[${WS}]*=`, 'i')
+const METHOD_KEY = new RegExp(`"_method"[${WS}]*:`, 'i')
+// The fields a server is known to take a method from: `_method` (Rack, Laravel, Symfony), `_HttpMethod` (Salesforce),
+// `$httpMethod` and `$httpHeaders` (Google's Closure RPC client), and the header names some servers read as a field too
+// (ASP.NET MVC and Catalyst write a hidden field).
+const OVERRIDES = new Set(['_method', '_httpmethod', '$httpmethod', '$httpheaders', 'x-http-method-override', 'x-http-method', 'x-method-override', 'x-tunneled-method'])
+// Percent-decoded, `+` as a space, until nothing changes and at most four times: an upstream behind a proxy may decode
+// a name that was encoded twice. On bytes, so an escape split over two rounds reads the same in both implementations.
+function decodeName(s) {
+  if (!/[%+]/.test(s)) return s
+  let b = Buffer.from(s).toString('latin1')
+  for (let i = 0; i < 4; i++) {
+    const n = b.replace(/\+|%[0-9a-f]{2}/gi, m => (m === '+' ? ' ' : String.fromCharCode(parseInt(m.slice(1), 16))))
+    if (n === b) break
+    b = n
+  }
+  return Buffer.from(b, 'latin1').toString('utf8')
 }
-const isOverride = k => fieldName(k) === '_method'
-// Deeper than 64 levels counts as an override: too deep to search is too deep to trust.
+const LONGEST = Math.max(...[...OVERRIDES].map(n => n.length))
+const isWS = c => IS_WS.test(c)
+const phpName = k => {
+  let a = 0
+  while (a < k.length && isWS(k[a])) a++
+  let n = k.slice(a)
+  const b = n.indexOf('[')
+  if (b >= 0 && n.indexOf(']', b) > b) n = n.slice(0, b)
+  // A space at the end reads as `_`, any other white space there is dropped. What is still longer than every name on
+  // the list is none of them, so a body is not rewritten to be compared with a word.
+  n = trimEnds(n, c => c !== ' ' && isWS(c), { start: false })
+  return n.length > LONGEST ? '' : n.replace(/[ .[]/g, '_').replace(/[A-Z]+/g, c => c.toLowerCase())
+}
+// PHP ends a name at a NUL (`_method%00x` is `_method`), and other readers drop the NUL: both readings count.
+const readsAs = (n, hit) => hit(phpName(n)) || (n.includes('\0') && (hit(phpName(n.slice(0, n.indexOf('\0')))) || hit(phpName(n.replaceAll('\0', '')))))
+const isOverride = n => readsAs(decodeName(n), x => OVERRIDES.has(x))
+const isMethodKey = k => readsAs(k, x => x === '_method')
+// The names of a query or a form body: after one leading `?`, split at `&` and at `;`, which HTML 4.01 told servers to
+// take as well and some still do.
+const formOverride = t => (t.startsWith('?') ? t.slice(1) : t).split(/[&;]/).some(p => isOverride(p.split('=', 1)[0]))
 function jsonKeys(v, depth = 0) {
   if (!v || typeof v !== 'object') return false
   if (depth > 64) return true
-  return Object.entries(v).some(([k, x]) => isOverride(k) || jsonKeys(x, depth + 1))
+  return Object.entries(v).some(([k, x]) => isMethodKey(k) || jsonKeys(x, depth + 1))
+}
+// A body looks like JSON when, after one BOM and JSON white space, it opens an object or an array.
+const looksJSON = t => /^[ \t\r\n]*[{[]/.test(t.startsWith('\ufeff') ? t.slice(1) : t)
+// Deeper than 64 levels counts as an override: too deep to search is too deep to trust. Counted on the text, so a
+// body that does not parse is measured too.
+function tooDeep(t) {
+  let depth = 0
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i)
+    if (c === 0x22) {
+      // To the end of the string: the next quote with an even number of backslashes before it.
+      for (let from = i + 1; ; from = i + 1) {
+        i = t.indexOf('"', from)
+        if (i < 0) return false
+        let k = i
+        while (k > from && t.charCodeAt(k - 1) === 0x5c) k--
+        if ((i - k) % 2 === 0) break
+      }
+    } else if (c === 0x7b || c === 0x5b) { if (++depth > 64) return true }
+    else if ((c === 0x7d || c === 0x5d) && depth > 0) depth--
+  }
+  return false
 }
 // A header that rewrites the path upstream, on every request that carries a handle: a name that is `url`, `uri` or
 // `path`, or ends in one after `-` or `_`, in any case. Symfony and Zend Framework routed on X-Original-URL and
@@ -83,27 +143,39 @@ function jsonKeys(v, depth = 0) {
 export const rewritesPath = headers => headers.some(([k]) => /(?:^|[-_])(?:url|uri|path)$/i.test(k))
 export function overridesMethod(headers, path, body) {
   if (headers.some(([k]) => /method/i.test(k) && k.toLowerCase() !== 'access-control-request-method')) return true
-  const fieldNames = q => { try { return [...new URLSearchParams(q).keys()] } catch { return [] } }
-  if (fieldNames(path.split('?')[1] ?? '').some(isOverride)) return true
-  const utf8 = body.toString('utf8'), bare = utf8.replace(/\0/g, '')
+  // The whole query: `a=1?&_method=DELETE` is a second parameter to every server, whatever its `?`.
+  const q = path.indexOf('?')
+  if (q >= 0 && formOverride(path.slice(q + 1))) return true
+  const utf8 = body.toString('utf8'), bare = utf8.replace(/\0/g, ''), texts = [...new Set([utf8, bare])]
+  if (texts.some(t => looksJSON(t) && tooDeep(t))) return true
   // Every spelling of `_method` that a form, multipart or JSON reader would take holds "method" in some case, or an
-  // escape (`%5F`, `\u005f`) that could make it, or is an RFC 2231 name (`name*0=`, which splits the word): a body
-  // with none of these cannot override, and most bodies skip the parsing (and the exception JSON.parse throws).
-  if (!/method|%|\\|name\s*\*/i.test(bare)) return false
-  for (const text of new Set([utf8, bare])) {
-    if (fieldNames(text).some(isOverride)) return true
-    for (const m of text.matchAll(/name\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) if (isOverride(m[1] ?? m[2])) return true
+  // escape (`%5F`, `\u005f`) or NUL that could make it, or is an RFC 2231 name (`name*0=`, which splits the word): a
+  // body with none of these cannot override, and most bodies skip the parsing (and the exception JSON.parse throws).
+  if (!utf8.includes('\0') && !MAY_HOLD.test(bare)) return false
+  const type = headers.find(([h]) => h.toLowerCase() === 'content-type')?.[1] ?? ''
+  const jsonType = type === '' || /json/i.test(type)
+  for (const text of texts) {
+    if (formOverride(text)) return true
+    // A multipart name as it stands and with its backslashes dropped, which is how Rack unquotes it.
+    for (const m of text.matchAll(NAME)) { const n = m[1] ?? m[2]; if (isOverride(n) || (n.includes('\\') && isOverride(n.replace(/\\(.)/gs, '$1')))) return true }
     // RFC 2231 parameter names, which Go's mime package decodes: `name*=utf-8''%5Fmethod` is a field named _method.
     // Continuations (`name*0=`, `name*1*=`) are refused outright: no form needs them, and reassembling them is a
-    // second parser to get right.
-    for (const m of text.matchAll(/name\s*\*\s*(\d*)\s*\*?\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) {
-      if (m[1] !== '') return true
-      let v = (m[2] ?? m[3]).replace(/^[^']*'[^']*'/, '')
-      try { v = decodeURIComponent(v) } catch { return true }
+    // second parser to get right. So is a name that does not decode as UTF-8.
+    if (NAME_CONT.test(text)) return true
+    for (const m of text.matchAll(NAME_EXT)) {
+      const v = (m[1] ?? m[2]).replace(/^[^']*'[^']*'/, '')
+      try { decodeURIComponent(v) } catch { return true }
       if (isOverride(v)) return true
     }
-    if (/"_method"\s*:/i.test(text)) return true
-    try { if (jsonKeys(JSON.parse(text))) return true } catch { /* not JSON */ }
+    if (METHOD_KEY.test(text)) return true
+    // A body that looks like JSON and does not parse counts when it is sent as JSON (no Content-Type, an empty one or
+    // one with `json` in it, in any case): a lenient reader upstream (Jackson stops at the end of the first value)
+    // could still take a _method key in it.
+    if (looksJSON(text)) {
+      let v
+      try { v = JSON.parse(text) } catch { if (jsonType) return true; continue }
+      if (jsonKeys(v)) return true
+    }
   }
   return false
 }
@@ -116,7 +188,7 @@ function encodedBody(headers) {
   const get = n => headers.filter(([h]) => h.toLowerCase() === n).map(([, v]) => String(v))
   if (get('content-encoding').some(v => v.split(',').map(fieldText).some(c => c !== '' && c !== 'identity'))) return true
   const cs = get('content-type').flatMap(v => v.split(';').slice(1).map(p => p.split(/=(.*)/s)).filter(([k]) => fieldText(k) === 'charset'))
-  return cs.some(([, c = '']) => !['utf-8', 'utf8', 'us-ascii'].includes(fieldText(c).replace(/^"+|"+$/g, '')))
+  return cs.some(([, c = '']) => !['utf-8', 'utf8', 'us-ascii'].includes(trimEnds(fieldText(c), x => x === '"')))
 }
 
 // A Basic credential is searched as what it decodes to (section 7.4 step 3): git and curl send a handle that way.
@@ -251,11 +323,19 @@ export class Gate {
       }
       this.rotate(k.name)
     }
-    // A key's quota counts what was sent before a restart (section 9): one for each `forward` receipt with its name in
-    // the log, which the receipts checked against their chain (and head) when they opened it.
+    // What a swap point was told and has used outlives a restart (section 9). The log holds it, and the receipts
+    // checked the log against its chain (and head) when they opened it.
+    const started = this.clock().getTime() / 1000
     for (const e of receipts?.entries?.() ?? []) {
+      // One against the key's quota for each `forward` receipt with its name.
       const k = e.decision === 'forward' && this.#keys.get(e.name)
       if (k?.limits?.quota > 0) this.#sent.set(e.name, { n: (this.#sent.get(e.name)?.n ?? 0) + 1, until: Infinity })
+      // The custodian's statements, taken again in their order; one that is not by this custodian, or not for this
+      // swap point, does not count.
+      if (e.decision === 'statement') { let s = null; try { s = this.#readStatement(e.statement) } catch { /* another custodian's */ } if (s) this.#take(s) }
+      // Approvals and proofs that could still be fresh are used up.
+      if (typeof e.approval === 'string') { let c = {}; try { c = peekJWS(e.approval).claims } catch { /* not one: nothing to use up */ } if (c.exp > started) this.#approvals.set(c.jti, started * 1000) }
+      if (typeof e.proof === 'string') { const at = Math.min(Date.parse(e.ts) / 1000, started); if (started - at <= this.proofs.remember) this.proofs.used(e.proof, at) }
     }
     this.scrubber = new Scrubber(this.secrets())
     // Signs receipt exports (section 9.1). On a Mac this key would live in the keychain next to the values.
@@ -264,27 +344,44 @@ export class Gate {
 
   // Custodian statements (section 5.5): signed by the trust anchor, for this swap point, fresh, each type's `seq`
   // higher than the last one taken. A revocation list adds to the revoked set; a device list replaces the approver
-  // keys. Returns the type taken; throws the reason otherwise.
+  // keys. The statement is a line of the log, on the disk, before it counts, so a restart finds it there. Returns the
+  // type taken; throws the reason otherwise, with `code` when it is not the statement's fault.
   statement(jws) {
+    const s = this.#readStatement(jws)
+    const now = this.clock().getTime() / 1000
+    if (!(Math.abs(now - s.iat) <= 300)) throw new Error('statement is stale')
+    if (s.seq <= (this.#seq[s.typ] ?? -Infinity)) throw new Error('statement is older than one already taken')
+    try { this.receipts.write({ decision: 'statement', statement: jws }, { sync: true }) } catch { throw Object.assign(new Error('the statement could not be written down, so it was not taken; send it again'), { code: 'audit-failed' }) }
+    this.#take(s)
+    return s.typ
+  }
+
+  // Everything about a statement but its time and its place in the order. Closed world: a claim or a device member
+  // this does not know refuses it (section 13).
+  #readStatement(jws) {
     if (!this.anchor) throw new Error('this swap point has no custodian')
     const { header, claims } = verifyJWS(jws, this.anchor.jwk)
-    const now = this.clock().getTime() / 1000
-    if (!['sti-revocation+jwt', 'sti-devices+jwt'].includes(header.typ)) throw new Error('not a custodian statement')
+    const member = { 'sti-revocation+jwt': 'revoked', 'sti-devices+jwt': 'devices' }[header.typ]
+    if (!member) throw new Error('not a custodian statement')
     if (claims.iss !== this.anchor.id || claims.aud !== this.audience) throw new Error('statement is for another swap point')
-    if (!(Math.abs(now - claims.iat) <= 300)) throw new Error('statement is stale')
-    if (!Number.isInteger(claims.seq) || claims.seq <= (this.#seq[header.typ] ?? -1)) throw new Error('statement is older than one already taken')
-    if (header.typ === 'sti-revocation+jwt') {
-      if (!Array.isArray(claims.revoked) || claims.revoked.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti')
-      for (const j of claims.revoked) this.#revoked.add(j)
-    } else {
-      if (!Array.isArray(claims.devices)) throw new Error('devices is a list')
-      const keys = claims.devices.map(d => { if (!d?.jwk) throw new Error('a device needs a jwk'); return d.jwk })
-      keys.forEach(thumbprint)   // each must be a P-256 public key
-      this.approverKeys = keys
-      this.signedOnly = true
+    if (Object.keys(claims).some(c => !['iss', 'aud', 'iat', 'seq', member].includes(c))) throw new Error('a statement with a claim it cannot have')
+    if (!Number.isInteger(claims.iat) || !Number.isInteger(claims.seq)) throw new Error('iat and seq are whole numbers')
+    const list = claims[member]
+    if (!Array.isArray(list)) throw new Error(`${member} is a list`)
+    if (member === 'revoked') { if (list.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti') }
+    else for (const d of list) {
+      if (typeof d?.name !== 'string' || Object.keys(d).some(m => m !== 'name' && m !== 'jwk')) throw new Error('a device is a name and a jwk')
+      publicKey(d.jwk)   // a point on P-256
     }
-    this.#seq[header.typ] = claims.seq
-    return header.typ
+    return { typ: header.typ, iat: claims.iat, seq: claims.seq, [member]: list }
+  }
+
+  // Puts a statement into force. A device list also forgets the remembered approvals: the device that gave one may be the
+  // one taken away.
+  #take({ typ, seq, revoked, devices }) {
+    for (const j of revoked ?? []) this.#revoked.add(j)
+    if (devices) { this.approverKeys = devices.map(d => d.jwk); this.signedOnly = true; this.#remembered.clear() }
+    this.#seq[typ] = seq
   }
 
   // A new handle for `name`; the old one stops working at once. Returns the new handle.
@@ -373,14 +470,14 @@ export class Gate {
       let v
       try { v = verifyJWS(jws, jwk) } catch { continue }
       const c = v.claims
-      if (v.header.typ !== 'sti-approval+jwt') return 'not an approval'
+      if (v.header.typ !== 'sti-approval+jwt' || !['allow', 'deny'].includes(c.decision)) return 'not an approval'
       if (c.aud !== this.audience) return 'the approval is for another swap point'
-      if (!(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
+      if (!Number.isInteger(c.iat) || !Number.isInteger(c.exp) || !(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
       // Oldest first, by insertion: stop at the first one still fresh instead of walking them all.
       for (const [j, t] of this.#approvals) { if (now - t <= 600_000) break; this.#approvals.delete(j) }
-      if (typeof c.jti !== 'string' || this.#approvals.has(c.jti)) return 'the approval was already used'
+      if (typeof c.jti !== 'string' || !c.jti || this.#approvals.has(c.jti)) return 'the approval was already used'
       this.#approvals.set(c.jti, now)
-      return { decision: c.decision, digest: c.digest, remember: c.remember ?? 0, uses: c.uses, jws }
+      return { decision: c.decision, digest: c.digest, remember: c.remember, uses: c.uses }
     }
     return 'the approval is not signed by a device of the user'
   }
@@ -409,26 +506,47 @@ export class Gate {
     for (const [d, r] of this.#remembered) if (!(r.until > now) || !(r.uses > 0)) this.#remembered.delete(d)
   }
 
-  // Asks the approver about one card. Returns a refusal, or null when the user approved this digest.
-  async #ask(card, digest, method, now, ctx, alwaysAsk) {
-    let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
-    if ((this.signedOnly || this.approverKeys.length) && answer?.decision !== 'timeout') {
-      const signed = this.#signedApproval(answer?.jws, now)
+  // Asks the approver about one card. Returns a refusal, or null when the user approved this digest. The answer can
+  // take minutes, so it is judged by the clock at the time it comes.
+  async #ask(card, digest, method, ctx, alwaysAsk) {
+    let answer = this.approver ? await this.approver({ ...card, digest }) : null
+    const now = this.clock().getTime()
+    if (!answer) return this.#refuse('approval-timeout', 'no answer from the user', ctx)
+    if (this.signedOnly || this.approverKeys.length) {
+      const signed = this.#signedApproval(answer.jws, now)
       if (typeof signed === 'string') return this.#refuse('approval-denied', signed, ctx)
+      // On the receipt whatever it says: its jti is used up, and a restart reads that from the log (section 9).
+      ctx.approval = answer.jws
       answer = signed
     }
-    if (answer?.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
-    if (answer?.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
+    if (answer.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
+    if (answer.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
     if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
     // Section 8.2: an unsigned answer may name the pass (16 lowercase hex digits) that gave it. A pass never approves
     // an "always ask" key, and its answer is never remembered, so a pass revoked at the approver stops the next request.
     // No answer for an "always ask" key is remembered either.
-    const pass = !answer.jws && typeof answer.pass === 'string' && /^[0-9a-f]{16}$/.test(answer.pass) ? answer.pass : undefined
+    const pass = typeof answer.pass === 'string' && /^[0-9a-f]{16}$/.test(answer.pass) ? answer.pass : undefined
     if (pass && alwaysAsk) return this.#refuse('approval-denied', 'a pass cannot approve a key marked always ask', ctx)
     if (pass) ctx.pass = pass
-    // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
-    if (answer.jws) ctx.approval = answer.jws
-    if (SAFE.has(method) && answer.remember > 0 && !pass && !alwaysAsk) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+    ctx.approved = digest
+    // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most; an answer
+    // whose `remember` or `uses` is not a whole number is not remembered.
+    const { remember, uses = 20 } = answer
+    if (SAFE.has(method) && Number.isInteger(remember) && remember > 0 && Number.isInteger(uses) && !pass && !alwaysAsk) this.#remembered.set(digest, { until: now + Math.min(remember, 3600) * 1000, uses: Math.min(uses, 20) - 1 })
+    return null
+  }
+
+  // What can change while a card is open, looked at again when the answer is in and before the receipt (section 8): the
+  // request goes out under what is in force then (G10). The proof was fresh and used when the request came, and the
+  // limits have counted it, so neither is asked twice. Returns a refusal, or null.
+  #changed(handle, h, k, leaf, budgets, ctx) {
+    const at = this.clock(), now = at.getTime() / 1000
+    if (leaf?.links.some(l => this.#revoked.has(l.jti))) return this.#refuse('consumer-proof', 'the grant was revoked while the card was open', ctx)
+    if (leaf && !(leaf.until > now)) return this.#refuse('consumer-proof', 'the grant ran out while the card was open', ctx)
+    if (h.exp && now >= h.exp) return this.#refuse('expired', `this handle for ${k.name} expired while the card was open; read the manifest again`, ctx)
+    if (this.#handles.get(handle) !== h) return this.#refuse('unknown-handle', 'the handle was rotated while the card was open', ctx)
+    if (k.exp && now >= k.exp) return this.#refuse('expired', `${k.name} expired while the card was open`, ctx)
+    for (const [lim] of budgets) if (lim.hours && !withinHours(lim.hours, at, lim.tz)) return this.#refuse('outside-hours', `${k.name} only between ${lim.hours} ${lim.tz ?? 'local time'}`, ctx)
     return null
   }
 
@@ -486,7 +604,7 @@ export class Gate {
         leaf = this.#verified(req.remote.grant, now / 1000)
         // The URL the proof must name is the gate's own, built from what it checked, never one the caller passes.
         const contentType = req.headers.find(([h]) => h.toLowerCase() === 'content-type')?.[1] ?? ''
-        this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, contentType, now: now / 1000 })
+        ctx.proof = this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, contentType, now: now / 1000 })
       } catch (e) { return this.#refuse('consumer-proof', e.message, ctx) }
       ctx.consumer = `grant:${leaf.sub}:${leaf.jti}`
     }
@@ -590,7 +708,7 @@ export class Gate {
         if (this.#pending.has(slot)) { this.#refund(budgets, now); return this.#refuse('approval-timeout', `a card for ${name} is already waiting for the user`, ctx) }
         this.#pending.add(slot)
         let refused
-        try { refused = await this.#ask(card, digest, method, now, ctx, k.always_ask === true) } finally { this.#pending.delete(slot) }
+        try { refused = await this.#ask(card, digest, method, ctx, k.always_ask === true) ?? this.#changed(p.handle, h, k, leaf, budgets, ctx) } finally { this.#pending.delete(slot) }
         if (refused) { this.#refund(budgets, now); return refused }
       }
       ctx.approved = digest
@@ -612,7 +730,7 @@ export class Gate {
       const drop = new Set(['authorization', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'])
       const hs = kept.filter(([h]) => !drop.has(h.toLowerCase()))
       if (service === 's3' || kept.some(([h]) => h.toLowerCase() === 'x-amz-content-sha256')) hs.push(['X-Amz-Content-SHA256', sha(body)])
-      const when = amzDate(at)
+      const when = amzDate(this.clock())   // now: a card may have been open for minutes
       hs.push(['X-Amz-Date', when])
       const sign = hs.map(([h]) => h.toLowerCase()).filter(l => l.startsWith('x-amz-') || l === 'content-type' || l === 'content-md5')
       hs.push(['Authorization', signV4({ method, host: new URL(origin).host, target: req.path, headers: hs, body, accessKeyId: k.accessKeyId, secret: k.value, region, service, amzDate: when, sign })])

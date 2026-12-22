@@ -3,7 +3,7 @@
 // machine that made them in them: no AppleDouble `._` files, no extended attributes or pax headers, owner and group
 // 0 with no names, modes 0755 and 0644, and every time set to the commit's. Then checks them, and writes SHA256SUMS.
 //
-//   node tools/package.mjs --version 1.0.1 --out DIR [--ref REF] [--only linux/amd64,...]
+//   node tools/package.mjs --version 1.0.2 --out DIR [--ref REF] [--only linux/amd64,...]
 //   node tools/package.mjs --check FILE...        # says what in a .tar.gz or .zip is not clean; exit 1 if anything
 //
 // The binary is built in a fresh worktree of REF (default HEAD) with -trimpath -ldflags="-s -w" CGO_ENABLED=0, so it

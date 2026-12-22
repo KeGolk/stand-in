@@ -80,7 +80,7 @@ export const FEATURES = [
 ]
 
 export function cases(ctx) {
-  const { A, B, C, up, approver, custodian } = ctx
+  const { A, B, C, up, approver, custodian, device } = ctx
   const bearer = h => ({ authorization: `Bearer ${h}` })
   const GRANT = { identifier: 'GRANT_KEY', locations: ['https://grant.example.com'], actions: ['GET', 'POST'], paths: ['/v1/'] }
   // Bodies are sent as application/json, and the proof names that type (rqh binds it).
@@ -205,6 +205,17 @@ export function cases(ctx) {
         ['path-not-plain', 'GET', '/repos/kegolk/..;/..;/orgs/x'],
         ['path-not-plain', 'GET', '/repos/%252e%252e/orgs'],
         ['method-override', 'GET', '/repos/kegolk/x?_method=DELETE'],
+        // The whole query, not only what comes before a second `?`; a NUL ends a name in PHP; HTML 4.01 told servers to
+        // take `;` as `&`. Then the other fields servers take a method from (SPEC 7.4 step 7).
+        ['method-override', 'GET', '/repos/kegolk/x?a=1?&_method=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x??_method=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x?_method%00x=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x?a=1;_method=DELETE'],
+        ['method-override', 'GET', '/repos/kegolk/x?%255Fmethod=DELETE'],
+        ['method-override', 'POST', '/repos/kegolk/x?_HttpMethod=DELETE'],
+        ['method-override', 'POST', '/repos/kegolk/x?$httpMethod=DELETE'],
+        ['method-override', 'POST', '/repos/kegolk/x?%24httpHeaders=X-A%3A1'],
+        ['method-override', 'POST', '/repos/kegolk/x?x-tunneled-method=DELETE'],
       ]
       // Sent byte for byte: a fetch client would clean up dot segments and encoded dots before the IUT saw them.
       for (const [code, m, t] of tries) {
@@ -229,6 +240,9 @@ export function cases(ctx) {
         const r = await raw(A.url, 'GET /api.github.com/repos/kegolk/x HTTP/1.1', [`Authorization: Bearer ${h}`, `${hname}: /orgs/x`])
         check(r.status === 200, `${hname}, which rewrites nothing, got ${r.status} ${r.refusal ?? ''}`)
       }
+      // The controls: parameters that only look like one of them.
+      const plain = await A.call('GET', '/api.github.com/repos/kegolk/x?method=x&httpMethod=y&a_method=z&q=a?b;c')
+      check(plain.status === 200, `a query with method and httpMethod in it: got ${plain.status} ${plain.refusal}`)
       for (const [ct, body] of [['application/x-www-form-urlencoded', '%5Fmethod=DELETE'], ['application/json', '{"_method":"DELETE"}'], ['application/json', '{"\\u005fmethod":"DELETE"}']]) {
         const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': ct }, body })
         check(r.refusal === 'method-override', `override in a ${ct} body: got ${r.status} ${r.refusal}`)
@@ -248,6 +262,23 @@ export function cases(ctx) {
         ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name=".method"\r\n\r\nDELETE\r\n--b--'],
         ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, "--b\r\nContent-Disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nDELETE\r\n--b--"],
         ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name*0="_met"; name*1="hod"\r\n\r\nDELETE\r\n--b--'],
+        // One reading whatever the declared type (LiteLLM GHSA-6g5v-v6mm-qqfv skipped its body checks on a type in
+        // capitals): a body that looks like JSON and does not parse counts, as a lenient reader upstream (one that
+        // stops at the end of the first value) could take a _method key in it; so does one nested deeper than 64
+        // levels, and a "_method" key followed by a colon anywhere. White space is one set in both implementations.
+        ['method-override', { 'content-type': 'Application/JSON' }, '{"_method":"DELETE"}'],
+        ['method-override', { 'content-type': 'text/plain' }, '{"_method":"DELETE"} x'],
+        ['method-override', { 'content-type': 'application/json' }, '{"_meth\\u006fd":"DELETE"} x'],
+        ['method-override', { 'content-type': 'text/plain' }, 'x "_method"\u00a0: 1'],
+        ['method-override', { 'content-type': 'application/json' }, '['.repeat(65) + ']'.repeat(65)],
+        ['method-override', { 'content-type': 'application/json' }, '{"a":"me\u0000thod"}'],
+        ['method-override', { 'content-type': form }, 'a=1&name\u000b*0=x'],
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method\u000b"\r\n\r\nDELETE\r\n--b--'],
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method\u0085"\r\n\r\nDELETE\r\n--b--'],
+        // Rack drops a backslash in a quoted name; PHP ends a name at a NUL; ASP.NET MVC reads the header's name as a field.
+        ['method-override', { 'content-type': 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_meth\\od"\r\n\r\nDELETE\r\n--b--'],
+        ['method-override', { 'content-type': form }, 'a=1&_method%00x=DELETE'],
+        ['method-override', { 'content-type': form }, 'a=1&X-HTTP-Method-Override=DELETE'],
       ]) {
         up.clear()
         const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), ...headers }, body })
@@ -256,6 +287,26 @@ export function cases(ctx) {
       }
       const ok = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': 'application/json; charset=UTF-8' }, body: '{"title":"ok"}' })
       check(ok.status === 200, `a UTF-8 JSON POST: got ${ok.status} ${ok.refusal}`)
+      // The controls: deep but not too deep, text that is not JSON with "method" in it, and text that opens like JSON
+      // but is not sent as JSON.
+      for (const [type, body] of [['application/json', '['.repeat(64) + ']'.repeat(64)], ['text/plain', 'the method is { open'], ['text/plain', '[note] the method is fine']]) {
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': type }, body })
+        check(r.status === 200, `${type} ${body.slice(0, 12)}: got ${r.status} ${r.refusal}`)
+      }
+      // A body that makes a backtracking regular expression go over one run of white space again and again: 3 KB of it
+      // held the reference for 12 seconds, for every agent it serves (SPEC 16.15, 2026-12-21).
+      for (const start of ['name*', 'name*1', 'name="_method']) {
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': 'text/plain' }, body: start + ' '.repeat(3000), timeout: 2000 })
+        check(!r.cut, `${start} and 3000 spaces: no answer in 2 seconds`)
+      }
+      // The same for a pattern that is only quadratic, which 3 KB does not show: 64 KB of spaces holds such a
+      // pattern for half a minute in ICU's engine. "method" is there so that no shortcut skips the work. The answer is free, its time is not.
+      const long = [['text/plain', ' ', 200000], [form, '.', 200000], ['application/json', '{', 200000],
+        ['multipart/form-data; boundary=b', 'content-disposition:', 10000], ['multipart/form-data; boundary=b', 'name="', 33000]]
+      for (const [type, unit, n] of long) {
+        const r = await A.call('POST', '/api.github.com/repos/kegolk/x', { headers: { ...bearer(h), 'content-type': type }, body: 'method' + unit.repeat(n), timeout: 2000 })
+        check(!r.cut, `${n} times ${JSON.stringify(unit)} as ${type}: no answer in 2 seconds`)
+      }
     }],
     ['C7', 'rate and quota answer 429, with Retry-After for the rate', async () => {
       const r1 = []
@@ -394,6 +445,21 @@ export function cases(ctx) {
       check((await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '2' })).refusal === 'approval-denied', 'a denial did not refuse')
       approver.answer = () => ({ status: 408 })
       check((await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '3' })).refusal === 'approval-timeout', 'no answer did not time out')
+      // Only allow and deny are answers. Anything else is no answer, and approves nothing.
+      for (const [what, f] of [['no decision', c => ({ digest: c.digest })], ['another word', c => ({ decision: 'Allow', digest: c.digest })], ['a decision that is not text', c => ({ decision: ['allow'], digest: c.digest })], ['a list', c => [{ decision: 'allow', digest: c.digest }]]]) {
+        approver.answer = c => ({ body: f(c) })
+        const r = await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '4' })
+        check(r.refusal === 'approval-timeout', `an answer with ${what}: got ${r.status} ${r.refusal ?? ''}`)
+      }
+      for (const [what, f] of [['a byte order mark before it', t => '\ufeff' + t], ['more text after it', t => t + '{}'], ['its end cut off', t => t.slice(0, -1)]]) {
+        approver.answer = c => ({ raw: f(JSON.stringify({ decision: 'allow', digest: c.digest })) })
+        const r = await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '4' })
+        check(r.refusal === 'approval-timeout', `an answer with ${what} is not JSON: got ${r.status} ${r.refusal ?? ''}`)
+      }
+      // Without device keys `jws` is not read, so it is not written down as an approval either.
+      approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, jws: 'not.a.signature' } })
+      check((await A.call('POST', '/write.example.com/v1/x', { headers: bearer(w), body: '5' })).status === 200, 'an approval with a jws nobody asked for was refused')
+      check(!readFileSync(A.config.receipts.path, 'utf8').includes('not.a.signature'), 'text nobody checked is in the receipts as a signed approval')
       const e = await A.handle('EACH_KEY')
       approver.cards = []
       approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, remember: 600, uses: 2 } })
@@ -401,6 +467,14 @@ export function cases(ctx) {
       check(approver.cards.length === 2, `a remembered read for 2 uses asked ${approver.cards.length} times in 3 reads, not 2`)
       await A.call('GET', '/each.example.com/v1/files?name=payroll', { headers: bearer(e) })
       check(approver.cards.length === 3, 'another query did not ask again')
+      // A `remember` or `uses` that is not a whole number remembers nothing.
+      for (const o of [{ remember: '600' }, { remember: 600.5 }, { remember: 600, uses: '5' }, { remember: 600, uses: null }, { remember: 600, uses: 1.5 }, { remember: true }]) {
+        approver.cards = []
+        approver.answer = c => ({ body: { decision: 'allow', digest: c.digest, ...o } })
+        const path = `/each.example.com/v1/files?name=${encodeURIComponent(JSON.stringify(o)).replaceAll('%', '')}`
+        for (let i = 0; i < 2; i++) check((await A.call('GET', path, { headers: bearer(e) })).status === 200, 'an approved read was refused')
+        check(approver.cards.length === 2, `an answer with ${JSON.stringify(o)} was remembered`)
+      }
       approver.answer = () => ({ status: 408 })
     }],
     ['C12', 'receipts: one per decision, refusals too, numbered, chained under the receipt key, value-free, exportable', async () => {
@@ -453,20 +527,31 @@ export function cases(ctx) {
         ['other digest', c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: 'f'.repeat(64) }) })],
         ['stale', c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, now: Date.now() / 1000 - 600 }) })],
         ['lying unsigned field', c => ({ decision: 'allow', jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, decision: 'deny' }) })],
+        ['another word', c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, decision: 'Allow' }) })],
+        ['no signature and no decision', () => ({ decision: 'timeout' })],
+        ['times as text', c => ({ jws: signJWS({ typ: 'sti-approval+jwt' }, { aud: B.audience, digest: c.digest, decision: 'allow', iat: String(Math.floor(Date.now() / 1000)), exp: String(Math.floor(Date.now() / 1000) + 60), jti: 'text' }, ctx.device.privateKey) })],
       ]) { answer(f); check((await go()).refusal === 'approval-denied', `${what}: accepted`) }
       let saved
       answer(c => { saved = signApproval({ key: ctx.device, audience: B.audience, digest: c.digest }); return { jws: saved } })
       check((await go()).status === 200, 'a signed approval was refused')
       answer(() => ({ jws: saved }))
       check((await go()).refusal === 'approval-denied', 'a replayed approval was accepted')
+      // What a device approved for later goes with the device.
+      const later = () => B.call('GET', '/each.example.com/v1/later', { headers: bearer(e) })
+      answer(c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest, remember: 600 }) }))
+      check((await later()).status === 200, 'a signed approval was refused')
+      answer(() => ({}))
+      check((await later()).status === 200, 'a signed approval to remember was not remembered')
       // A device list from the custodian replaces the keys; an empty list leaves no way to approve.
       const next = newKey()
       const list = (devices, seq, o = {}) => signJWS({ typ: 'sti-devices+jwt' }, { iss: custodian.id, aud: B.audience, iat: Math.floor(Date.now() / 1000), seq, devices, ...o }, (o.signer ?? custodian).privateKey)
       check((await B.statement(list([{ name: 'phone', jwk: next.jwk }], 1))).status === 200, 'a device list was refused')
       answer(c => ({ jws: signApproval({ key: ctx.device, audience: B.audience, digest: c.digest }) }))
       check((await go()).refusal === 'approval-denied', 'a removed device still approved')
+      check((await later()).refusal === 'approval-denied', 'what a removed device approved for later still counted')
       answer(c => ({ jws: signApproval({ key: next, audience: B.audience, digest: c.digest }) }))
       check((await go()).status === 200, 'the new device could not approve')
+      for (const d of [{ jwk: next.jwk }, { name: 'phone', jwk: next.jwk, until: 1 }, { name: 'phone', jwk: next.jwk.x }]) check((await B.statement(list([d], 2))).status === 400, `a device list with a device of ${Object.keys(d).join(' and ')} was taken`)
       check((await B.statement(list([], 1))).status === 400, 'a device list with an old seq was taken')
       check((await B.statement(list([], 5, { signer: newKey() }))).status === 400, 'a device list not from the custodian was taken')
       check((await B.statement(list([], 2))).status === 200, 'an empty device list was refused')
@@ -600,6 +685,13 @@ export function cases(ctx) {
       check((await remote(A, { chain: child, key: sub })).refusal === 'consumer-proof', 'a child of a revoked link still worked')
       check((await remote(A, g)).refusal === 'consumer-proof', 'the revoked link still worked')
       check((await A.statement(rev([], 1))).status === 400, 'a list with a seq already used was taken')
+      // Section 13: a statement that says something the swap point does not know is refused, not taken in part.
+      const more = o => signJWS({ typ: 'sti-revocation+jwt' }, { iss: custodian.id, aud: A.audience, iat: Math.floor(Date.now() / 1000), seq: 50, revoked: [], ...o }, custodian.privateKey)
+      for (const o of [{ until: 1 }, { exp: Math.floor(Date.now() / 1000) + 60 }, { devices: [] }]) check((await A.statement(more(o))).status === 400, `a revocation list with the claim ${Object.keys(o)[0]} was taken`)
+      const wrapped = await A.statement(JSON.stringify({ jws: more({}) }))
+      check(wrapped.status === 400 && wrapped.refusal === 'bad-statement', `a statement wrapped in JSON: got ${wrapped.status} ${wrapped.refusal ?? 'and no STI-Refusal'}`)
+      check((await A.statement(` ${more({})}\n`)).status === 200, 'a statement with white space around it was refused')
+      check((await remote(A, g)).refusal === 'consumer-proof', 'a later list without the link gave it its life back: a list adds to the ones before it')
     }],
     ['C19', 'a handle expires; reading the manifest again gives a working one', async () => {
       const first = await B.handle('PLAIN_KEY')
@@ -716,14 +808,23 @@ export function cases(ctx) {
     }],
     ['C32', 'a credential the upstream mints comes back as [credential]: in a body, streamed, as a cookie or token header; a private key withholds the body', async () => {
       const h = { headers: bearer(await A.handle('GITHUB_TOKEN')) }
-      // all: one of every shape section 7.5 lists, made fresh from the pattern each run.
-      for (const form of ['json', 'stream', 'all', 'all-stream']) {
-        const r = await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
-        const kept = up.minted.filter(t => r.view.includes(t)).length
-        const missed = up.minted.filter(t => r.view.includes(t)).map(t => t.slice(0, 8)).slice(0, 5).join(', ')
-        check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status}): ${missed}`)
-        check(r.text.split('[credential]').length - 1 === up.minted.length, `${form}: the [credential] marks do not match what was minted`)
-      }
+      // all: one of every shape section 7.5 lists, made fresh from the pattern each run; longest: at its greatest length.
+      // The longest ones go through a swap point whose one key is short, as a stream holds back as much as the longest
+      // form of any value: a long value would hide a hold too short for the shapes.
+      const short = await ctx.fresh('SHORT', { keys: [{ name: 'SHORT_KEY', value: 'v_' + randomBytes(5).toString('hex'), locations: ['https://short.example.com'] }] })
+      const sh = { headers: bearer(await short.handle('SHORT_KEY')) }
+      try {
+        for (const form of ['json', 'stream', 'all', 'all-stream', 'longest', 'longest-stream']) {
+          const r = form.startsWith('longest') ? await short.call('POST', `/short.example.com/mint?form=${form}`, sh) : await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
+          const kept = up.minted.filter(t => r.view.includes(t)).length
+          const missed = up.minted.filter(t => r.view.includes(t)).map(t => t.slice(0, 8)).slice(0, 5).join(', ')
+          check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status}): ${missed}`)
+          check(r.text.split('[credential]').length - 1 === up.minted.length, `${form}: the [credential] marks do not match what was minted`)
+          // Nothing of a credential is left beside its mark, not even its last character.
+          const rest = r.text.match(/\[credential\][^"]+"/g) ?? []
+          check(rest.length === 0, `${form}: the end of ${rest.length} credentials came back after the mark (${rest.map(x => x.length - 13).join(', ')} characters)`)
+        }
+      } finally { short.stop() }
       const hd = await A.call('POST', '/api.github.com/repos/kegolk/mint?form=headers', h)
       check(!hd.view.includes(up.minted[0]), 'a cookie or token header came back')
       check(hd.headers.get('x-request-id') === 'kept', 'an ordinary header was dropped')
@@ -1276,6 +1377,148 @@ export function cases(ctx) {
       check(!(await ctx.starts([k])), 'started with always_ask and no approval')
       check(!(await ctx.starts([{ ...k, approval: 'none' }])), 'started with always_ask and approval none')
       check(await ctx.starts([{ ...k, approval: 'writes' }]) && await ctx.starts([{ ...k, approval: 'each' }]), 'always_ask with writes or each did not start')
+    }],
+    // Section 8: a card can be open for minutes. What the custodian or the clock changed in the meantime counts: the
+    // request goes out under the policy in force when it goes out (G10), or not at all.
+    ['C48', 'what changed while an approval card was open counts: a link revoked or run out, a handle rotated or expired, a key expired, the hours over; nothing is sent, the limits get their place back, and the receipt keeps the approval', async () => {
+      const at = (h, o = {}) => ({ value: plant(), locations: [`https://${h}.example.com`], approval: 'each', ...o })
+      // The clock is set to noon tomorrow (UTC), so the hours can end while a card is open.
+      const noon = (Math.floor(Date.now() / 86400_000) + 1) * 86400 + 12 * 3600
+      const L = await ctx.fresh('L', {
+        deviceKeys: [device.jwk], handleTTL: 600,
+        keys: [{ name: 'LATE_KEY', ...at('late') }, { name: 'LATE_ONE', ...at('one', { limits: { quota: 1 } }) }, { name: 'LATE_EXP', ...at('exp', { exp: noon + 300 }) }, { name: 'LATE_HOURS', ...at('hours', { limits: { hours: '09-22', tz: 'Asia/Tokyo' } }) },
+          { name: 'LATE_AWS', ...at('aws', { site: { sigv4: { access_key_id: 'AKIDCONFORMANCE0001', region: 'eu-central-1', service: 'execute-api' } } }) }],
+      })
+      try {
+        let t = noon, seq = 0
+        const clock = async to => { t = to; await L.control('clock', { now: to }) }
+        const tail = () => readFileSync(L.config.receipts.path, 'utf8').trim().split('\n').map(JSON.parse).filter(l => ['forward', 'refuse'].includes(l.decision)).at(-1)
+        // The person says yes after `fn` has run: signed then, on the clock as it is then.
+        const during = fn => { approver.cards = []; approver.answer = async c => { await fn(c); return { body: { jws: signApproval({ key: device, audience: L.audience, digest: c.digest, now: t }) } } } }
+        const grant = (o = {}) => { const k = newKey(); return { key: k, chain: issue({ custodian, audience: L.audience, holder: k.jwk, agent: 'late', details: [{ identifier: 'LATE_KEY', locations: ['https://late.example.com'], ...o.detail }], ttl: o.ttl, now: t }) } }
+        const send = async (name, host, g) => L.call('POST', `/${host}.example.com/pay`, {
+          body: '1', headers: { ...bearer(await L.handle(name)), 'content-type': 'application/json', ...(g ? { 'sti-grant': g.chain, dpop: prove({ key: g.key, method: 'POST', url: `${L.publicURL}/${host}.example.com/pay`, chain: g.chain, body: Buffer.from('1'), contentType: 'application/json', now: t }) } : {}) },
+        })
+        const revoke = jtis => L.statement(signJWS({ typ: 'sti-revocation+jwt' }, { iss: custodian.id, aud: L.audience, iat: Math.floor(t), seq: ++seq, revoked: jtis }, custodian.privateKey))
+        const jti = g => peekJWS(g.chain.split('~').at(-1)).claims.jti
+        const judge = (what, r, code) => {
+          check(r.refusal === code && up.seen.length === 0, `${what} while the card was open: got ${r.status} ${r.refusal ?? ''}, ${up.seen.length} sent (want ${code}, none)`)
+          check(approver.cards.length === 1, `${what}: ${approver.cards.length} cards, not 1`)
+          const l = tail()
+          check(l.decision === 'refuse' && l.code === code && l.approved === approver.cards[0].digest && typeof l.approval === 'string', `${what}: the receipt does not hold the refusal with the approval that was given`)
+        }
+        await clock(noon)
+        // Controls: nothing changed; and a person who takes more than two minutes, whose signature is fresh when it comes.
+        let g = grant()
+        up.clear(); during(() => {})
+        check((await send('LATE_KEY', 'late', g)).status === 200 && up.seen.length === 1, 'an approved request with nothing changed was refused')
+        up.clear(); during(() => clock(noon + 130))
+        const slow = await send('LATE_KEY', 'late', g)
+        check(slow.status === 200 && up.seen.length === 1, `an approval signed 130 seconds after the card opened: got ${slow.status} ${slow.refusal ?? ''}`)
+
+        // A SigV4 signature carries the time it goes out, not the time it was asked for.
+        await clock(noon)
+        const aws = await L.handle('LATE_AWS')
+        up.clear(); during(() => clock(noon + 590))
+        const signed = await L.call('POST', '/aws.example.com/pay', { body: '1', headers: { authorization: `AWS4-HMAC-SHA256 Credential=${aws}/20260101/eu-central-1/execute-api/aws4_request, SignedHeaders=host, Signature=${'0'.repeat(64)}` } })
+        const names = up.seen[0]?.headers ?? [], date = String(names[names.findIndex(h => h.toLowerCase() === 'x-amz-date') + 1] ?? '').replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
+        check(signed.status === 200 && Math.abs(Date.parse(date) / 1000 - (noon + 590)) <= 5, `a SigV4 request approved ten minutes later: got ${signed.status} ${signed.refusal ?? ''}, signed for ${date}`)
+
+        await clock(noon)
+        g = grant()
+        const sub = newKey(), child = { key: sub, chain: derive({ chain: g.chain, holderKey: g.key.privateKey, child: sub.jwk, agent: 'late-sub', details: [{ identifier: 'LATE_KEY', locations: ['https://late.example.com'], actions: ['POST'] }], now: t }) }
+        up.clear(); during(() => revoke([jti(g)]))
+        judge('the parent link was revoked', await send('LATE_KEY', 'late', child), 'consumer-proof')
+        const short = grant({ ttl: 60 })
+        up.clear(); during(() => clock(noon + 61))
+        judge('the grant ran out', await send('LATE_KEY', 'late', short), 'consumer-proof')
+        await clock(noon + 3590)
+        const late = grant({ detail: { limits: { hours: '12-13', tz: 'UTC' } } })
+        up.clear(); during(() => clock(noon + 3601))
+        judge('the hours of the grant ended', await send('LATE_KEY', 'late', late), 'outside-hours')
+        // 22:00 in Tokyo (no summer time) is 13:00 UTC: the hours are read in the key's own time zone here too.
+        await clock(noon + 3590)
+        up.clear(); during(() => clock(noon + 3601))
+        judge('the hours of the key ended', await send('LATE_HOURS', 'hours'), 'outside-hours')
+        await clock(noon + 299)
+        up.clear(); during(() => clock(noon + 301))
+        judge('the key expired', await send('LATE_EXP', 'exp'), 'expired')
+        await clock(noon + 7200)
+        up.clear(); during(() => clock(noon + 7200 + 601))
+        judge('the handle expired', await send('LATE_KEY', 'late'), 'expired')
+        up.clear(); during(() => L.control('rotate', { name: 'LATE_KEY' }))
+        judge('the handle was rotated', await send('LATE_KEY', 'late'), 'unknown-handle')
+        // What was not sent took nothing from the limits: a quota of one still has its one.
+        up.clear(); during(() => L.control('rotate', { name: 'LATE_ONE' }))
+        judge('the handle was rotated', await send('LATE_ONE', 'one'), 'unknown-handle')
+        during(() => {})
+        const one = await send('LATE_ONE', 'one'), two = await send('LATE_ONE', 'one')
+        check(one.status === 200 && two.refusal === 'quota' && up.seen.length === 1, `a quota of one after a request that was not sent: ${one.status} ${one.refusal ?? ''}, then ${two.status} ${two.refusal ?? ''}`)
+      } finally { L.stop(); approver.answer = () => ({ status: 408 }) }
+    }],
+    // Section 9, Restarts: the log is what a swap point remembers by. What it took before it stopped still counts after.
+    ['C49', 'a restart forgets nothing it was told or has used: a revoked link, the device list and each seq, an approval and a proof used once; another custodian\'s statements do not count', async () => {
+      const key = { name: 'KEEP_KEY', value: plant(), locations: ['https://keep.example.com'], approval: 'writes' }
+      const next = newKey(), now = () => Math.floor(Date.now() / 1000)
+      let Q = await ctx.fresh('Q', { keys: [key], deviceKeys: [device.jwk] })
+      const restart = async (o = {}) => { const head = await Q.control('receipts-head'); Q.stop(); Q = await ctx.again({ ...Q, config: { ...Q.config, ...o } }, { head }); check(Q, `did not start again on its own log and head (${ctx.againError})`) }
+      const grant = () => { const k = newKey(); return { key: k, chain: issue({ custodian, audience: Q.audience, holder: k.jwk, agent: 'keep', details: [{ identifier: 'KEEP_KEY', locations: ['https://keep.example.com'] }] }) } }
+      const proofFor = (g, target = '/x') => prove({ key: g.key, method: 'GET', url: `${Q.publicURL}/keep.example.com${target}`, chain: g.chain })
+      const read = async (g, proof = proofFor(g)) => Q.call('GET', '/keep.example.com/x', { headers: { ...bearer(await Q.handle('KEEP_KEY')), 'sti-grant': g.chain, dpop: proof } })
+      const pay = async (body = '1') => Q.call('POST', '/keep.example.com/pay', { headers: bearer(await Q.handle('KEEP_KEY')), body })
+      const by = (k, o = {}) => { approver.answer = c => ({ body: { jws: signApproval({ key: k, audience: Q.audience, digest: c.digest, ...o }) } }) }
+      const say = (typ, claims, signer = custodian) => signJWS({ typ }, { iss: custodian.id, aud: Q.audience, iat: now(), ...claims }, signer.privateKey)
+      const jti = g => peekJWS(g.chain).claims.jti
+      try {
+        const good = grant(), bad = grant()
+        // One proof that sent a request, one spent on a request that was refused (its handle was none).
+        const sent = proofFor(good), spent = proofFor(good)
+        check((await read(good, sent)).status === 200 && (await read(bad)).status === 200, 'a read under a grant was refused before the restart')
+        check((await Q.call('GET', '/keep.example.com/x', { headers: { authorization: `Bearer ${mint('KEEP_KEY')}`, 'sti-grant': good.chain, dpop: spent } })).refusal === 'unknown-handle', 'a handle nobody issued was not refused')
+        const revoked = say('sti-revocation+jwt', { seq: 7, revoked: [jti(bad)] })
+        check((await Q.statement(revoked)).status === 200, 'the revocation list was refused')
+        let saved, denied
+        approver.answer = c => ({ body: { jws: saved = signApproval({ key: device, audience: Q.audience, digest: c.digest }) } })
+        check((await pay()).status === 200, 'an approved write was refused before the restart')
+        // An approval taken for the wrong request is used up too: here the one for a body of 3 answers the card for 2.
+        const other = digestOf({ name: 'KEEP_KEY', consumer: 'local', method: 'POST', origin: 'https://keep.example.com', path: '/pay', body_sha256: sha(Buffer.from('3')) })
+        approver.answer = () => ({ body: { jws: denied = signApproval({ key: device, audience: Q.audience, digest: other }) } })
+        check((await pay('2')).refusal === 'approval-denied', 'an approval for another request counted')
+
+        await restart()
+        check((await read(good)).status === 200, 'a good grant was refused after the restart')
+        up.clear()
+        check((await read(bad)).refusal === 'consumer-proof', 'a revoked grant worked again after a restart')
+        check((await read(good, sent)).refusal === 'consumer-proof', 'a proof that had sent a request was taken again after a restart')
+        check((await read(good, spent)).refusal === 'consumer-proof', 'a proof spent on a refused request was taken again after a restart')
+        approver.answer = () => ({ body: { jws: saved } })
+        check((await pay()).refusal === 'approval-denied', 'a used approval was taken again after a restart')
+        approver.answer = () => ({ body: { jws: denied } })
+        check((await pay('3')).refusal === 'approval-denied', 'an approval used up on another request was taken after a restart')
+        check((await Q.statement(revoked)).status === 400, 'a statement taken before the restart was taken again')
+        check(up.seen.length === 0, `${up.seen.length} requests went out that should not have`)
+        by(device)
+        check((await pay()).status === 200, 'a fresh approval was refused after the restart')
+
+        // The custodian takes the device away; the configuration still names it.
+        const devices = say('sti-devices+jwt', { seq: 1, devices: [{ name: 'phone', jwk: next.jwk }] })
+        check((await Q.statement(devices)).status === 200, 'the device list was refused')
+        await restart()
+        check((await pay()).refusal === 'approval-denied', 'a device the custodian removed could approve again after a restart')
+        by(next)
+        check((await pay()).status === 200, 'the device the custodian added could not approve after a restart')
+        check((await Q.statement(say('sti-devices+jwt', { seq: 1, devices: [{ name: 'mac', jwk: device.jwk }] }))).status === 400, 'a device list with a seq already used was taken after a restart')
+        const kept = readFileSync(Q.config.receipts.path, 'utf8').trim().split('\n').map(JSON.parse).filter(l => l.decision === 'statement').map(l => l.statement)
+        check(kept.length === 2 && kept[0] === revoked && kept[1] === devices, 'the log does not hold each statement as it was signed')
+
+        // Under another custodian none of it counts: neither its grants nor its devices are this one's.
+        const heir = newKey()
+        await restart({ custodian: { id: custodian.id, jwk: heir.jwk } })
+        check((await pay()).refusal === 'approval-denied', 'a device list of the custodian before counted under a new one')
+        by(device)
+        check((await pay()).status === 200, 'the device of the configuration could not approve under a new custodian')
+        check((await Q.statement(say('sti-devices+jwt', { seq: 1, devices: [{ name: 'phone', jwk: next.jwk }] }, heir))).status === 200, 'the new custodian could not start its own seq')
+      } finally { Q?.stop(); approver.answer = () => ({ status: 408 }) }
     }],
   ]
 }

@@ -195,6 +195,41 @@ func TestNULBodyStreams(t *testing.T) {
 	}
 }
 
+// A body that decodes to little, in small pieces: every piece used to decode a
+// window of 1 MiB again, so 6 MiB of %00 in 4 KiB pieces took 8 seconds, and
+// the same size of %20 a tenth of one. Now it is twice the time of %20, and
+// ten times with a letter in front (the window then keeps its full size): the
+// limit is twenty, so a busy machine does not fail it and the old code does.
+func TestEscapedNULBodyInSmallPieces(t *testing.T) {
+	sc := newScrubber([]*Key{{Name: "K", value: secret(randBase62(40))}})
+	run := func(body []byte) time.Duration {
+		st, got, t0 := sc.newStream(), []byte(nil), time.Now()
+		for p := body; ; {
+			n := min(4096, len(p))
+			out, cut := st.feed(p[:n], n == len(p))
+			if cut {
+				t.Fatal("the stream was cut")
+			}
+			got, p = append(got, out...), p[n:]
+			if len(p) == 0 {
+				break
+			}
+		}
+		if !bytes.Equal(got, body) {
+			t.Fatal("the body changed")
+		}
+		return time.Since(t0)
+	}
+	plain := run(bytes.Repeat([]byte("%20"), 2<<20))
+	for _, body := range [][]byte{bytes.Repeat([]byte("%00"), 2<<20), append([]byte("a"), bytes.Repeat([]byte("%00"), 2<<20)...)} {
+		if el := run(body); el > 20*plain+500*time.Millisecond*raceSlowdown {
+			t.Errorf("6 MiB starting %q took %v, the same size of %%20 %v", body[:4], el, plain)
+		} else {
+			t.Logf("6 MiB starting %q took %v, the same size of %%20 %v", body[:4], el, plain)
+		}
+	}
+}
+
 // The window still sees a value spread out by NULs or zero-padded entities
 // across chunks.
 func TestStreamStillCatchesSpreadValues(t *testing.T) {
@@ -427,6 +462,66 @@ func TestReceiptsFromDisk(t *testing.T) {
 	os.Rename(e.sp.cfg.ReceiptsPath, e.sp.cfg.ReceiptsPath+".moved")
 	if resp, _ := e.do(t, "GET", "/g.example.com/v1/x", bearer(e.handle("G_KEY")), nil); refusalOf(resp) != "audit-failed" {
 		t.Fatalf("a moved receipts file: %q", refusalOf(resp))
+	}
+}
+
+// A custodian's statement is a line of the log before it counts (section 5.5):
+// one that cannot be written changes nothing and can be sent again.
+func TestStatementIsWrittenBeforeItCounts(t *testing.T) {
+	e := newEnv(t, okUp(t), gkeys(), nil)
+	holder := custodianKey(t)
+	grant := rootGrant(t, e, holder, grantOpts{})
+	links, err := e.sp.verifyChain(grant, e.sp.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() string {
+		h := bearer(e.handle("G_KEY"))
+		h["STI-Grant"] = grant
+		h["DPoP"] = proof(t, e, holder, "GET", e.sp.cfg.Audience+"/g.example.com/v1/x", "/g.example.com/v1/x", grant, nil, "")
+		resp, _ := e.do(t, "GET", "/g.example.com/v1/x", h, nil)
+		return refusalOf(resp)
+	}
+	st := signJSON(t, e.cust, map[string]any{"typ": "sti-revocation+jwt", "alg": "ES256"},
+		map[string]any{"iss": "https://custodian.example", "aud": e.sp.cfg.Audience, "iat": e.sp.now(), "seq": 1, "revoked": []string{links[0].jti}})
+	send := func() (int, string) {
+		resp, _ := e.do(t, "POST", "/.well-known/stand-in/statements", nil, strings.NewReader(st))
+		return resp.StatusCode, refusalOf(resp)
+	}
+	p := e.sp.cfg.ReceiptsPath
+	os.Rename(p, p+".moved")
+	if c, code := send(); c != 503 || code != "audit-failed" {
+		t.Fatalf("a statement that cannot be written: %d %q, want 503 audit-failed", c, code)
+	}
+	os.Rename(p+".moved", p)
+	if code := read(); code != "" {
+		t.Fatalf("a revocation that was not written down counted: %q", code)
+	}
+	if c, code := send(); c != 200 {
+		t.Fatalf("the same statement, sent again: %d %q", c, code)
+	}
+	if code := read(); code != "consumer-proof" {
+		t.Fatalf("a revoked grant: %q, want consumer-proof", code)
+	}
+	if c, code := send(); c != 400 || code != "bad-statement" {
+		t.Fatalf("a statement taken twice: %d %q, want 400 bad-statement", c, code)
+	}
+}
+
+// A statement waits for the disk on a local swap point too, where a receipt
+// does not: fsync on /dev/null fails, so one is refused and the other is not.
+func TestStatementIsSyncedOnALocalSwapPoint(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("/dev/null refuses fsync on Linux")
+	}
+	e := newEnv(t, okUp(t), gkeys(), map[string]any{"receipts": map[string]any{"path": "/dev/null", "key_hex": strings.Repeat("00", 32)}})
+	if resp, _ := e.do(t, "GET", "/g.example.com/v1/x", bearer(e.handle("G_KEY")), nil); resp.StatusCode != 200 {
+		t.Fatalf("a local request, whose receipt need not wait for the disk: %d %q", resp.StatusCode, refusalOf(resp))
+	}
+	st := signJSON(t, e.cust, map[string]any{"typ": "sti-revocation+jwt", "alg": "ES256"},
+		map[string]any{"iss": "https://custodian.example", "aud": e.sp.cfg.Audience, "iat": e.sp.now(), "seq": 1, "revoked": []string{"x"}})
+	if resp, _ := e.do(t, "POST", "/.well-known/stand-in/statements", nil, strings.NewReader(st)); resp.StatusCode != 503 {
+		t.Fatalf("a statement that did not reach the disk: got %d %q, want 503 audit-failed", resp.StatusCode, refusalOf(resp))
 	}
 }
 

@@ -122,7 +122,9 @@ export class Upstream {
       ]
       // `form` all: one credential of each shape the spec lists (7.5), made here from the pattern, so a shape that
       // one implementation lacks or spells differently shows.
-      if (form === 'all' || form === 'all-stream') this.minted = SHAPES.map(sample)
+      if (form === 'all' || form === 'all-stream') this.minted = SHAPES.map(sh => sample(sh))
+      // `form` longest, longest-stream: the same at each shape's greatest length, the last characters arriving one by one.
+      if (form === 'longest' || form === 'longest-stream') this.minted = SHAPES.map(sh => sample(sh, true))
       if (form === 'headers') {
         const t = run(40)
         this.minted = [t]
@@ -167,6 +169,14 @@ export class Upstream {
       s.writeHead(200, { 'content-type': 'application/json' })
       const text = JSON.stringify({ created: this.minted.map((token, i) => ({ id: i, token })) })
       if (!String(form).endsWith('stream')) return s.end(text)
+      if (form === 'longest-stream') {
+        // A stream that holds back too little lets go of a credential before its last characters have come, and those
+        // then pass as text. So each one stops short of its end by eight characters, which follow one at a time.
+        let at = 0
+        const send = async to => { s.write(text.slice(at, to)); at = to; await new Promise(r => setTimeout(r, 1)) }
+        for (const t of this.minted) { const end = text.indexOf(t, at) + t.length; for (let to = end - 8; to <= end; to++) await send(to) }
+        return s.end(text.slice(at))
+      }
       for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
@@ -215,20 +225,20 @@ export class Upstream {
 // How a careless or hostile API might hand the credential back.
 export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities', 'nul-runs', 'named-entities']
 const padded = (v, d) => [...v].map(c => `&#${String(c.codePointAt(0)).padStart(d, '0')};`).join('')
-// A random string a credential shape (7.5) matches, of its shortest length: literals as they are, the first word of
-// a group, a class's characters at random. Only the pattern syntax SHAPES uses.
-export function sample(pattern) {
+// A random string a credential shape (7.5) matches, of its shortest length or its longest: literals as they are, any
+// word of a group (the longest one), a class's characters at random. Only the pattern syntax SHAPES uses.
+export function sample(pattern, longest = false) {
   let out = '', i = 0
   const pick = cs => cs[randomBytes(1)[0] % cs.length]
   const klass = body => { const cs = []; for (let j = 0; j < body.length; j++) { if (body[j + 1] === '-' && j + 2 < body.length) { for (let c = body.charCodeAt(j); c <= body.charCodeAt(j + 2); c++) cs.push(String.fromCharCode(c)); j += 2 } else cs.push(body[j]) } return cs }
   while (i < pattern.length) {
     let atom
     if (pattern[i] === '\\') { atom = [pattern[i + 1]]; i += 2 }
-    else if (pattern.startsWith('(?:', i)) { const e = pattern.indexOf(')', i); atom = [pick(pattern.slice(i + 3, e).split('|'))]; i = e + 1 }
+    else if (pattern.startsWith('(?:', i)) { const e = pattern.indexOf(')', i); const words = pattern.slice(i + 3, e).split('|'); atom = [longest ? words.reduce((a, b) => b.length > a.length ? b : a) : pick(words)]; i = e + 1 }
     else if (pattern[i] === '[') { const e = pattern.indexOf(']', i + 1); atom = klass(pattern.slice(i + 1, e)); i = e + 1 }
     else { atom = [pattern[i]]; i++ }
-    const q = pattern.slice(i).match(/^\{(\d+)(?:,\d+)?\}/)
-    const n = q ? Number(q[1]) : 1
+    const q = pattern.slice(i).match(/^\{(\d+)(?:,(\d+))?\}/)
+    const n = q ? Number((longest && q[2]) || q[1]) : 1
     if (q) i += q[0].length
     for (let k = 0; k < n; k++) out += pick(atom)
   }
@@ -276,7 +286,7 @@ export class Approver {
     this.cards.push(card)
     const a = await this.answer(card)
     s.writeHead(a.status ?? 200, { 'content-type': 'application/json' })
-    s.end(JSON.stringify(a.body ?? {}))
+    s.end(a.raw ?? JSON.stringify(a.body ?? {}))
   }
 }
 

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type dec struct {
@@ -27,11 +29,14 @@ type dec struct {
 	qEnd        int
 	approved    string
 	approval    string
+	proof       string   // the mark of the DPoP proof taken (section 9)
 	pass        string   // section 8.2: the pass that gave the approval
 	charged     []charge // what step 8 took, given back when the request is not sent
 	chargeMs    int64
 	rn          int64 // the forward receipt's n, for the notice line after the response
 	atMs        int64 // when the decision was taken: a SigV4 signature's date
+	rec         *handleRec
+	hours       []*Detail // the key's policy and the details that limit the hours
 }
 
 type charge struct {
@@ -88,7 +93,7 @@ func wantsUpgrade(req *Request) bool {
 
 func (d *dec) receipt() *rcpt {
 	r := &rcpt{method: d.method, host: d.host, path: d.rest, consumer: d.consumer, bodySHA: d.bodySHA,
-		approved: d.approved, approval: d.approval, pass: d.pass, bodyHandles: d.bodyHandles}
+		approved: d.approved, approval: d.approval, proof: d.proof, pass: d.pass, bodyHandles: d.bodyHandles}
 	if d.key != nil {
 		r.name = d.key.Name
 	}
@@ -216,47 +221,103 @@ func fullyDecode(s string, plus bool) string {
 	return s
 }
 
+// overrides are the fields a server is known to take a method from: _method
+// (Rack, Laravel, Symfony), _HttpMethod (Salesforce), $httpMethod and
+// $httpHeaders (Google's Closure RPC client), and the header names some servers
+// read as a field too (ASP.NET MVC and Catalyst write a hidden field).
+var overrides = map[string]bool{"_method": true, "_httpmethod": true, "$httpmethod": true, "$httpheaders": true,
+	"x-http-method-override": true, "x-http-method": true, "x-method-override": true, "x-tunneled-method": true}
+
+const longestOverride = len("x-http-method-override")
+
 // phpName reads a field name the way PHP does (section 7.4 step 7).
-func phpName(n string, decode bool) string {
-	if decode {
-		n = fullyDecode(n, true)
-	}
-	n = strings.TrimLeft(n, " ")
+func phpName(n string) string {
+	n = strings.TrimLeftFunc(n, isWS)
 	if i := strings.IndexByte(n, '['); i >= 0 && strings.IndexByte(n[i:], ']') >= 0 {
 		n = n[:i]
 	}
-	return strings.ToLower(phpMangle.Replace(n))
+	// A space at the end reads as '_', any other white space there is dropped.
+	n = strings.TrimRightFunc(n, func(r rune) bool { return r != ' ' && isWS(r) })
+	if len(n) > longestOverride {
+		return "" // none of the names on the list
+	}
+	return asciiLower(phpMangle.Replace(n))
 }
+
+// readsAs says whether hit takes a name as PHP reads it. PHP ends a name at a
+// NUL (_method%00x is _method) and other readers drop the NUL: both count.
+func readsAs(n string, hit func(string) bool) bool {
+	if hit(phpName(n)) {
+		return true
+	}
+	i := strings.IndexByte(n, 0)
+	return i >= 0 && (hit(phpName(n[:i])) || hit(phpName(strings.ReplaceAll(n, "\x00", ""))))
+}
+
+// isOverride: a field name, percent-decoded until nothing changes and at most
+// four times (an upstream behind a proxy may decode a name encoded twice).
+func isOverride(n string) bool {
+	return readsAs(fullyDecode(n, true), func(s string) bool { return overrides[s] })
+}
+
+func isMethodKey(k string) bool {
+	return readsAs(k, func(s string) bool { return s == "_method" })
+}
+
+// isWS is white space in the override checks, one set in both
+// implementations: Go's unicode.IsSpace and JavaScript's \s together (IsSpace
+// has U+0085, \s has U+FEFF). wsClass is the same set for a regexp.
+func isWS(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }
+
+const wsClass = `\t\n\v\f\r \x{0085}\x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}`
 
 var phpMangle = strings.NewReplacer(" ", "_", ".", "_", "[", "_")
 
+// formHasMethod reads the names of a query or a form body: after one leading
+// '?', split at '&' and at ';', which HTML 4.01 told servers to take as well
+// and some still do.
 func formHasMethod(s string) bool {
-	for _, p := range strings.Split(s, "&") {
+	s = strings.TrimPrefix(s, "?")
+	for len(s) > 0 {
+		p := s
+		if i := strings.IndexAny(s, "&;"); i >= 0 {
+			p, s = s[:i], s[i+1:]
+		} else {
+			s = ""
+		}
 		name, _, _ := strings.Cut(p, "=")
-		if phpName(name, true) == "_method" {
+		if isOverride(name) {
 			return true
 		}
 	}
 	return false
 }
 
-var multipartNameRe = regexp.MustCompile(`(?i)name\s*=\s*(?:"([^"]*)"|([^;\s]+))`)
+const (
+	wsRun     = `[` + wsClass + `]*`
+	nameValue = wsRun + `=` + wsRun + `(?:"([^"]*)"|([^;` + wsClass + `]+))`
+)
 
 // An RFC 2231 name: name*=charset'lang'%XX..., which Go's mime package
 // decodes; and a continuation (name*0=), which no check here reassembles, so
 // it counts as an override outright.
 var (
-	multipartExtRe  = regexp.MustCompile(`(?i)name\s*\*\s*=\s*(?:"([^"]*)"|([^;\s]+))`)
-	multipartContRe = regexp.MustCompile(`(?i)name\s*\*\s*[0-9]`)
+	multipartNameRe = regexp.MustCompile(`(?i)name` + nameValue)
+	multipartExtRe  = regexp.MustCompile(`(?i)name` + wsRun + `\*` + nameValue)
+	multipartContRe = regexp.MustCompile(`(?i)name` + wsRun + `\*` + wsRun + `[0-9]+` + wsRun + `\*?` + wsRun + `=`)
+	nameStarRe      = regexp.MustCompile(`(?i)name` + wsRun + `\*`)
+	// A "_method" key and a colon anywhere: what a JSON key looks like to a
+	// reader that does not stop at the first error.
+	methodKeyRe = regexp.MustCompile(`(?i)"_method"` + wsRun + `:`)
+	backslashRe = regexp.MustCompile(`(?s)\\(.)`)
 )
 
 func multipartHasMethod(b []byte) bool {
 	for _, m := range multipartNameRe.FindAllSubmatch(b, -1) {
-		n := string(m[1])
-		if n == "" {
-			n = string(m[2])
-		}
-		if phpName(n, true) == "_method" {
+		n := string(m[1]) + string(m[2])
+		// As it stands, and with its backslashes dropped, which is how Rack
+		// unquotes it.
+		if isOverride(n) || strings.IndexByte(n, '\\') >= 0 && isOverride(backslashRe.ReplaceAllString(n, "$1")) {
 			return true
 		}
 	}
@@ -267,43 +328,48 @@ func multipartHasMethod(b []byte) bool {
 		return true
 	}
 	for _, m := range multipartExtRe.FindAllSubmatch(b, -1) {
-		n := string(m[1])
-		if n == "" {
-			n = string(m[2])
-		}
+		n := string(m[1]) + string(m[2])
 		if parts := strings.SplitN(n, "'", 3); len(parts) == 3 {
 			n = parts[2]
 		}
-		if phpName(n, true) == "_method" {
+		if !decodesUTF8(n) || isOverride(n) {
 			return true
 		}
 	}
 	return false
 }
 
+// decodesUTF8 says whether every % in s starts an escape and s decodes to
+// UTF-8. A name that does not is refused: a lenient reader could take it.
+func decodesUTF8(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+2 >= len(s) {
+			return false
+		}
+		_, ok1 := unhex(s[i+1])
+		_, ok2 := unhex(s[i+2])
+		if !ok1 || !ok2 {
+			return false
+		}
+		i += 2
+	}
+	return utf8.ValidString(percentDecode(s, false))
+}
+
 // hasNameStar says whether b holds "name", in any case, then white space and
 // '*': the start of an RFC 2231 parameter, which may split "method" in pieces.
 func hasNameStar(b []byte) bool {
-	for i := 0; i+4 < len(b); i++ {
-		if b[i]|0x20 != 'n' || b[i+1]|0x20 != 'a' || b[i+2]|0x20 != 'm' || b[i+3]|0x20 != 'e' {
-			continue
-		}
-		j := i + 4
-		for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
-			j++
-		}
-		if j < len(b) && b[j] == '*' {
-			return true
-		}
-	}
-	return false
+	return containsFold(b, "name") && nameStarRe.Match(b)
 }
 
 func jsonHasMethod(v any) bool {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, x := range t {
-			if phpName(k, false) == "_method" || jsonHasMethod(x) {
+			if isMethodKey(k) || jsonHasMethod(x) {
 				return true
 			}
 		}
@@ -369,27 +435,30 @@ func jsonTooDeep(b []byte) bool {
 	return false
 }
 
-// mayHoldMethod is a prefilter: a body can only name _method in a way the
-// checks read if it holds "method" in some case, an escape (%, \) or NUL
-// that could spell it, or an RFC 2231 name*, whose pieces could.
+// mayHoldMethod is a prefilter, read on the body with NUL bytes removed: a
+// body can only name _method in a way the checks read if it holds "method" in
+// some case, an escape (%, \) that could spell it, or an RFC 2231 name*, whose
+// pieces could. A body with a NUL in it always goes through the checks.
 func mayHoldMethod(b []byte) bool {
-	return bytes.IndexByte(b, '%') >= 0 || bytes.IndexByte(b, '\\') >= 0 || bytes.IndexByte(b, 0) >= 0 ||
-		containsFold(b, "method") || hasNameStar(b)
+	return bytes.IndexByte(b, '%') >= 0 || bytes.IndexByte(b, '\\') >= 0 ||
+		containsFold(b, "method") || containsFold(b, "httpheaders") || hasNameStar(b)
 }
 
-// bodyHasMethod runs the step 7 body checks on one reading of the body. A
-// body that looks like JSON and nests deeper than 64 levels counts as an
-// override; so does one that does not parse while it is, or may be, sent as
-// JSON, since a lenient parser upstream could read a _method key in it.
-func bodyHasMethod(b []byte, jsonType bool) bool {
+// bodyHasMethod runs the step 7 body checks on one reading of the body; may
+// is the prefilter's answer for the whole body. A body that looks like JSON
+// and nests deeper than 64 levels counts as an override; so does one that
+// looks like JSON and does not parse while it is sent as JSON (jsonType),
+// since a lenient parser upstream (Jackson stops after the first value) could
+// read a _method key in it.
+func bodyHasMethod(b []byte, may, jsonType bool) bool {
 	isJSON := looksJSON(b)
 	if isJSON && jsonTooDeep(b) {
 		return true
 	}
-	if !mayHoldMethod(b) {
+	if !may {
 		return false
 	}
-	if formHasMethod(string(b)) || multipartHasMethod(b) {
+	if formHasMethod(string(b)) || multipartHasMethod(b) || methodKeyRe.Match(b) {
 		return true
 	}
 	if isJSON {
@@ -431,13 +500,24 @@ func methodOverride(req *Request, query string) bool {
 	if len(req.Body) == 0 {
 		return false
 	}
+	// Read as UTF-8: a byte that is not part of a character stands for U+FFFD, so
+	// it cannot join an escape beside it.
+	body := req.Body
+	if !utf8.Valid(body) {
+		body = bytes.ToValidUTF8(body, []byte("\ufffd"))
+	}
+	bare := stripNUL(body)
+	nul := len(bare) != len(body)
+	may := nul || mayHoldMethod(bare)
+	// Sent as JSON: no Content-Type, an empty one, or one with json in it in
+	// any case (LiteLLM GHSA-6g5v-v6mm-qqfv skipped its checks for a type in
+	// capitals).
 	ct, _ := req.get("Content-Type")
-	ct = strings.ToLower(ct)
-	jsonType := ct == "" || strings.Contains(ct, "json")
-	if bodyHasMethod(req.Body, jsonType) {
+	jsonType := ct == "" || containsFold(ct, "json")
+	if bodyHasMethod(body, may, jsonType) {
 		return true
 	}
-	if bytes.IndexByte(req.Body, 0) >= 0 && bodyHasMethod(stripNUL(req.Body), jsonType) {
+	if nul && bodyHasMethod(bare, may, jsonType) {
 		return true
 	}
 	return false
@@ -631,7 +711,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	// 4. Remote: the signatures first, without the lock.
 	grant, ng := req.get("STI-Grant")
-	var proofJTI string
+	var proofMark string
 	if ng > 0 || sp.cfg.Relay {
 		d.remote = true
 		d.consumer = "remote"
@@ -656,7 +736,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 			rqh:    sha256b64u([]byte(jsArray(req.Method, sp.cfg.publicPath+"/"+h+rest, d.bodySHA, latin1(fieldText(ct))))),
 		}
 		leaf := links[len(links)-1]
-		if proofJTI, err = checkProof(in, leaf, now); err != nil {
+		if proofMark, err = checkProof(in, leaf, now); err != nil {
 			debugf("proof: %v", err)
 			return 0, refuse("consumer-proof", "the DPoP proof does not verify")
 		}
@@ -676,9 +756,10 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 				return 0, refuse("consumer-proof", "the grant holds a revoked link")
 			}
 		}
-		if !sp.proofs.use(proofJTI, now) {
+		if !sp.proofs.use(proofMark, now) {
 			return 0, refuse("consumer-proof", "the DPoP proof was used before")
 		}
+		d.proof = proofMark
 		leaf := d.links[len(d.links)-1]
 		d.consumer = "grant:" + leaf.sub + ":" + leaf.jti
 	}
@@ -696,6 +777,7 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	}
 	k := rec.key
 	d.key = k
+	d.rec = rec
 	if rec.exp > 0 && nowMs >= rec.exp {
 		return 0, refuse("expired", "the handle expired; read the manifest again")
 	}
@@ -847,12 +929,11 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 	// across a DST change, a skipped hour never matches, a repeated one twice.
 	at := time.UnixMilli(nowMs)
 	for _, e := range ents {
-		hour := at.Local().Hour()
-		if e.d.loc != nil {
-			hour = at.In(e.d.loc).Hour()
-		}
-		if e.d.Hours != "" && !inHours(hour, e.d.hs, e.d.he) {
-			return 0, refuse("outside-hours", "outside the hours the key or grant allows")
+		if e.d.Hours != "" {
+			d.hours = append(d.hours, e.d)
+			if !e.d.openAt(at) {
+				return 0, refuse("outside-hours", "outside the hours the key or grant allows")
+			}
 		}
 		if e.d.PerMinute >= 0 {
 			b := sp.budget(e.id, e.exp)
@@ -893,6 +974,52 @@ func (sp *SwapPoint) decide(d *dec) (int, *refusal) {
 		return mode, nil
 	}
 	return 0, nil
+}
+
+// openAt says whether the hours a detail names hold at a time.
+func (d *Detail) openAt(at time.Time) bool {
+	hour := at.Local().Hour()
+	if d.loc != nil {
+		hour = at.In(d.loc).Hour()
+	}
+	return inHours(hour, d.hs, d.he)
+}
+
+// changed looks again, once the answer to a card is in and before the receipt,
+// at what can change while a card is open (section 8): the request goes out
+// under what is in force then (G10). The proof was fresh and used when the
+// request came, and the limits have counted it, so neither is asked twice.
+func (sp *SwapPoint) changed(d *dec) *refusal {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	nowMs := sp.nowMs()
+	now := floorDiv(nowMs, 1000)
+	for _, l := range d.links {
+		if sp.revoked[l.jti] {
+			return refuse("consumer-proof", "the grant was revoked while the card was open")
+		}
+	}
+	for _, l := range d.links {
+		if l.exp <= now {
+			return refuse("consumer-proof", "the grant ran out while the card was open")
+		}
+	}
+	if d.rec.exp > 0 && nowMs >= d.rec.exp {
+		return refuse("expired", "the handle expired while the card was open; read the manifest again")
+	}
+	if d.rec.rotated {
+		return refuse("unknown-handle", "the handle was rotated while the card was open")
+	}
+	if d.key.HasExp && now >= d.key.Exp {
+		return refuse("expired", "the key expired while the card was open")
+	}
+	for _, det := range d.hours {
+		if !det.openAt(time.UnixMilli(nowMs)) {
+			return refuse("outside-hours", "outside the hours the key or grant allows")
+		}
+	}
+	d.atMs = nowMs
+	return nil
 }
 
 // refund gives back what step 8 took from a request that is not sent: not
@@ -953,7 +1080,10 @@ func (sp *SwapPoint) route(req *Request, bw *bufio.Writer) bool {
 	d := &dec{req: req, method: req.Method, bodySHA: sha256hex(req.Body)}
 	mode, ref := sp.decide(d)
 	if ref == nil && mode > 0 {
-		if ref = sp.approve(d); ref != nil {
+		if ref = sp.approve(d); ref == nil {
+			ref = sp.changed(d)
+		}
+		if ref != nil {
 			sp.refund(d)
 		}
 	}

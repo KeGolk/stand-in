@@ -11,6 +11,7 @@
 //   {"op":"listed","name":PROGRAM,"args":[...]}    true when the run binding refuses those arguments (7.8)
 //   {"op":"basic","value":B64}                      what a Basic header value decodes to (B64), or null (7.4 step 3)
 //   {"op":"gunzip","codings":[B64...],"body":B64,"max":N}   the body as it decompresses (B64), or null
+//   {"op":"override","type":STRING|null,"query":B64,"body":B64}   true when step 7 of 7.4 reads a method override in it
 import { createInterface } from 'node:readline'
 import { isUtf8 } from 'node:buffer'
 import { denied } from '../poc/grant.mjs'
@@ -19,7 +20,7 @@ import { FieldCut } from '../poc/scrub.mjs'
 import { canonicalTarget } from '../poc/sigv4.mjs'
 import { tokenURLOK, tokenOf } from '../poc/mint.mjs'
 import { listedRefusal } from '../poc/runner.mjs'
-import { basicCredential, gunzipped } from '../poc/gate.mjs'
+import { basicCredential, gunzipped, overridesMethod } from '../poc/gate.mjs'
 
 const str = b => Buffer.from(b, 'base64').toString('latin1')
 const ops = {
@@ -35,6 +36,7 @@ const ops = {
   canonical: q => canonicalTarget(str(q.target)),
   basic: q => { const c = basicCredential(str(q.value)); return c === null ? null : Buffer.from(c, 'latin1').toString('base64') },
   gunzip: q => { const b = gunzipped(q.codings.map(c => ['Content-Encoding', str(c)]), Buffer.from(q.body, 'base64'), q.max); return b === null ? null : b.toString('base64') },
+  override: q => overridesMethod(q.type === null ? [] : [['Content-Type', q.type]], '/x' + (q.query ? '?' + str(q.query) : ''), Buffer.from(q.body, 'base64')),
   tokenurl: q => tokenURLOK(q.url),
   listed: q => listedRefusal(q.name, q.args, '/nonexistent') !== null,
   tokenof: q => {

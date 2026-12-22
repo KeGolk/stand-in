@@ -428,3 +428,18 @@ test('D15 a GitHub token\'s expires_at is RFC 3339 or the answer gives no token 
   for (const at of ['2026-10-29', '2026-10-29T0:00:00Z', '2026-10-29 12:00:00Z', 'Oct 29 2026', '2026-10-29T12:00Z', '2026-10-29t12:00:00z', '+002026-10-29T12:00:00Z'])
     truthy(tokenOf(m, { token: 'ghs_1', expires_at: at }, now) === null, `read ${at}`)
 })
+
+test('D16 no header or body holds the process: a long run of white space is read once, not again from every character', async () => {
+  const { overridesMethod, normalizeHost } = await import('../gate.mjs'), { fieldText } = await import('../dpop.mjs')
+  const took = f => { const t = performance.now(); f(); return performance.now() - t }
+  const sp = ' '.repeat(200000), tab = '\t'.repeat(200000)
+  const text = body => overridesMethod([['content-type', 'text/plain']], '/x', Buffer.from(body))
+  for (const [what, f] of Object.entries({
+    'name* and spaces': () => assert.equal(text('name*' + sp), false),
+    'name*1 and spaces': () => assert.equal(text('name*1' + sp + '*' + sp), false),
+    'a name with tabs inside': () => assert.equal(text('method' + tab + 'x=1'), false),
+    'a quoted name with tabs inside': () => assert.equal(text('name="_method' + tab + 'x"'), false),
+    'a header value with spaces inside': () => assert.equal(fieldText('A' + sp + 'B'), 'a' + sp + 'b'),
+    'a host with dots inside': () => assert.equal(normalizeHost('x' + '.'.repeat(200000) + 'x'), null),
+  })) { const ms = took(f); assert.ok(ms < 1500, `${what}: ${ms.toFixed(0)} ms`) }
+})

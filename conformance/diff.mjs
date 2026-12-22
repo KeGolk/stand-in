@@ -33,10 +33,34 @@ const approver = await new Approver().start()
 const custodian = { id: 'https://custodian.example', ...newKey() }
 // One answer per card, the same for both: drawn from what the card says, with handles (which differ between the
 // sides, and sit in the path of a query-site key) taken out. The digest itself is echoed, so a side that computes
-// it wrongly refuses its own approval.
-approver.answer = c => {
+// it wrongly refuses its own approval. Half the answers are plain; the rest are odd in one way or two: another word
+// than allow or deny, members of the wrong type, a pass, text that is not quite JSON, another status, or an answer
+// that comes after the clock has moved past what the request rested on (section 8).
+const ODD = {
+  decision: ['Allow', '', null, true, ['allow'], { allow: true }, 'timeout', undefined],
+  digest: ['f'.repeat(64), '', null, 7, undefined, d => d.toUpperCase(), d => ` ${d}`, d => [d]],
+  remember: [600, '600', 0, -1, 1.5, 1e9, 1e300, null, true, [600], 1],
+  uses: [2, '2', 0, 1, -1, 1.5, 1e9, null, true],
+  pass: ['3f9c0a7e51d2b864', '3F9C0A7E51D2B864', '3f9c0a7e51d2b86', '3f9c0a7e51d2b864\n', 7, null],
+  jws: ['x', 'a.b.c', null, 7],
+}
+const TEXT = [t => t + ' ', t => ' ' + t, t => '\ufeff' + t, t => t + '{}', t => `[${t}]`, t => t.slice(0, -1), () => '', () => 'null', () => '"allow"', t => t.replace('{', '{"decision":"deny",'), t => t.replace('{', '{"digest":"x",'), t => t.replace(/}$/, ',"more":{"a":[1,2]}}')]
+let asked = null   // where the request in flight went, so the answer can move that side's clock
+approver.answer = async c => {
   const said = JSON.stringify([c?.name, c?.consumer, c?.method, c?.origin, String(c?.path).replace(/sti1_[A-Za-z0-9_]+/g, 'H')])
-  return { body: { decision: createHash('sha256').update(said).digest()[0] % 2 ? 'deny' : 'allow', digest: c?.digest } }
+  const d = createHash('sha256').update(said).digest()
+  const body = { decision: d[0] % 2 ? 'deny' : 'allow', digest: c?.digest }
+  if (d[1] % 2) return { body }
+  if (d[0] % 4 === 3) body.decision = 'allow'
+  let raw = null, status = 200
+  for (const x of [d[2], d[3]]) {
+    const which = Object.keys(ODD)[x % 9], pick = d[4 + (x % 8)]
+    if (which) { const v = ODD[which][pick % ODD[which].length]; body[which] = typeof v === 'function' ? v(String(c?.digest)) : v }
+    else if (x % 9 === 6) raw = TEXT[pick % TEXT.length]
+    else if (x % 9 === 7) status = [201, 204, 302, 400, 500][pick % 5]
+    else await clock(asked.base, asked.tick + [61, 901, 3601, 8 * 3600, 86401][pick % 5])
+  }
+  return { status, body, raw: raw?.(JSON.stringify(body)) }
 }
 
 // Minted sites are left out: each implementation mints its own token, so their upstream bytes always differ.
@@ -157,15 +181,23 @@ const cleanTargets = ['/user', '/repos/kegolk/x', '/v1/items', '/v1/models', '/v
   '/v1/fields?form=fixed', '/v1/fields?form=fixed-stream', '/v1/tokens', '/accounts/a/keys', '/v1/tokens-list',
   ...['gzip', 'deflate', 'zstd', 'br', 'gzip-twice', 'two-headers', 'gzip-nbsp'].map(f => `/v1/coded?form=${f}`)]
 function generate() {
-  const name = pick(names), clean = rnd() < 0.5, near = rnd() < 0.6
+  // One in five goes to a key that asks, at one of a few hundred targets, so many odd answers are drawn and a
+  // remembered read is asked for again.
+  const card = rnd() < 0.2, name = card ? pick(['WRITE_KEY', 'EACH_KEY', 'EACH_KEY', 'ALWAYS_KEY']) : pick(names), clean = card || rnd() < 0.5, near = rnd() < 0.6
   const host = clean || (near && rnd() < 0.7) ? hostsOf[name] : pick(trickyHosts(near ? hostsOf[name] : hostsOf[pick(names)]))
-  const target = clean ? pick(cleanTargets) : pick(targets), method = clean ? pick(['GET', 'GET', 'POST', 'PUT', 'DELETE']) : pick(methods)
+  const target = card ? `/v1/items/${Math.floor(rnd() * 300)}` : clean ? pick(cleanTargets) : pick(targets), method = clean ? pick(['GET', 'GET', 'POST', 'PUT', 'DELETE']) : pick(methods)
   const where = clean ? 'site' : pick(['site', 'site', 'site', 'lower', 'other', 'twice', 'query', 'body', 'two-keys', 'bad-check', 'none', 'space', 'basic-other'])
   const ov = !clean && rnd() < 0.12 ? [pick(overrides), pick(['DELETE', 'delete', 'GET', 'PUT', ' DELETE'])] : null
-  const bodyKind = clean ? (['GET', 'HEAD'].includes(method) ? 'none' : pick(['none', 'json'])) : pick(['none', 'none', 'none', 'json', 'json-method', 'form-method', 'multipart-method', 'bad-json', 'rfc2231', 'text', 'gzip-json', 'gzip-method', 'gzip-handle', 'gzip-two', 'gzip-zeros', 'gzip-name', 'gzip-twice'])
+  const bodyKind = clean ? (['GET', 'HEAD'].includes(method) ? 'none' : pick(['none', 'json'])) : pick(['none', 'none', 'none', 'json', 'json-method', 'form-method', 'multipart-method', 'bad-json', 'rfc2231', 'text', 'gzip-json', 'gzip-method', 'gzip-handle', 'gzip-two', 'gzip-zeros', 'gzip-name', 'gzip-twice', 'odd-method'])
   const second = pick(names)
   // Drawn here, once, so both sides get the same request.
   const basicAt = [pick(['x-token', 'Proxy-Authorization', 'authorization']), pick(['Basic ', 'basic  ', 'BASIC\t']), pick(['x-access-token', 'u', ''])]
+  // Bodies the two swap points once read differently (SPEC 16.15, 2026-12-21): trailing data after JSON, escapes, deep
+  // nesting, NUL bytes and white space outside ASCII, each under a type picked at random.
+  const oddBody = pick(['{"_method":"DELETE"} x', '{"_meth\\u006fd":"DELETE"} x', 'x "_method"\u00a0: 1', '['.repeat(65) + ']'.repeat(65),
+    '{"a":"me\u0000thod"}', '{\u0000"a":1}', 'a=1&name\u000b*0=x', '[note] the method is fine', '\ufeff{"_method":1', 'use the name *3 times',
+    '--b\r\ncontent-disposition: form-data; name="_method\u0085"\r\n\r\nDELETE\r\n--b--\r\n'])
+  const oddType = pick(['application/json', 'Application/JSON', 'text/plain', '', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=b'])
   const coding = pick(['gzip', 'gzip', ' GZIP', 'x-gzip', 'gzip\xa0'])
   // Headers Connection names are dropped before the decision (16.15): a handle's header, the site's, or another.
   const named = pick([null, null, null, null, 'x-token', 'authorization', 'x-api-key, keep-alive', 'x-second'])
@@ -198,6 +230,7 @@ function generate() {
     if (bodyKind === 'rfc2231') { body = Buffer.from("--b\r\ncontent-disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nDELETE\r\n--b--\r\n"); type = 'multipart/form-data; boundary=b' }
     if (bodyKind === 'bad-json') { body = Buffer.from('{"_method":'); type = 'application/json' }
     if (bodyKind === 'text') { body = Buffer.from('_method=DELETE'); type = 'text/plain' }
+    if (bodyKind === 'odd-method') [body, type] = [Buffer.from(oddBody), oddType]
     // gzip bodies: a Basic site reads one plain gzip member as it decompresses; anything else is encoded-body.
     const gz = x => gzipSync(Buffer.from(x))
     if (bodyKind === 'gzip-json') { body = gz('{"a":1}'); type = 'application/json' }
@@ -259,7 +292,7 @@ function newReceipts(side) {
   const size = fstatSync(receiptFds[side]).size, b = Buffer.alloc(size - receiptAt[side])
   readSync(receiptFds[side], b, 0, b.length, receiptAt[side])
   receiptAt[side] = size
-  return b.toString('utf8').split('\n').filter(Boolean).map(l => { const r = JSON.parse(l); return [r.method, r.host, String(r.path).replace(/sti1_[A-Za-z0-9_]+/g, 'H').replace(/a{50,}/g, m => `a*${m.length}`), r.consumer, r.name, r.decision, r.code].join(' ') })
+  return b.toString('utf8').split('\n').filter(Boolean).map(l => { const r = JSON.parse(l); return [r.method, r.host, String(r.path).replace(/sti1_[A-Za-z0-9_]+/g, 'H').replace(/a{50,}/g, m => `a*${m.length}`), r.consumer, r.name, r.decision, r.code, r.approved && 'approved', r.approval && 'signed', r.pass, r.proof && 'proof'].join(' ') })
 }
 const groups = new Map(), views = [], outcomes = new Map()
 let same = 0, forwarded = 0, httpLayer = 0
@@ -271,6 +304,7 @@ for (let i = 0; i < N; i++) {
     const { head, body, label, httpLayer } = g(side)
     approver.cards = []
     await clock(base, tick)
+    asked = { base, tick }
     const r = await send(base, head, body)
     views.push(r.text)
     const unhandle = x => x.replace(/sti1_[A-Za-z0-9_]+/g, 'H')

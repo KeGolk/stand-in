@@ -25,7 +25,15 @@ function sameHtu(claim, mine) {
 // A header value as every implementation reads it (section 5): its bytes as Latin-1, spaces and tabs removed at each
 // end, A to Z folded. Not String.trim or toLowerCase: they also take a no-break space and fold Latin-1 capitals,
 // which a byte-wise reader does not, so a proof or a check would read one value two ways.
-export const fieldText = v => String(v).replace(/^[ \t]+|[ \t]+$/g, '').replace(/[A-Z]+/g, c => c.toLowerCase())
+export const fieldText = v => trimEnds(String(v), c => c === ' ' || c === '\t').replace(/[A-Z]+/g, c => c.toLowerCase())
+// Drops characters from both ends, or from the end only. By hand: a regular expression for the end of a string
+// (`/ +$/`) goes over a long run in the middle again and again, and 4 KB of one held this process for seconds (16.15).
+export function trimEnds(s, drop, { start = true } = {}) {
+  let a = 0, b = s.length
+  if (start) while (a < b && drop(s[a])) a++
+  while (b > a && drop(s[b - 1])) b--
+  return s.slice(a, b)
+}
 
 export function requestHash(method, url, body = Buffer.alloc(0), contentType = '') {
   const u = new URL(url)
@@ -36,12 +44,17 @@ export function prove({ key, method, url, chain, body, contentType = '', now = D
   return signJWS({ typ: 'dpop+jwt', jwk: key.jwk }, { htm: method.toUpperCase(), htu: htu(url), rqh: requestHash(method, url, body, contentType), iat: Math.floor(now), jti: randomUUID(), ath: sha256u(chain) }, key.privateKey)
 }
 
+// Proofs are remembered by the mark a receipt holds (section 9): base64url SHA-256 of the `jti`, which the consumer
+// chose and which may be anything up to 128 characters.
 export class ProofChecker {
   #seen = new Map()
   constructor({ window = 60, remember = 300 } = {}) { this.window = window; this.remember = remember }
   get size() { return this.#seen.size }
 
-  // Throws the reason unless the proof is fresh, unused, for this request, and signed by `holder`.
+  // A proof a receipt from before the start names, taken at `at` (seconds): it is used up here too (section 9).
+  used(mark, at) { this.#seen.set(mark, at) }
+
+  // Throws the reason unless the proof is fresh, unused, for this request, and signed by `holder`. Returns its mark.
   check(proof, { holder, method, url, chain, body, contentType = '', now = Date.now() / 1000 }) {
     const { header } = peekJWS(proof)
     if (header.typ !== 'dpop+jwt' || !header.jwk) throw new Error('not a DPoP proof')
@@ -55,7 +68,9 @@ export class ProofChecker {
     if (typeof claims.jti !== 'string' || !claims.jti || claims.jti.length > 128) throw new Error('DPoP proof has no jti')
     // Oldest first, by insertion: stop at the first one still remembered instead of walking them all on every proof.
     for (const [j, t] of this.#seen) { if (now - t <= this.remember) break; this.#seen.delete(j) }
-    if (this.#seen.has(claims.jti)) throw new Error('DPoP proof was already used')
-    this.#seen.set(claims.jti, now)
+    const mark = sha256u(claims.jti)
+    if (this.#seen.has(mark)) throw new Error('DPoP proof was already used')
+    this.#seen.set(mark, now)
+    return mark
   }
 }
