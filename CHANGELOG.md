@@ -1,6 +1,51 @@
 # Changelog
 
-## Unreleased
+## 1.0.3 (2026-12-22)
+
+Security release (details in SPEC 16.15, the entries of 2026-12-22). Most of it comes from a review of the text against both
+programs, sentence by sentence, on the day 1.0.2 came out. The wire format is unchanged, except the text in front of the
+code in a refusal's `type`.
+
+What can stop working:
+
+- A client that reaches a local swap point by another name than `127.0.0.1`, `localhost` or `[::1]` (from a container, or by a
+  line in `/etc/hosts`) gets 403. List the name in the new configuration member `local_names`.
+- A key policy or a configuration with one of these no longer starts: methods in lower case, hosts in upper case, a location
+  ending in `/` or `:443`, `{secret}` twice, a site prefix that ends in a letter or a digit or a letter or digit next to
+  `{secret}` (the handle was never found there), `null` for `exp`, `note` or `site`, a member twice, a receipt key under 32
+  bytes.
+- A client that compares the whole `type` of a refusal must read the code after the last colon, or `STI-Refusal`.
+- A read that the user allowed for a while asks again when the client changes a header the card did not show. Tracing
+  headers and retry counters do not count (SPEC 8 has the list).
+
+Fixed by the review, some of it in one implementation only, the most serious first:
+
+- A local swap point answers only requests sent to its own address (`127.0.0.1`, `localhost` or `[::1]` with its port), and
+  none that a web page sent: another `Host`, a foreign `Origin` or a cross-site `Sec-Fetch-Site` gets 403 (SPEC 7.1).
+  Before, a web page the user had open could point a name of its own at the swap point (DNS rebinding) and use the handles
+  in its manifest, within their policies. It could not read a value. This was not tried in a browser.
+- GitHub's new app tokens (`ghs_`, about 520 characters), Cloudflare's 2026 keys and tokens, Google's `AQ.` keys and
+  Supabase's `sb_secret_` keys are cut from responses, and so are longer tokens of every format whose issuer sets no
+  length. Before, a token longer than 250 characters came through, whole or its end.
+- A read the user allowed for a while is asked for again when a header changed or was added.
+- The name of a remote agent belongs to its key. Before, another holder could derive a grant with the same name and get
+  what the user had allowed the first.
+- One approval card at a time for a root grant and key, however many grants are derived from it.
+- The last eight minted tokens and the last eight refresh tokens are masked, each counted on its own.
+- A value the agent itself typed into its request (path, host, method, a name in a grant) no longer stands in the receipt
+  log, nor in what a refusal says.
+- Grants, proofs, statements, approvals and configurations that two readers would read in two ways are refused: a member
+  twice, a lone surrogate, `crit`, an `nbf` ahead, another spelling of a method, host or path, a number past 2^53, a name
+  with characters nobody sees.
+- `STI-Grant` sent empty or twice makes a request remote and is refused; a handle in `DPoP` is found; a relay writes a
+  receipt for a request with no grant. Other paths under `/.well-known/` are 404, and `Retry-After` says when there is room.
+- `http_request` (MCP) takes the URL as written and only the arguments in its schema.
+- SigV4 requests for `s3-outposts`, `s3-object-lambda` and `s3express` are signed as AWS expects.
+- 6to4, Teredo and every IPv6 address outside `2000::/3` count as not public.
+- The `type` of a refusal is `tag:ivanm.dev,2026-03:stand-in:refusal:CODE` (it was `,2026:`, a date on which the domain was not
+  registered yet, against RFC 4151). The code, `STI-Refusal` and the status are the same (SPEC 7.6).
+
+Fixed before the review, the same day:
 
 - A write approved after its client had left is not sent, in both implementations, over HTTP and MCP (SPEC 8). Before, the
   client saw no answer and asked again, and the user could approve the same write twice. The receipt says
@@ -11,43 +56,13 @@
 - Long runs of text that decodes to nothing (`%00`, `&#0;` and the like), sent in small pieces, no longer slow the stream
   scrub down: 64 KB in 64-byte pieces takes 2 to 10 ms in `standin-go` (122 to 980 before) and 12 to 52 in the reference
   (258 to 1,252 before).
+
+The suites (an implementation that passed before may fail them):
+
+- New cases C50 to C60, M9, M10 and X11, and rows in C10d, C11, C16, C18, C21, C32, C37 and M1.
+- What a stream let out before it was cut is judged too, by the cases and by the leak check. The suite's client threw it away.
+- C32 tries every prefix in the table of 7.5 on each run, and sends a private key whose end is missing.
 - `selftest.sh` names the case that caught each broken copy.
-- New conformance cases C50 and M9, and a row in M1. An implementation that passed the suite before may fail them.
-
-A review of the text against both programs found more (details in SPEC 16.15, 2026-12-22, evening). The most serious first:
-
-- A local swap point answers only requests sent to its own address (`127.0.0.1`, `localhost` or `[::1]` with its port), and
-  none that a web page sent: another `Host`, a foreign `Origin` or a cross-site `Sec-Fetch-Site` gets 403 (SPEC 7.1).
-  Before, a web page the user had open could point a name of its own at the swap point and use the handles in its
-  manifest, within their policies. It could not read a value. **If a client reaches your swap point by another name (a
-  container, `/etc/hosts`), list the name in the new configuration member `local_names`.**
-- GitHub's new app tokens (`ghs_`, about 520 characters), Cloudflare's 2026 keys and tokens, Google's `AQ.` keys and
-  Supabase's `sb_secret_` keys are cut from responses, and so are longer tokens of every format whose issuer sets no
-  length. Before, a token longer than 250 characters came through, whole or its end.
-- A value the agent itself typed into its request (path, host, method, a name in a grant) no longer stands in the receipt
-  log, nor in what a refusal says.
-- A read the user allowed for a while is asked for again when a header changed or was added.
-- The name of a remote agent belongs to its key. Before, another holder could derive a grant with the same name and get
-  what the user had allowed the first.
-- One approval card at a time for a root grant and key, however many grants are derived from it.
-- The last eight minted tokens and the last eight refresh tokens are masked, each counted on its own.
-- Grants, proofs, statements, approvals and configurations that two readers would read in two ways are refused: a member
-  twice, a lone surrogate, `crit`, an `nbf` ahead, another spelling of a method, host or path, a number past 2^53, a name
-  with characters nobody sees. **A key policy or configuration with one of these no longer starts:** methods in lower
-  case, hosts in upper case, a location ending in `/` or `:443`, `{secret}` twice, a site prefix that ends in a letter or a
-  digit or a letter or digit next to `{secret}` (the handle was never found there), `null` for `exp`, `note` or `site`, a
-  receipt key under 32 bytes.
-- `STI-Grant` sent empty or twice makes a request remote and is refused; a handle in `DPoP` is found; a relay writes a
-  receipt for a request with no grant. Other paths under `/.well-known/` are 404, and `Retry-After` says when there is room.
-- `http_request` (MCP) takes the URL as written and only the arguments in its schema.
-- SigV4 requests for `s3-outposts`, `s3-object-lambda` and `s3express` are signed as AWS expects.
-- 6to4, Teredo and every IPv6 address outside `2000::/3` count as not public.
-- The `type` of a refusal is `tag:ivanm.dev,2026-03:stand-in:refusal:CODE` (it was `,2026:`, a date on which the domain was not
-  registered yet, against RFC 4151). The code, `STI-Refusal` and the status are the same. A client that compared the whole
-  string must read the code after the last colon, or `STI-Refusal` (SPEC 7.6).
-- New conformance cases C51 to C60, M10 and X11, and rows in C10d, C11, C18, C21, C32 and C37.
-- The suite also judges what a stream let out before it was cut, sends a private key whose end is missing (C32), and sends
-  approvals with a time left out (C16).
 
 ## 1.0.2 (2026-12-22)
 

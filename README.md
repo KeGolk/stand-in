@@ -12,13 +12,13 @@ Stand-in is a profile, not a new security system. It builds on RFC 9396 (authori
 RFC 7515 and 7638, RFC 9457 and RFC 7523, and adds the part none of them define: how an unmodified client uses a
 legacy static secret at a swap point, and what every swap point must refuse, scrub and record.
 
-Status: Version 1.0.2 (security release 2026-12-22; wire format frozen at 1.0.0 on 2026-12-11). Open source under Apache-2.0.
+Status: Version 1.0.3 (security release 2026-12-22; wire format frozen at 1.0.0 on 2026-12-11). Open source under Apache-2.0.
 
 ## What is here
 
 | Path | What it is |
 | --- | --- |
-| `SPEC.md` | The protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order, refusals, approval, receipts, minted credentials, conformance, benchmarks, and the review log (section 16). Section 0 says what holds before 1.0 freezes. |
+| `SPEC.md` | The protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order, refusals, approval, receipts, minted credentials, conformance, benchmarks, and the review log (section 16). Section 0 says what holds today. |
 | `poc/` | The reference swap point in plain Node 22 with no dependencies, plus unit, review and property tests, the leak check and benchmarks. |
 | `impl-go/` | A second swap point, written clean-room in Go from the spec alone, standard library only. Builds for Linux, macOS and Windows. The swap point is the package `impl-go/swappoint`; `impl-go/main.go` only starts it. |
 | `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (73 cases), MCP (10), run binding (11), the differential fuzzer and the mutant selftest. |

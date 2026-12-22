@@ -1,12 +1,12 @@
 # Stand-in 1.0
 
-Version 1.0.2, a security release of 22 December 2026. The wire format is the one frozen in 1.0.0, public since
-2026-12-11 under the Apache License 2.0. Changes after 1.0.2 are in `CHANGELOG.md` under Unreleased and in 16.15.
+Version 1.0.3, a security release of 22 December 2026. The wire format is the one frozen in 1.0.0, public since
+2026-12-11 under the Apache License 2.0. Changes after 1.0.3 are in `CHANGELOG.md` under Unreleased and in 16.15.
 
 ## 0. Status
 
-The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) and 1.0.2 (2026-12-22) did not change it: handles
-(`sti1_`), headers (`STI-*`), refusal codes, receipt lines and the discovery manifest are fixed; incompatible changes require 2.0 (`sti2_`), and section 13 says what a 1.x revision may add. All freeze conditions hold:
+The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18), 1.0.2 and 1.0.3 (both 2026-12-22) did not change it: handles
+(`sti1_`), headers (`STI-*`), refusal codes, receipt lines and the discovery manifest are fixed; incompatible changes require 2.0 (`sti2_`), and section 13 says what a 1.x revision may add. 1.0.3 corrected the year in the `type` URI that carries a refusal code (7.6). All freeze conditions hold:
 
 | Condition | State |
 | --- | --- |
@@ -17,7 +17,7 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18) a
 | `selftest.sh` shows every broken copy of the reference failing | Met: 248 of 248 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
-| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then; the rows C6, C6e and C32 gained on 2026-12-21, those C10d, C11, C16, C18, C21, C32 and C37 gained on 2026-12-22, and C48 to C60, M9, M10 and X11 (16.15) have not run against it yet |
+| Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then. The gates of Hushporter 1.0.3 pass most of today's suite, not all of it: section 12 names what is open |
 
 `protocol/check.sh` runs every check this table rests on, in one command, and writes a log.
 
@@ -1510,8 +1510,22 @@ commit: HTTP 59 of 59, MCP 8 of 8, run binding 10 of 10, every leak check 0 hits
 Scrubbing 4 MB took about the same time after the port as before (JSON 35.6 ms against 36.7, text 29.9 against 30.4).
 
 0.5.0-rc.3 was installed on 2026-12-08 at `df66d36`, with the escaped-credential port (C32): HTTP 59 of 59, MCP 8
-of 8, run binding 10 of 10 on the suite as it stood before PR 65. The JWT assertion claims of PR 65 (C38, C40) and a
-timing of GateCore's shape scan go into 0.5.0-rc.4.
+of 8, run binding 10 of 10 on the suite as it stood before PR 65. The JWT assertion claims of PR 65 (C38, C40) came
+with 1.0.0; section 0 has its result and those after it.
+
+This suite ran against the three gates of Hushporter 1.0.3 on 2026-12-22, on builds made before its last commit. The leak
+check line had 0 hits and its positive control found in every run:
+
+| Gate | HTTP | MCP | Run binding |
+| --- | --- | --- | --- |
+| macOS (GateCore) | 64 of 73 | 10 of 10 | no result yet |
+| Linux (built on `impl-go`) | 73 of 73 | not run: no MCP server there | not run: its run command hands out no values |
+| Windows (built on `impl-go`) | 72 of 73 | not run, the same | not run, the same |
+
+- On macOS nine cases fail. R10, C49, C53, C54, C55 and C56 need remote grants or a relay, which the shipped gate never sets
+  up. C57 and C60 use routes that only a test harness has. C59 expects a host bound with its port, and this gate binds hosts
+  without one. A case stops at its first failed check, so what these nine check after that has not been judged on this gate.
+- On Windows C32 fails because the suite's client gives up after 5 seconds. With 60 it passed, twice, in a copy of the suite.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 

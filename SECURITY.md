@@ -8,7 +8,7 @@ implementation comes before every other piece of work.
 Never open a public issue, pull request or discussion for a security problem, and never paste a real password, key
 or token anywhere. Use a made-up value; a planted random value is the best proof of concept.
 
-- **On GitHub:** the repository's **Security** tab, **Report a vulnerability** (once the repository is public).
+- **On GitHub:** the repository's **Security** tab, **Report a vulnerability**.
 - **By email:** security@ivanm.dev. Send a summary first; the details follow over a channel you both agree on.
 - **Include:** the commit, which part (the spec, `poc/`, `impl-go/`, `conformance/`), the steps, what you expected
   and what happened, and whether a value, a handle or an approval was exposed and where it ended up.

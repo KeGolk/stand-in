@@ -101,5 +101,4 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
   merged by PR). Pull `main` before starting work.
 - New or changed cases for GateCore go at the end of `/mnt/project-files/review/gatecore-suite-queue.md` in the
   Hushporter cloud project, or in a note to Ivan for the Hushporter thread "Harden and speed up Hushporter".
-- Installed Hushporter 0.5.0-rc.3 passes the suite as it stood before PR 65 (HTTP 59/59, MCP 8/8, run 10/10).
-  C38 and C40 (JWT assertion claims) are queued for 0.5.0-rc.4.
+- What each Hushporter release passed is in SPEC section 0.
