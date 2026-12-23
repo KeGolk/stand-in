@@ -22,10 +22,12 @@ What can stop working:
   headers and retry counters do not count (SPEC 8 has the list).
 - A streamed answer is cut when more than 1 MiB of escaped NULs (`%00`, `&#0;`, `\u0000`) stands after a few characters of other
   text, whatever that text is. Raw NUL bytes, as in a disk image, pass at any length.
+- The reference sends a key with a letter past ASCII (`é`) as UTF-8, as `standin-go` always did and SPEC 7.4 now says. It sent
+  Latin-1. An upstream that took the key only that way refuses it now.
 
 Fixed in the response scrub. All of these are in every 1.0.x, in both implementations unless it says otherwise. The first and the
-last need only an upstream that gives back text the agent chose; the others need one that sends the key itself back, such as a
-page that repeats the headers of the request:
+one about time need only an upstream that gives back text the agent chose, and the one about new credentials an upstream that
+hands one out; the others need one that sends the key itself back, such as a page that repeats the headers of the request:
 
 - An agent could find out a key a few characters at a time. A stream in which more than 1 MiB of text decodes to nothing was cut
   only when eight characters in a row of a value stood before it, so what became of a stored text said whether a guess was right.
@@ -45,6 +47,10 @@ page that repeats the headers of the request:
   through.
 - Where one key's value holds another's (`id:secret`, where `id` is a key too) and the upstream wrote it with only some
   characters escaped, the inner one was marked and the rest came through.
+- A key or password with a letter past ASCII (`é`, `č`, an emoji) came through whole but for that letter, when the upstream read
+  the header as Latin-1, as servers in Node and Python do, answered in Latin-1 or Windows-1252, or wrote it as PHP's
+  `htmlentities` does (`&eacute;`). In the reference the first of these was so for Basic logins only. Other charsets are still
+  open, and so is a `?` in place of the letter (SPEC 4.4). Keys made of ASCII only, as API tokens are, were not affected.
 - In `standin-go`, a text full of guesses took about 70% longer to scrub when the first character of a value was right. Now eight
   characters have to be right at once to change anything. In the reference the first character still makes about 3%.
 - The price: text with escapes takes about twice as long to scrub as before (1 MB of JSON 30 ms in `standin-go`, 39 in the
@@ -91,7 +97,7 @@ Fixed before the review, the same day:
 
 The suites (an implementation that passed before may fail them):
 
-- New cases C50 to C60, C62 to C66, M9, M10 and X11, and rows in C10d, C11, C16, C18, C21, C28, C32, C37 and M1.
+- New cases C50 to C60, C62 to C67, M9, M10 and X11, and rows in C10d, C11, C16, C18, C21, C28, C32, C37, M1 and M5.
 - The suite looks for a value after every step of undoing escapes, not only after the last: one that is whole after a step can be
   gone after the next.
 - What a stream let out before it was cut is judged too, by the cases and by the leak check. The suite's client threw it away.

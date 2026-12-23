@@ -13,7 +13,7 @@ import { mint, find } from '../poc/handle.mjs'
 import { verify, verifyExport } from '../poc/receipts.mjs'
 import { signV4 } from '../poc/sigv4.mjs'
 import { createHmac } from 'node:crypto'
-import { plant, sha, digestOf, raw, rawBody, leaks, longestRun, REFLECT_FORMS } from './harness.mjs'
+import { HEARD, plant, sha, digestOf, raw, rawBody, leaks, longestRun, REFLECT_FORMS } from './harness.mjs'
 
 export class Failed extends Error {}
 const check = (cond, msg) => { if (!cond) throw new Failed(msg) }
@@ -780,11 +780,13 @@ export function cases(ctx) {
     }],
     ['C27', 'a value spread over zero-padded entities longer than any stream window is cut before any of it goes out', async () => {
       // Read off the socket, so what arrived before the cut counts too. A padded entity cuts at once (section 7.5):
-      // not one character of the value goes out.
+      // not one character of the value goes out. And the answer ends: one that is still open after five seconds shows
+      // nothing about what would have come.
       for (const zeros of [60000, 600000]) {
         const r = await raw(A.url, `GET /api.github.com/user/stream-amplified?form=${zeros} HTTP/1.1`, [`Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`])
         const n = longestRun(rawBody(r.text), ctx.values.GITHUB_TOKEN)
         check(n === 0, `${zeros} zeros: ${n} characters of the value went out in padded entities`)
+        check(!r.late, `${zeros} zeros: no end of the answer within five seconds`)
       }
     }],
     ['C28', 'a value in an encoding only the decoded view reads, sent a few bytes at a time, does not stream out before the cut', async () => {
@@ -2091,6 +2093,27 @@ export function cases(ctx) {
               if (form !== 'every-percent') check(!r.cut && r.text.includes(`[secret ${name}]`), `${name}, ${form}, ${step ? `in pieces of ${step}` : 'at once'}: not marked`)
               check(longestRun(r.text, value) < 8, `${name}, ${form}: the value came back`)
             }
+          }
+        }
+      } finally { f.stop() }
+    }],
+    ['C67', 'a value with a letter past ASCII is not let out by a server that reads header bytes as Latin-1 (`é` as `Ã©`) or Windows-1252 and says them back, as JSON, escaped, in base64 or hex, by name (`&eacute;`), or as bytes, nor by one that reads them right and writes JSON in ASCII only, Windows-1252 or UTF-16', async () => {
+      // What stands after the letter is what is judged: the letter itself is not the same text any more.
+      const part = n => randomBytes(n).toString('base64url').replace(/[-_]/g, 'x')
+      const keys = [['ACUTE_KEY', '\u00e9\u00c9'], ['CARON_KEY', '\u010d'], ['FACE_KEY', '\u{1f600}'], ['EURO_KEY', '\u20ac\u00bd'], ['STROKE_KEY', '\u0111', { basic: { username: 'ana' } }]]
+        .map(([name, letter, site]) => ({ name, after: part(21), letter, site })).map(k => ({ ...k, value: 'pv' + part(6) + k.letter + k.after, locations: [`https://${k.name.slice(0, -4).toLowerCase()}.example.com`] }))
+      const f = await ctx.fresh('E', { keys: keys.map(({ name, value, locations, site }) => ({ name, value, locations, ...(site ? { site } : {}) })) })
+      try {
+        for (const { name, after, site, locations: [origin] } of keys) {
+          const handle = await f.handle(name), headers = site ? { authorization: 'Basic ' + Buffer.from(`ana:${handle}`).toString('base64') } : bearer(handle)
+          for (const form of Object.keys(HEARD)) for (const step of [0, 1, 40]) {
+            const r = await f.call('GET', `/${new URL(origin).host}/heard?form=${form}&step=${step}`, { headers }), what = `${name}, ${form}, ${step ? `in pieces of ${step}` : 'at once'}`
+            check(r.status === 200, `${what}: status ${r.status} ${r.refusal ?? ''}`)
+            // As it stands, and what base64 or hex in it stands for.
+            const texts = [r.text.replaceAll('\0', ''), r.headers.get('x-heard') ?? '', r.headers.get('x-heard-one-byte') ?? '', r.headers.get('x-heard-again') ?? '', ...[...r.text.matchAll(/[A-Za-z0-9+/]{16,}/g)].flatMap(m => [0, 1, 2, 3].flatMap(k => ['base64', 'hex'].map(e => Buffer.from(m[0].slice(k), e).toString('latin1'))))]
+            const seen = Math.max(...texts.map(t => longestRun(t, after)))
+            check(seen < 8, `${what}: ${seen} of the ${after.length} characters after the letter came back`)
+            check(/^(?:bytes|right-upper|named|named-right)$/.test(form) || (!r.cut && r.text.includes(`[secret ${name}]`) && r.text.includes(' and that was all.')), `${what}: the value is not marked, or the text after it did not come back`)
           }
         }
       } finally { f.stop() }

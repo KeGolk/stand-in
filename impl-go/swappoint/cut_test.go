@@ -1,11 +1,17 @@
 package swappoint
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // flow is a stream in pieces of step bytes: what went out, and whether it was
@@ -362,6 +368,170 @@ func TestEscapedHexInPieces(t *testing.T) {
 						t.Errorf("a key of %d characters, %s as %s, in pieces of %d: %d of %d characters came out, cut %v", n, what, way, step, out, len(h), cut)
 					}
 				}
+			}
+		}
+	}
+}
+
+// named writes s as PHP's htmlentities does: a letter with no name stays.
+func named(s string) string {
+	for name, letter := range letterNames {
+		s = strings.ReplaceAll(s, letter, "&"+name+";")
+	}
+	return s
+}
+
+// A value with letters past ASCII does not go out when a server reads its bytes
+// as Latin-1 or Windows-1252 and says them back, when one answers in one of those
+// two, nor when one does all of it in UTF-8, in any of the usual encodings; and the reference answers the same bytes.
+func TestValuePastASCII(t *testing.T) {
+	uni := func(s, f string) string {
+		var b strings.Builder
+		for _, r := range s {
+			if r < 0x80 {
+				b.WriteRune(r)
+				continue
+			}
+			for _, u := range utf16.Encode([]rune{r}) {
+				fmt.Fprintf(&b, f, u)
+			}
+		}
+		return b.String()
+	}
+	runes := func(s, f string) string {
+		var b strings.Builder
+		for _, r := range s {
+			fmt.Fprintf(&b, f, r)
+		}
+		return b.String()
+	}
+	wide := func(s string, big int) string {
+		var b []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = append(b, byte(u>>(8*big)), byte(u>>(8*(1-big))))
+		}
+		return string(b)
+	}
+	later := func(s string) string { return s[:len(s)-9] + each(s[len(s)-9:len(s)-8], "%%%02x") + s[len(s)-8:] }
+	ways := map[string]func(string) string{
+		"as it is":              func(s string) string { return s },
+		"JSON in ASCII":         func(s string) string { return uni(s, `\u%04x`) },
+		"JSON in ASCII, .NET":   func(s string) string { return uni(s, `\u%04X`) },
+		"JSON in ASCII, twice":  func(s string) string { return uni(s, `\\u%04x`) },
+		"percent":               func(s string) string { return pctEncode([]byte(s), "-._~", true, false) },
+		"every byte percent":    func(s string) string { return each(s, "%%%02x") },
+		"one byte percent":      later,
+		"one byte in the JSON":  func(s string) string { return later(uni(s, `\u%04x`)) },
+		"percent of the JSON":   func(s string) string { return each(uni(s, `\u%04x`), "%%%02x") },
+		"decimal entities":      func(s string) string { return runes(s, "&#%d;") },
+		"named entities":        named,
+		"padded entities":       func(s string) string { return runes(s, "&#%09d;") },
+		"base64":                func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
+		"base64 after a letter": func(s string) string { return base64.StdEncoding.EncodeToString([]byte("u:" + s)) },
+		"hex":                   func(s string) string { return fmt.Sprintf("%x", s) },
+		"UTF-16":                func(s string) string { return wide(s, 0) },
+		"UTF-16, high first":    func(s string) string { return wide(s, 1) },
+		"spread over NULs":      func(s string) string { return strings.Join(strings.Split(s, ""), "\x00") },
+	}
+	// In a charset with one byte a character, these write the bytes; the others write the letter, as above.
+	byBytes := map[string]bool{"as it is": true, "percent": true, "every byte percent": true, "one byte percent": true, "base64": true, "base64 after a letter": true, "hex": true, "spread over NULs": true}
+	for _, letter := range []string{"\u00e9", "\u010d", "\u0111", "\u0416", "\u65e5", "\U0001f600", "\u00e9\u010d", "\u00e9\u00df", "\u20ac", "\u00c3\u00a9", "\u00c9\u0160"} {
+		v := "pv" + randBase62(6) + letter + randBase62(24)
+		after := v[len(v)-24:]
+		sc := oneKey("K0", v) // the name the oracle gives it
+		said := map[string]string{"the bytes": each(v, `\x%02x`)}
+		for i, s := range spellings([]byte(v)) {
+			for way, f := range ways {
+				if !utf8.Valid(s) && !byBytes[way] {
+					continue
+				}
+				said[fmt.Sprintf("%s of spelling %d", way, i)] = f(string(s))
+			}
+		}
+		for what, s := range said {
+			for _, lead := range []string{"", "%4", `\u00`} {
+				text := `{"got":"` + lead + s + `"} and that was all.` + strings.Repeat(" ", 700)
+				for _, step := range []int{1, 9, len(text)} {
+					o, cut := flow(sc, text, step)
+					for _, h := range []string{after, fmt.Sprintf("%x", after), base64.StdEncoding.EncodeToString([]byte(after))[4:]} {
+						if n := max(longestRun([]byte(o), []byte(h)), longestRun(decodedView([]byte(o)), []byte(h))); n >= 8 {
+							t.Errorf("%+q, %s after %q, in pieces of %d: %d of %d characters came out", letter, what, lead, step, n, len(h))
+						}
+					}
+					var want struct {
+						Out *string `json:"out"`
+					}
+					var chunks []int
+					for at := 0; at < len(text); at += step {
+						chunks = append(chunks, step)
+					}
+					ask(t, map[string]any{"op": "scrub", "values": []string{v}, "body": b64([]byte(text)), "chunks": chunks}, &want)
+					if (want.Out == nil) != cut || !cut && *want.Out != b64([]byte(o)) {
+						t.Errorf("%+q, %s after %q, in pieces of %d: this cuts %v, the reference %v, or they pass different text", letter, what, lead, step, cut, want.Out == nil)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Every name stands for what the standard library reads it as, but for two that
+// HTML 5 gave another character than HTML 4 and PHP.
+func TestLetterNames(t *testing.T) {
+	if len(letterNames) != 247 {
+		t.Errorf("%d names, not 247", len(letterNames))
+	}
+	for name, letter := range letterNames {
+		if want := html.UnescapeString("&" + name + ";"); letter != want && name != "lang" && name != "rang" {
+			t.Errorf("&%s; is %+q, not %+q", name, letter, want)
+		}
+		if namedEntities[strings.ToLower(name)] != "" {
+			t.Errorf("&%s; has the name of an ASCII character", name)
+		}
+		if s, n := decodeEntity([]byte("&" + name + ";x")); s != letter || n != len(name)+2 {
+			t.Errorf("&%s; is read as %+q", name, s)
+		}
+	}
+}
+
+// An escape can be any length, and is read once, not again from every place in
+// it: 200 KB of zeros took 5 seconds with a value of 1,000 characters. (The
+// search is asked itself: leaks turns a text with 32 zeros in a row away first.)
+func TestLongEscape(t *testing.T) {
+	hexed := func(n int) string {
+		b := make([]byte, n/2)
+		rand.Read(b)
+		return fmt.Sprintf("1a%x", b)
+	}
+	seed := make([]byte, 4)
+	rand.Read(seed)
+	long, short, digits := hexed(1000), hexed(20), fmt.Sprintf("0000%d", 100000+binary.BigEndian.Uint32(seed)%900000)
+	var ks []*Key
+	for i, v := range []string{long, short, digits} {
+		ks = append(ks, &Key{Name: fmt.Sprintf("K%d", i), value: secret(v)})
+	}
+	sc, zeros := newScrubber(ks), strings.Repeat("0", 200000)
+	for _, text := range []string{"&#" + zeros, "&#x" + zeros, "&#" + zeros + "65; and more"} {
+		t0 := time.Now()
+		if _, found := sc.inside.in([]byte(text), false); found {
+			t.Errorf("%s... holds a value", text[:4])
+		}
+		if el := time.Since(t0); el > time.Second*raceSlowdown {
+			t.Errorf("%s... took %v", text[:4], el.Round(time.Millisecond))
+		}
+	}
+	// What the escape takes with it is still found: the first characters of a
+	// value, or all of one with NULs in it.
+	for _, n := range []int{0, 3, 8, 31, 32, 100, 990, 1000, 1010, 5000} {
+		texts := map[string]string{"a value with NULs in it": `"&#` + zeros[:n] + strings.Join(strings.Split(digits, ""), "\x00\x00") + `;"`}
+		for _, v := range []string{long, short} {
+			for _, k := range []int{1, 2, 4} {
+				texts[fmt.Sprintf("%d characters of a value of %d", k, len(v))] = `"&#x` + zeros[:n] + v[:k] + each(v[k:], "%%%02x") + `"`
+			}
+		}
+		for what, text := range texts {
+			if _, found := sc.inside.in([]byte(text), false); !found || !sc.leaks([]byte(text)) {
+				t.Errorf("%d zeros, then %s: not found", n, what)
 			}
 		}
 	}

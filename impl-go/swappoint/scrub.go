@@ -303,17 +303,35 @@ func b64Aligned(enc *base64.Encoding, v []byte, k int) string {
 	return e[start:end]
 }
 
+// inLatin1 is latin1 undone: one byte for each character of s, all below U+0100.
+func inLatin1(s string) string {
+	b := make([]byte, 0, len(s))
+	for _, r := range s {
+		b = append(b, byte(r))
+	}
+	return string(b)
+}
+
 // formsOf lists the forms of a value that the scrub replaces (section 7.5).
+// Where v is no UTF-8 (a spelling in one byte a character, see spellings), what
+// escapes a character by its number writes the value itself, and is no form of it.
 func formsOf(v []byte) []string {
-	s := string(v)
+	s, text := string(v), utf8.Valid(v)
 	var out []string
 	add := func(x string) { out = append(out, x) }
+	if !text {
+		s = latin1(s)
+		add = func(x string) { out = append(out, inLatin1(x)) }
+	}
 	add(s)
 	escs := []func(string) string{
 		jsEscBody,
 		func(x string) string { return strings.ReplaceAll(jsEscBody(x), "/", `\/`) },
 		func(x string) string { return uEscape(jsEscBody(x)) },
 		func(x string) string { return strings.ReplaceAll(uEscape(jsEscBody(x)), "/", `\/`) },
+	}
+	if !text {
+		escs = escs[:2]
 	}
 	for _, e := range escs {
 		add(e(s))
@@ -332,7 +350,9 @@ func formsOf(v []byte) []string {
 		add(htmlSpecial(s, q))
 	}
 	for _, f := range []string{"&#%d;", "&#x%x;", "&#x%X;", "&#X%x;", "&#X%X;"} {
-		add(entityAll(s, f))
+		if text {
+			add(entityAll(s, f))
+		}
 	}
 	add(hex.EncodeToString(v))
 	add(strings.ToUpper(hex.EncodeToString(v)))
@@ -344,7 +364,7 @@ func formsOf(v []byte) []string {
 			add(b64Aligned(raw, v, k))
 		}
 	}
-	if utf8.Valid(v) {
+	if text {
 		u := utf16.Encode([]rune(s))
 		le := make([]byte, 0, 2*len(u))
 		be := make([]byte, 0, 2*len(u))
@@ -399,8 +419,76 @@ func stripCRLF(b []byte) []byte {
 
 func newScrubber(keys []*Key) *Scrubber { return scrubberOf(keys, true) }
 
+// windows1252 has the characters for the bytes 80 to 9F.
+var windows1252 = [32]rune{0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
+	0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178}
+
+// spellings is v, and the other ways a value past ASCII is spelled. A server that
+// reads the UTF-8 bytes as Latin-1 (Node and Python do so with headers) or as
+// Windows-1252 (what browsers and MySQL call latin1) makes `Ã©` of `é`, and one
+// that answers in one of those two writes `é` as the one byte E9. An echo writes
+// that, and the rest of the value as it is, so each such spelling is looked for
+// as v itself is.
+func spellings(v []byte) [][]byte {
+	out := [][]byte{v}
+	if !slices.ContainsFunc(v, func(c byte) bool { return c >= 0x80 }) {
+		return out
+	}
+	add := func(b []byte) {
+		if !slices.ContainsFunc(out, func(o []byte) bool { return bytes.Equal(o, b) }) {
+			out = append(out, b)
+		}
+	}
+	var windows []byte
+	for _, c := range v {
+		if r := rune(c); c >= 0x80 && c < 0xa0 {
+			windows = utf8.AppendRune(windows, windows1252[c-0x80])
+		} else {
+			windows = utf8.AppendRune(windows, r)
+		}
+	}
+	add([]byte(latin1(string(v))))
+	add(windows)
+	if !utf8.Valid(v) {
+		return out
+	}
+	// Only where every character has a byte there.
+	var l1, w []byte
+	inL1, inW := true, true
+	for _, r := range string(v) {
+		inL1 = inL1 && r < 0x100
+		l1 = append(l1, byte(r))
+		if i := slices.Index(windows1252[:], r); i >= 0 {
+			r = rune(0x80 + i)
+		} else {
+			inW = inW && r < 0x100 && (r < 0x80 || r >= 0xa0)
+		}
+		w = append(w, byte(r))
+	}
+	if inL1 {
+		add(l1)
+	}
+	if inW {
+		add(w)
+	}
+	return out
+}
+
+// valuesOf lists what is looked for of k: its value, a minted site's tokens and
+// rotated-out values (section 7.5), each in all its spellings unless plain.
+func valuesOf(k *Key, plain bool) (out [][]byte) {
+	for _, v := range slices.Concat([]secret{k.value}, k.minted, k.retired) {
+		if plain {
+			out = append(out, []byte(v))
+		} else {
+			out = append(out, spellings([]byte(v))...)
+		}
+	}
+	return out
+}
+
 // scrubberOf is newScrubber; without inner it does not look for values that hold
-// another key's value (innerScrubber).
+// another key's value (innerScrubber), nor for other spellings of a value.
 func scrubberOf(keys []*Key, inner bool) *Scrubber {
 	var forms []form
 	var values [][]byte
@@ -408,10 +496,7 @@ func scrubberOf(keys []*Key, inner bool) *Scrubber {
 	var names []string
 	for _, k := range keys {
 		rep := []byte("[secret " + k.Name + "]")
-		// A minted site's tokens and rotated-out values are scrubbed like
-		// the value (section 7.5).
-		for _, v := range slices.Concat([]secret{k.value}, k.minted, k.retired) {
-			vb := []byte(v)
+		for _, vb := range valuesOf(k, !inner) {
 			values = append(values, vb)
 			names = append(names, k.Name)
 			for _, f := range formsOf(vb) {
@@ -460,9 +545,9 @@ func scrubberOf(keys []*Key, inner bool) *Scrubber {
 func innerScrubber(keys []*Key, v []byte) *Scrubber {
 	var held []*Key
 	for _, k := range keys {
-		for _, o := range slices.Concat([]secret{k.value}, k.minted, k.retired) {
-			if len(o) > 0 && len(o) < len(v) && bytes.Contains(v, []byte(o)) {
-				held = append(held, &Key{Name: k.Name, value: o})
+		for _, o := range valuesOf(k, false) {
+			if len(o) > 0 && len(o) < len(v) && bytes.Contains(v, o) {
+				held = append(held, &Key{Name: k.Name, value: secret(o)})
 			}
 		}
 	}
@@ -586,6 +671,13 @@ func escapeAt(b []byte, p int) (m meaning, ok bool) {
 					return meaning{oneByte[c : int(c)+1], p + 2}, true
 				}
 				r = r<<4 | rune(h)
+			}
+			// A character past U+FFFF is two of them in JSON.
+			if c == 'u' && utf16.IsSurrogate(r) && len(b) >= 12 && b[6] == '\\' && b[7] == 'u' && allHex(b[8:12]) {
+				low, _ := strconv.ParseUint(string(b[8:12]), 16, 16)
+				if two := utf16.DecodeRune(r, rune(low)); two != utf8.RuneError {
+					return meansRune(two, p+12), true
+				}
 			}
 			return meansRune(r, p+n), true
 		}
@@ -882,20 +974,23 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 	}
 	var head []byte
 	for j, e := range escapes {
-		plain := e.to-e.from <= 8
+		plain := true
 		for p := e.from + 1; plain && p < e.to; p++ {
 			c := b[p]
 			plain = c != '\\' && c != '%' && c != '&' && c != '\r' && c != '\n'
 		}
 		// Mostly the rest of an escape is a few characters that stand for
-		// themselves.
+		// themselves. It can also be a number with any count of zeros, so the
+		// hash goes along from its end, no further than a value is long: read
+		// again from each place on, 200 KB of zeros took 5 seconds (16.15). leaks
+		// turns such a number away first; this does not rely on it.
 		if plain {
 			for i := range views {
+				if e.to-e.from > 8 && in.within(views[i].l, b[e.from+1:e.to]) {
+					return d, true
+				}
 				hash, on := uint64(0), views[i].at(e.then)
-				for a := e.to - 1; a > e.from; a-- {
-					if e.to-1-a > in.most {
-						break
-					}
+				for a := e.to - 1; a > e.from && e.to-a <= in.most; a-- {
 					hash += uint64(b[a]) * in.pow[e.to-1-a]
 					if in.goesOn(&views[i], b[a:e.to], hash, on, nil) {
 						return d, true
@@ -938,6 +1033,35 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 		}
 	}
 	return d, false
+}
+
+// within says whether a value is there whole in t, the rest of an escape.
+func (in *inside) within(l *lengths, t []byte) bool {
+	if len(l.ns) == 0 {
+		return false
+	}
+	h := hashes(t)
+	for a := 0; a+l.w <= len(t); a++ {
+		w := (h[a+l.w] - h[a]*in.pow[l.w]) >> (64 - someBits)
+		if l.first[w/64]>>(w%64)&1 == 0 {
+			continue
+		}
+		for _, n := range l.ns {
+			if a+n > len(t) {
+				continue
+			}
+			x := h[a+n] - h[a]*in.pow[n]
+			if l.some[x>>(64-someBits)/64]>>(x>>(64-someBits)%64)&1 == 0 {
+				continue
+			}
+			for _, v := range l.of[x] {
+				if bytes.Equal(v, t[a:a+n]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // goesOn says whether a value starts with head, whose hash is hash, and goes on
@@ -1268,6 +1392,39 @@ var namedEntities = map[string]string{
 	"hat": "^", "lowbar": "_", "underbar": "_", "grave": "`", "lcub": "{", "lbrace": "{", "verbar": "|", "vert": "|", "rcub": "}", "rbrace": "}",
 }
 
+// letterNames: the names HTML 4 has for characters past ASCII, in their own letter
+// case (&Eacute; is not &eacute;), which is what PHP's htmlentities writes. A
+// number (hex) is the code point of the name after it, and each further name is
+// one more.
+var letterNames = func() map[string]string {
+	out, n := map[string]string{}, rune(0)
+	for _, w := range strings.Fields(`
+		a1 iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute
+		micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring
+		AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml
+		times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil
+		egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash
+		ugrave uacute ucirc uuml yacute thorn yuml 152 OElig oelig 160 Scaron scaron 178 Yuml 192 fnof 2c6 circ 2dc
+		tilde 391 Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho 3a3 Sigma
+		Tau Upsilon Phi Chi Psi Omega 3b1 alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi
+		omicron pi rho sigmaf sigma tau upsilon phi chi psi omega 3d1 thetasym upsih 3d6 piv 2002 ensp emsp 2009
+		thinsp 200c zwnj zwj lrm rlm 2013 ndash mdash 2018 lsquo rsquo sbquo 201c ldquo rdquo bdquo 2020 dagger
+		Dagger bull 2026 hellip 2030 permil 2032 prime Prime 2039 lsaquo rsaquo 203e oline 2044 frasl 20ac euro 2111
+		image 2118 weierp 211c real 2122 trade 2135 alefsym 2190 larr uarr rarr darr harr 21b5 crarr 21d0 lArr uArr
+		rArr dArr hArr 2200 forall 2202 part exist 2205 empty 2207 nabla isin notin 220b ni 220f prod 2211 sum minus
+		2217 lowast 221a radic 221d prop infin 2220 ang 2227 and or cap cup int 2234 there4 223c sim 2245 cong 2248
+		asymp 2260 ne equiv 2264 le ge 2282 sub sup nsub 2286 sube supe 2295 oplus 2297 otimes 22a5 perp 22c5 sdot
+		2308 lceil rceil lfloor rfloor 2329 lang rang 25ca loz 2660 spades 2663 clubs 2665 hearts diams`) {
+		if c, err := strconv.ParseUint(w, 16, 32); err == nil {
+			n = rune(c)
+			continue
+		}
+		out[w] = string(n)
+		n++
+	}
+	return out
+}()
+
 func decodeHTML(b []byte) []byte {
 	if bytes.IndexByte(b, '&') < 0 {
 		return b
@@ -1336,10 +1493,13 @@ func decodeEntity(b []byte) (string, int) {
 		return string(rune(n)), j
 	}
 	st := j
-	for j < len(b) && j-st < 8 && (b[j] >= 'a' && b[j] <= 'z' || b[j] >= 'A' && b[j] <= 'Z') {
+	for j < len(b) && j-st < 8 && isAlnum(b[j]) && (j > st || b[j] > '9') {
 		j++
 	}
 	if j < len(b) && b[j] == ';' {
+		if r, ok := letterNames[string(b[st:j])]; ok {
+			return r, j + 1
+		}
 		if r, ok := namedEntities[strings.ToLower(string(b[st:j]))]; ok {
 			return r, j + 1
 		}

@@ -255,6 +255,16 @@ export class Upstream {
       for (let i = 0; i < text.length; i += step) { s.write(text.slice(i, i + step)); if (step < text.length) await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
+    if (path.endsWith('/heard')) {
+      // The credential as a server reads it that takes header bytes for Latin-1, as most do (Node, Python), and says it back
+      // (`form`: one of HEARD), whole or in pieces of `step`. Of a Basic header, what is in it.
+      const q2 = new URLSearchParams(rec.target.split('?')[1]), step = Number(q2.get('step')) || Infinity
+      const heard = cred.startsWith('Basic ') ? Buffer.from(cred.slice(6), 'base64').toString('latin1') : cred
+      const text = Buffer.concat([Buffer.from(HEARD[form](heard)), Buffer.from(` and that was all.${' '.repeat(400)}`)])
+      s.writeHead(200, { 'content-type': 'text/plain', 'x-heard': heard, 'x-heard-one-byte': oneByte(heard).toString('latin1'), 'x-heard-again': utf8Bytes(heard) })
+      for (let i = 0; i < text.length; i += step) { s.write(text.subarray(i, i + step)); if (step < text.length) await new Promise(r => setTimeout(r, 1)) }
+      return s.end()
+    }
     // 3 MiB of hex digits: a hash list, a dump, a key file of someone else's.
     if (path.endsWith('/hex')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('0123456789abcdef'.repeat((3 << 20) / 16)) }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
@@ -286,6 +296,27 @@ export class Upstream {
   }
 }
 
+// What a server makes of header bytes it read as Latin-1 (`é` is `Ã©` to it): JSON as Node writes it and as Python does, the
+// bytes as Python and Rust show them, and the usual encodings. `1252`: read as Windows-1252, which is what browsers and MySQL
+// call latin1. `right`, `right-upper`: read as UTF-8, and written as JSON in ASCII only, as PHP and .NET do.
+const ascii = t => JSON.stringify(t).replace(/[^\x20-\x7e]/g, c => '\\u' + hx(c, 4)), utf8 = t => Buffer.from(t, 'latin1').toString()
+export const HEARD = {
+  json: t => JSON.stringify({ got: t }), 'json-ascii': ascii, 'json-twice': t => ascii(ascii(t)), 1252: t => new TextDecoder('windows-1252').decode(Buffer.from(t, 'latin1')),
+  percent: encodeURIComponent, base64: t => Buffer.from(t).toString('base64'), hex: t => Buffer.from(t).toString('hex'), entities: t => [...t].map(c => `&#${c.charCodeAt(0)};`).join(''),
+  bytes: t => `b'${t.replace(/[^\x20-\x7e]/g, c => '\\x' + hx(c, 2))}'`, right: t => ascii(utf8(t)), 'right-upper': t => ascii(utf8(t)).replace(/\\u[0-9a-f]{4}/g, m => '\\u' + m.slice(2).toUpperCase()),
+  // A server that reads it right and answers in Windows-1252, which is Latin-1 but for the bytes 80 to 9F, where every
+  // letter has a byte there; and one that answers in UTF-16.
+  'one-byte': t => oneByte(t), 'one-byte-percent': t => oneByte(t).toString('latin1').replace(/[^A-Za-z0-9._~-]/g, c => '%' + hx(c, 2).toUpperCase()), 'one-byte-base64': t => oneByte(t).toString('base64'), 'one-byte-hex': t => oneByte(t).toString('hex'),
+  // PHP's htmlentities, on what it took for Latin-1 and on what it read right.
+  named: t => named(t), 'named-right': t => named(utf8(t)),
+  utf16: t => Buffer.from(utf8(t), 'utf16le'), 'utf16-be': t => Buffer.from(utf8(t), 'utf16le').swap16(),
+}
+// A header a server wrote in UTF-8 of what it had read as Latin-1.
+const utf8Bytes = t => Buffer.from(t).toString('latin1')
+const NAMES = { é: 'eacute', É: 'Eacute', '€': 'euro', Ã: 'Atilde', '©': 'copy', â: 'acirc', '¬': 'not', Ä: 'Auml', ð: 'eth', Â: 'Acirc', '½': 'frac12' }
+const named = t => [...t].map(c => (NAMES[c] ? `&${NAMES[c]};` : c)).join('')
+const TO_1252 = new Map(Array.from({ length: 256 }, (_, i) => [new TextDecoder('windows-1252').decode(Buffer.from([i])), i]))
+const oneByte = t => { const all = [...utf8(t)]; return all.every(c => TO_1252.has(c)) ? Buffer.from(all.map(c => TO_1252.get(c))) : Buffer.from(all.join('')) }
 // How a careless or hostile API might hand the credential back.
 export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities', 'nul-runs', 'named-entities']
 const hx = (c, n) => c.charCodeAt(0).toString(16).padStart(n, '0')
@@ -460,12 +491,12 @@ export function raw(base, requestLine, headers = [], body = '', host = new URL(b
   const { hostname, port } = new URL(base)
   return new Promise(resolve => {
     const sock = connect(Number(port), hostname)
-    let data = Buffer.alloc(0)
+    let data = Buffer.alloc(0), late = false
     sock.on('data', d => { data = Buffer.concat([data, d]) })
     sock.on('error', () => {})   // `close` follows, with what came before a reset
-    sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t }) })
+    sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t, late }) })
     sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\n${host === null ? '' : `Host: ${host}\r\n`}${headers.map(h => h + '\r\n').join('')}${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}Connection: close\r\n\r\n${body}`)]))
-    setTimeout(() => sock.destroy(), 5000)
+    setTimeout(() => { late = true; sock.destroy() }, 5000)
   })
 }
 

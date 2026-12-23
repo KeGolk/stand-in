@@ -6,7 +6,7 @@ import { find, mint } from './handle.mjs'
 import { verifyChain, allowing, under, denied, detail, zone, normalizeHost, UNSEEN } from './grant.mjs'
 import { ProofChecker, fieldText, trimEnds } from './dpop.mjs'
 import { verifyJWS, peekJWS, publicKey, newKey, thumbprint, inTime } from './jose.mjs'
-import { Scrubber, FIELD_NAME, RECEIPT_WITHHELD } from './scrub.mjs'
+import { Scrubber, FIELD_NAME, RECEIPT_WITHHELD, asBytes } from './scrub.mjs'
 import { signV4, canonicalTarget, amzDate, AGENT_AUTH, S3_FAMILY } from './sigv4.mjs'
 import { Minter, mintPolicy } from './mint.mjs'
 
@@ -451,7 +451,7 @@ export class Gate {
     if (!forward.mint) return forward
     const k = this.#keys.get(forward.name)
     const token = await k.minter.current(forward.receipt)
-    return { ...forward, headers: [...forward.headers, [k.site.header, k.site.template.replace('{secret}', () => token)]] }
+    return { ...forward, headers: [...forward.headers, [k.site.header, k.site.template.replace('{secret}', () => asBytes(token))]] }
   }
 
   // Every line but a statement (exactly as it was signed) goes through here. What an agent or a grant wrote is cleaned
@@ -796,7 +796,7 @@ export class Gate {
     }
     if (k.mint) return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1, mint: true } }
     // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
-    headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
+    headers.push([k.site.header, k.site.template.replace('{secret}', () => asBytes(k.value))])
     return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
   }
 }

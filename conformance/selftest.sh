@@ -40,7 +40,7 @@ mutate query-in-card  gate.mjs  's/path: req\.path, body_sha256/path: pathOnly, 
 mutate segment-scope  grant.mjs 's/export const under = .*/export const under = (p, s) => p.startsWith(s)/'
 mutate shared-budget  gate.mjs  's/const budgets = \[\[k\.limits, name, Infinity\], \.\.\.linked\.map/const budgets = [[k.limits, name, Infinity], ...linked.slice(-1).map/'
 mutate rqh            dpop.mjs  's/if \(claims\.rqh !== /if (false \&\& claims.rqh !== /'
-mutate literal-insert gate.mjs  's/template\.replace\(\x27\{secret\}\x27, \(\) => k\.value\)/template.replace(\x27{secret}\x27, k.value)/'
+mutate literal-insert gate.mjs  's/template\.replace\(\x27\{secret\}\x27, \(\) => asBytes\(k\.value\)\)/template.replace(\x27{secret}\x27, asBytes(k.value))/'
 mutate stream-scrub   scrub.mjs 's/^  \*pieces\(chunk\) \{\n.*?^  \}$/  *pieces(chunk) { yield chunk }/ms; s/^  \*rest\(\) \{.*$/  *rest() { }/m'
 mutate decoded-view   scrub.mjs 's/if \(left \|\| clash \|\| this\.readable\(out, d\) \|\| /if (left || clash || /; s/if \(left \|\| this\.s\.readable\(combined, d\) \|\| /if (left || /'
 mutate revocation     gate.mjs  's/if \(leaf\.links\.some\(l => this\.#revoked\.has\(l\.jti\)\)\) throw/if (false) throw/'
@@ -194,8 +194,8 @@ mutate recall-proof      gate.mjs   's/ if \(started - at <= this\.proofs\.remem
 mutate shape-no-end      scrub.mjs  's/if \(shape && !final\) this\.#more = m\.more//'
 mutate shape-cap         scrub.mjs  's/gh\[su\]_\[A-Za-z0-9\._-\]\{36,\}/gh[su]_[A-Za-z0-9._-]{36,250}/'
 mutate hex-short         scrub.mjs  's/, \.\.\.encList\.map\(v => v\.length\)\)/)/'
-mutate inner-value       scrub.mjs  's/asLeft\(i, view\(s\.value\)\)/[view(s.value)]/'
-mutate inner-encoded     scrub.mjs  's/asLeft\(i, view\(e\)\)/[view(e)]/'
+mutate inner-value       scrub.mjs  's/asLeft\(i, s\.value\)/[s.value]/'
+mutate inner-encoded     scrub.mjs  's/asLeft\(i, e\)/[e]/'
 mutate whole-number      gate.mjs   's/Number\.isSafeInteger\(remember\)/Number.isInteger(remember)/'
 mutate whole-seq         gate.mjs   's/!Number\.isSafeInteger\(claims\.seq\)/!Number.isInteger(claims.seq)/'
 mutate s3-family         sigv4.mjs  's/new Set\(\[\x27s3\x27, [^\]]*\]\)/new Set([\x27s3\x27])/'
@@ -242,6 +242,19 @@ mutate own-method        server.mjs 's/return req\.method === \x27GET\x27 \|\| r
 mutate retry-after       server.mjs 's/String\(d\.refuse\.retry \?\? 60\)/\x2760\x27/'
 mutate retry-early       gate.mjs 's/Math\.ceil\(\(this\.#recent/Math.floor((this.#recent/'
 mutate dpop-unread       gate.mjs   's/const placed = req\.headers\.flatMap/const placed = req.headers.filter(([h]) => !\/^(?:dpop|sti-.*)\$\/i.test(h)).flatMap/'
+# The other spellings of a value past ASCII, and which bytes it goes out in (C67).
+mutate spelled-latin1    scrub.mjs  's/all\.push\(asText\(latin1\), /all.push(/'
+mutate spelled-1252      scrub.mjs  's/all\.push\(asText\(latin1\), asText\([^\n]*\n/all.push(asText(latin1))\n/'
+mutate spelled-byte      scrub.mjs  's/for \(const one of \[value, windows\]\)/for (const one of [])/'
+mutate spelled-byte-1252 scrub.mjs  's/for \(const one of \[value, windows\]\)/for (const one of [value])/'
+mutate spelled-utf16     scrub.mjs  's/bytes \? utf16Bytes\(v\) : utf16\(v\)/utf16(v)/'
+mutate json-ascii        scrub.mjs  's/if \(text !== null && ascii\(v\) !== v\)/if (false)/'
+mutate surrogate-pair    scrub.mjs  's/\\\\u\(d\[89ab\]\[0-9a-f\]\{2\}\)\\\\u\(d\[c-f\]\[0-9a-f\]\{2\}\)\|/()()/'
+mutate value-latin1      gate.mjs   's/asBytes\(k\.value\)/k.value/'
+mutate header-as-text    server.mjs 's/gate\.scrubber\.forBytes\(\)\.scrub\(v, hs\)/gate.scrubber.scrub(v, hs)/'
+mutate letter-names      scrub.mjs  's/LETTERS\.has\(named\) \? c\(LETTERS\.get\(named\)\) : //'
+mutate letter-case       scrub.mjs  's/LETTERS\.has\(named\) \? c\(LETTERS\.get\(named\)\)/LETTERS.has(named.toLowerCase()) ? c(LETTERS.get(named.toLowerCase()))/'
+mutate letter-digit      scrub.mjs  's/&\(\[a-z\]\[a-z0-9\]\{1,7\}\);/&([a-z]{2,8});/'
 suite=cli
 mutate run-pin           runner.mjs 's/if \(b\.pin !== pin\)/if (false)/'
 mutate run-path          runner.mjs 's/k\.programs\.find\(x => x\.path === p\.real\)/k.programs.find(x => basename(x.path) === basename(p.real))/'
@@ -302,6 +315,7 @@ mutate mcp-type          mcp.mjs    's/: typeof v !== \x27string\x27\) return no
 mutate mcp-left-out      mcp.mjs    's/^  a = Object\.fromEntries\([^\n]*\n//m'
 mutate mcp-url           mcp.mjs    's/const m = \/\^https:[^\n]*\n/const u = URL.parse(a.url ?? \x27\x27), m = u?.protocol === \x27https:\x27 ? [\x27\x27, u.host, u.pathname + u.search] : null\n/'
 mutate mcp-method        gate.mjs   's/^    if \(e\.method\?\.length > 7 [^\n]*\n//m'
+mutate mcp-as-text       mcp.mjs    's/gate\.scrubber\.forBytes\(\)\.scrub\(/gate.scrubber.scrub(/'
 wait
 cat "$work"/r* 
 grep -qv ': caught (' "$work"/r* && bad=1 || bad=0

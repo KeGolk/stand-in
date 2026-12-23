@@ -11,10 +11,10 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18), 
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 78/78, MCP 10/10, run binding 11/11 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 78/78, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 79/79, MCP 10/10, run binding 11/11 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 79/79, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 266 of 266 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 279 of 279 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then. The gates of Hushporter 1.0.3 pass most of today's suite, not all of it: section 12 names what is open |
@@ -139,8 +139,11 @@ the value, and side channels in response timing or size.
   and records it; approval (section 8) is the answer for anything costly.
 - An upstream that echoes the value in a form the scrub does not know and the decoded view (7.5) does not undo:
   reversed, split across responses, encrypted, or in a binary encoding. Two that a program may well write are among
-  them: quoted-printable (`=2D`, in mail) and octal escapes (`\055`). Text with more than 1 MiB of raw or escaped NULs
-  between a few characters is cut in a stream, whatever it says (7.5), raw NULs in long runs excepted.
+  them: quoted-printable (`=2D`, in mail) and octal escapes (`\055`). A value with a letter past ASCII has more of them:
+  a charset that 7.5 does not name (Windows-1250, KOI8-R), text read in the wrong charset twice, a named reference that
+  only HTML 5 has (`&ccaron;`), and a `?` or U+FFFD where the letter was. All of the value but the letter can go out then. Text
+  with more than 1 MiB of raw or escaped NULs between a few characters is cut in a stream, whatever it says (7.5), raw
+  NULs in long runs excepted.
 - Two keys' values that share characters in a text, so that the last of one are the first of the other. Such a text is
   withheld where both stand in a form that 7.5 lists. Where one of them is in an encoding that only the decoded view
   reads, the other's mark takes the characters they share, and the rest of it can go out. A program that writes one value
@@ -756,24 +759,33 @@ decision and may still be served.
    minutes, so once it is approved the swap point looks again at what can have changed (section 8).
 10. Write the receipt. If that fails, refuse (`audit-failed`) and send nothing.
 11. Put the value in the site (for a minted site, the token, minted now if need be: 5.2), literally (no template
-    expansion of `$` or anything else in the value), drop every `STI-*` header, `DPoP`, `Proxy-Authorization`,
-    `Accept-Encoding`, `Accept-Charset`, and any `Range` or `If-Range`, and forward. Never follow a redirect. (A local
-    request with no handle went out at step 4 and keeps `Range` and `If-Range`: it carries no value.) If the upstream
+    expansion of `$` or anything else in the value) and as its UTF-8 bytes, drop every `STI-*` header,
+    `DPoP`, `Proxy-Authorization`, `Accept-Encoding`, `Accept-Charset`, and any `Range` or `If-Range`, and forward. Never
+    follow a redirect. (A local request with no handle went out at step 4 and keeps `Range` and `If-Range`: it carries no value.) If the upstream
     cannot be reached, answer 502 `upstream`; the receipt already says `forward`. A swap point adds no `Via`, though
     RFC 9110 7.6.3 asks a gateway for one: 1.0 was frozen without it, and a 1.x revision may add it.
 
 ### 7.5 Response duties
 
 - Scrub the value of every key from the response, headers and body, in these forms: plain; JSON-escaped once and
-  twice, with and without `\/` (PHP's `json_encode`), and twice with `/` escaped the first time only; percent-encoded the RFC 3986 way and the `encodeURIComponent`
+  twice, with and without `\/` (PHP's `json_encode`), and twice with `/` escaped the first time only, each also with
+  every character past ASCII as `\uXXXX`; percent-encoded the RFC 3986 way and the `encodeURIComponent`
   way, either hex case, `+` for space; HTML (`htmlspecialchars` with `&#039;`, `&#39;`, `&#x27;` and `&apos;` for
   the quote, and every character as a decimal or lowercase or uppercase hex entity); hex in both cases; standard and
   URL-safe base64, whole, without padding, and at all three byte alignments (only the characters whose six bits all
-  come from the value); UTF-16 in either byte order as it reads after a UTF-8 decode. Forms shorter than 8
+  come from the value); UTF-16 in either byte order. Forms shorter than 8
   characters are skipped. Hex entities are written `&#x` with lowercase or uppercase digits; the decoded view below
   reads `&#X` too. Scanning left to right, at each position the longest form that matches is replaced by
   `[secret NAME]`. Where a form of another key's value starts inside a form and ends after it, marking the first would
   leave the rest of the second, so the body or header is withheld (a stream is cut).
+- A value with a character past ASCII comes back in other spellings than its own, with the rest of it as it was. Each of
+  these counts as the value itself, in every rule of this section, where it differs from the ones before it: its UTF-8
+  bytes read as Latin-1 (`é` as `Ã©`, what Node and Python make of a header) and as Windows-1252 (what browsers and MySQL
+  call latin1); and its text written in Latin-1 and in Windows-1252 (`é` as the one byte E9), where every character has a
+  byte there. The last two are bytes and not UTF-8, so of the forms above they have no `\uXXXX`, no numeric entities
+  and no UTF-16: those write the character, which is the value's own spelling. Where such bytes are UTF-8 all the same,
+  they are that text. In Windows-1252 the bytes 81, 8D, 8F, 90 and 9D stand for the control characters of the same
+  number, as WHATWG has it. So the scrub works on bytes: a response decoded as UTF-8 first has lost the letter.
 - Header names are checked too, ignoring letter case (HTTP stacks lowercase names, and a lowercased hex value is the
   whole value): a response header whose name holds a form or a value in any case, plainly or in the decoded view
   below, is dropped whole, since a name cannot carry a `[secret NAME]` mark.
@@ -781,19 +793,23 @@ decision and may still be served.
   number of leading zeros and all the digits there are, and left as they stand when no character has that number),
   every HTML named reference of at most 8 letters that stands for one ASCII character, in
   any letter case (`amp`, `lt`, `quot`, `sol`, `colon`, `lowbar`, `period`, `commat`, `percnt`, `bsol` and the rest of
-  WHATWG's list), `nbsp` as a space, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
-  undone, all of that twice, and NUL characters dropped again at the end. If any value is readable there, or its base64
-  or hex with line ends left out, or any form is still present, withhold the body or header rather than send it:
-  replace it with a short notice that names no value. Implementations MAY undo more. The view is taken of the text
-  with only the forms marked as well as of the text that goes out, since a credential shape (below) may have taken a
-  value's first characters.
+  WHATWG's list), `nbsp` as a space, the other 247 names of HTML 4.01 in their own letter case (`&eacute;` is not
+  `&Eacute;`; PHP's `htmlentities` writes them), `\uXXXX` (two of them that are a surrogate pair are one character),
+  `\xXX`, backslash escapes and percent escapes undone, all of that twice, and NUL characters dropped again at the end.
+  If any value is readable there, or its base64 or hex with line ends left out, or any form is still present, withhold
+  the body or header rather than send it: replace it with a short notice that names no value. A swap point MAY mark such
+  a value in place as `[secret NAME]` instead, all of it as it stands in the text, when what goes out then passes this
+  check. Implementations MAY undo more. The view is taken of the text with only the forms marked as well as of the text
+  that goes out, since a credential shape (below) may have taken a value's first characters.
 - Text right before a value can end in the start of an escape (`%4`, `\u00`, `&#x`), which then takes the first
   characters of the value with it and leaves the rest. A value can hold what looks like an escape itself. So a value
   (and its base64 and hex) also counts as readable when it is read from its own first character on, at any place in the
   text, inside an escape too: each character as it stands, as the escape that starts there, or as the escape that is
   there once those inside it are undone (`%5Cu0061`, `%%36%31`), and what decodes to NUL left out. For a value without
   `&`, `\` and `%` it is enough to start at the places inside an escape and to undo every escape from there on. A value
-  that holds one of the three is read in every one of these ways at every character.
+  that holds one of the three is read in every one of these ways at every character. A numeric entity takes any number of
+  zeros, so an escape has no greatest length: a swap point SHOULD NOT read on anew from each place in one, which takes
+  seconds for 200 KB of zeros when a value is long.
 - A value can hold another key's value (`id:secret`, where `id` is a key too). Where the outer one is in an encoding no form
   lists, the inner one may still be in one, and its mark breaks the outer one up. So what marking the inner ones makes of
   such a value (`[secret ID]:secret`), of its base64 and of its hex counts as that value in the checks of the decoded view.
@@ -1414,7 +1430,7 @@ stops the implementation from starting; C22 a binary body byte for byte, a value
 body and a body of `%00` without a stall (16 MiB and 6 MiB, 4 s each, and the `%00` body in at most twice the time of
 `%20` of its size and a second); C23 a body over `max_body` refused with 413 `too-large`, never forwarded; C24 a relay
 manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in a response header name;
-C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a
+C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character, and the answer ends; C28 a
 value in padded or half-escaped entities, sent 7 bytes at a time, or with its characters apart by runs of NUL (64
 bytes, 200,000 and 300,000), does not stream out before the cut, on A, on a swap point whose longest value is about
 three times the reflected one and on one with no other key; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method, `#`, a default
@@ -1504,9 +1520,12 @@ front, one of 12 characters and one that holds what looks like escapes, and the 
 text and as an event stream, in pieces of 1 and 40 bytes; C65 guesses at part of a value (without its
 first eight characters, its first, its last, or with the first eight wrong) in twelve encodings, alone and after the start
 of an escape, come back unchanged, as a wrong guess of the same length does; C66 a value with
-another key's value in it, at its start, in the middle and twice, written so that only the inner one can be marked; R4 targets that are not exact, sent byte for byte; R7 a value with `$`
-patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests judged at the
-upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is not JSON or not
+another key's value in it, at its start, in the middle and twice, written so that only the inner one can be marked; C67
+values with `éÉ`, `č`, `€½`, `đ` or an emoji in them, the fourth on a Basic site, sent back by a server that reads the header's
+bytes as Latin-1 or as Windows-1252 (JSON, percent, entities by number and by name, base64, hex), by one
+that reads them right and writes JSON in ASCII, Windows-1252 or UTF-16, and in headers, whole and in pieces of 1 and 40
+bytes; R4 targets that are not exact, sent byte for byte; R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500
+generated requests judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is not JSON or not
 an object, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed
 again, M8 an upgrade and hop-by-hop headers given to `http_request`; M9 a request cancelled, or the server's input
 closed, while its card is open: nothing upstream after the yes, and another request's cancellation stops nothing; M10
@@ -1567,7 +1586,7 @@ Scrubbing 4 MB took about the same time after the port as before (JSON 35.6 ms a
 of 8, run binding 10 of 10 on the suite as it stood before PR 65. The JWT assertion claims of PR 65 (C38, C40) came
 with 1.0.0; section 0 has its result and those after it.
 
-The suite as it was on 2026-12-22, before C62 to C66, ran against the three gates of Hushporter 1.0.3 as they were that day. The
+The suite as it was on 2026-12-22, before C62 to C67, ran against the three gates of Hushporter 1.0.3 as they were that day. The
 leak check had 0 hits and its positive control found in every run:
 
 | Gate | HTTP | MCP | Run binding |
@@ -2360,8 +2379,8 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
-- 2026-12-22 and 2026-12-23, night: a search for ways past the response scrub (7.5), before 1.0.3 went out. Nine faults, all of them in
-  every 1.0.x, eight in both programs with a case that failed first on both, and the time one in Go. Two more were in the first
+- 2026-12-22 and 2026-12-23, night: a search for ways past the response scrub (7.5), before 1.0.3 went out. Ten faults, all of them in
+  every 1.0.x, nine in both programs with a case that failed first on both, and the time one in Go. Two more were in the first
   fixes and never released.
   - The cut told what it saw. This text said that where 1 MiB of the held tail decodes to fewer characters than a value has,
     the stream is cut once eight characters in a row of a value are in it, so that no more goes out. An agent that can store
@@ -2397,6 +2416,17 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   - One value inside another (`id:secret`, where `id` is a key too): with one character of the outer one escaped, or in UTF-16
     without its last NUL, only the inner one could be marked, and its mark hid the outer one from the check: everything after it
     went out. What the inner mark leaves of such a value is looked for too now. C66, `inner-value`, `inner-encoded`.
+  - A letter past ASCII. A server that reads header bytes as Latin-1, as Node and Python do, says `Ã©` for `é`. Neither program
+    knew the value in that spelling, so the letter came back changed and everything around it as it was: with a password or a
+    key of that kind, all but one character. In Go that was so for every site in a header, in the reference for Basic only,
+    because it sent such a value as Latin-1 itself, one byte for `é`, and failed with 502 after the receipt for a letter that
+    Latin-1 does not have. The value goes out as UTF-8 now, as the Go swap point sent it. While that was being fixed the
+    Hushporter side found the other way round, a server that answers in Latin-1 or Windows-1252: the same in both. Four more
+    spellings of such a value are looked for now (7.5). It also found that PHP's `htmlentities` hid one, `&eacute;`: the
+    decoded view knew the names of ASCII characters only. The reference also did not know JSON in ASCII with a surrogate
+    pair (`\ud83d\ude00`) nor UTF-16 with such a letter, and it scrubbed headers and MCP results as text, where a byte that is no
+    UTF-8 is lost before it is compared. C67, M5, D29, `spelled-*`, `json-ascii`, `surrogate-pair`, `value-latin1`,
+    `header-as-text`, `mcp-as-text`, `letter-*`. What stays open is in 4.4.
   - Time. The same text, 1 MiB full of one guess, was scrubbed with a key that starts with the guess and with one that differs in
     the last character of it, for guesses of 1 to 39 characters in four encodings. In the Go swap point a right first character
     took 4.8 ms longer (6.8 without), and nothing after the first one showed: its search passed over places by the first byte.
@@ -2416,8 +2446,14 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   the reference read six digits of a number like `&#x505d93009c`, dropped them and took the rest for text, where the Go swap point
   leaves such a number as it stands: a value of hex digits after `AIza3&#x` was cut in one and marked in the other. Both leave it now
   (D26, `entity-digits`). And it found that of two values that share a character the second can go out where no
-  form lists it. That is in 4.4 now and not fixed, as are octal escapes and quoted-printable, which neither program reads. 18 new
-  mutants (266 in all).
+  form lists it. That is in 4.4 now and not fixed, as are octal escapes and quoted-printable, which neither program reads. 31 new
+  mutants (279 in all).
+
+  The first full check of all this missed `padded-stream`, a mutant from October. C27 stopped waiting after five seconds and
+  took no answer for a good one, and the reference had become that slow: the search from inside an escape read on anew from each
+  of 60,000 zeros. 200 KB of them took 12 seconds with a value of 1,000 characters, and one millisecond in 1.0.2. The search
+  now goes over an escape once (D30, `TestLongEscape`), and C27 fails when the answer has not ended after five seconds. The Go
+  search did the same work, but its check for such an entity comes first, so no answer waited for it.
 - 2026-12-22, evening, the names of refusals: `tag:ivanm.dev,2026-03:stand-in:refusal:CODE`, with the month, in place
   of `2026`. RFC 4151 asks for a date on which the tag's owner held the domain, a year alone means its 1 January, and
   ivanm.dev was registered on 2026-02-15. The code, `STI-Refusal` and the status did not change. 7.6 says how a client

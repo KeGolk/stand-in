@@ -138,7 +138,8 @@ export function responseHeaders(gate, up, name, seen = {}) {
     if (CREDENTIAL_HEADER.test(h)) { seen.credential = true; return }
     // A header value that had to be withheld counts as a reflected value, not a withheld body.
     const hs = {}
-    out[h] = gate.scrubber.scrub(v, hs)
+    // fetch gives a header's bytes, one character each.
+    out[h] = gate.scrubber.forBytes().scrub(v, hs)
     if (hs.value || hs.withheld) seen.value = true
     if (hs.credential) seen.credential = true
   })

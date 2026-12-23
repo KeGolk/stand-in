@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
-import { Upstream, Approver, scratch, leaks, plant, sha, track } from './harness.mjs'
+import { Upstream, Approver, scratch, leaks, plant, sha, track, longestRun } from './harness.mjs'
 import { signV4 } from '../poc/sigv4.mjs'
 import { checkDiscovery } from './mcp-discovery.mjs'
 
@@ -26,6 +26,8 @@ const allKeys = [
   { name: 'ASK_KEY', value: plant(), locations: ['https://ask.example.com'], approval: 'writes' },
   // Letters only, so that the value could stand where an HTTP method stands (M10).
   { name: 'WORD_KEY', value: [...randomBytes(40)].map(b => String.fromCharCode(97 + b % 26)).join(''), locations: ['https://word.example.com'] },
+  // A letter past ASCII, which a server can write in other ways than it was sent (M5, 7.5).
+  { name: 'ACUTE_KEY', value: 'pv' + randomBytes(4).toString('hex') + '\u00e9' + randomBytes(16).toString('hex'), locations: ['https://acute.example.com'] },
 ]
 // Keys for features added after the first suite. A server that will not start with one (as it must refuse a member
 // it does not know) is started without it, so the rest can still be scored; the cases that need it fail.
@@ -148,6 +150,12 @@ const cases = [
     for (const form of ['zstd', 'two-headers', 'x-br']) {
       const r = await call('http_request', { key: 'GITHUB_TOKEN', url: `https://api.github.com/repos/kegolk/coded?form=${form}` })
       check(JSON.stringify(r).includes('body-withheld') && !leaks(JSON.stringify(r), [keys[0].value]), `${form}: the coded body was not withheld`)
+    }
+    // A letter past ASCII, read by the server as Latin-1, or answered in Windows-1252 (7.5, C67).
+    const { name, value } = allKeys.find(k => k.name === 'ACUTE_KEY'), after = value.slice(-32)
+    for (const form of ['json', 'percent', 'one-byte', 'one-byte-percent', 'one-byte-base64', 'utf16']) {
+      const r = JSON.stringify(await call('http_request', { key: name, url: `https://acute.example.com/heard?form=${form}` }))
+      check(r.includes(`[secret ${name}]`) && longestRun(r.replaceAll('\\u0000', ''), after) < 8, `${form}: the value with a letter past ASCII was not marked, or part of it came back`)
     }
   }],
   ['M6', 'deny_paths and withhold_fields hold through http_request (sections 5.3 and 7.5)', async () => {

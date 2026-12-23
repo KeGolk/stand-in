@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // The fuzz targets check this implementation against the reference, piece by piece: the reference answers through
@@ -275,6 +277,12 @@ func scrubBody(seed uint64, ops []byte) (vals []string, body []byte, joints []in
 	if rnd.IntN(4) == 0 { // the second goes on from the end of the first
 		vals[1] = vals[0][len(vals[0])-min(rnd.IntN(12)+1, len(vals[0])):] + vals[1]
 	}
+	if seed&3 == 3 { // letters past ASCII, in the first or in both
+		for i := range 1 + rnd.IntN(2) {
+			at := rnd.IntN(len(vals[i]) + 1)
+			vals[i] = vals[i][:at] + []string{"\u00e9", "\u010d", "\u0416", "\u65e5", "\U0001f600"}[rnd.IntN(5)] + vals[i][at:]
+		}
+	}
 	leads := []string{"AIza", "ghp_", "github_pat_", "sk-ant-", "xoxb-", "eyJ", "AKIA", "glpat-", "sti1_", "hvs."}
 	starts := []string{"%", "%4", "%2", "%25", "&", "&#", "&#x", "&#x4", "&#0", "\\", "\\u", "\\u00", "\\u004", "\\x", "\\x4", "\r\n", "\n", "=", "&amp;", "&a"}
 	whole = true
@@ -282,6 +290,9 @@ func scrubBody(seed uint64, ops []byte) (vals []string, body []byte, joints []in
 	for i := 0; i+1 < len(ops) && i < 80; i += 2 {
 		op, arg := ops[i], int(ops[i+1])
 		v := vals[arg&1]
+		if s := spellings([]byte(v)); op>>4 != 9 { // as it is, or as a server reads it that takes its bytes for Latin-1
+			v = string(s[(arg>>5)%len(s)])
+		}
 		joints = append(joints, len(body))
 		switch op >> 4 {
 		case 0, 1: // a form
@@ -302,12 +313,28 @@ func scrubBody(seed uint64, ops []byte) (vals []string, body []byte, joints []in
 			sep := []string{"\x00", "\x00\x00\x00", strings.Repeat("\x00", 20), "%00", "&#0;", "\r\n"}[int(op&15)%6]
 			body = append(body, strings.Join(strings.Split(v, ""), sep)...)
 			whole = whole && sep != "\r\n"
-		case 8: // every other character escaped, one of three ways
-			for j, c := range []byte(v) {
-				if j%2 == arg>>1&1 {
-					body = append(body, c)
-				} else {
-					body = append(body, fmt.Sprintf([]string{"%%%02x", "&#%d;", "&#x%x;", "\\u%04x", "\\x%02x", "&#%08d;"}[int(op&15)%6], c)...)
+		case 8: // letters past ASCII by name, or every other character escaped, one of six ways
+			if op&15 == 15 {
+				body = append(body, named(v)...)
+				break
+			}
+			for j, s := range strings.Split(v, "") {
+				way := []string{"%%%02x", "&#%d;", "&#x%x;", "\\u%04x", "\\x%02x", "&#%08d;"}[int(op&15)%6]
+				c, _ := utf8.DecodeRuneInString(s)
+				if !utf8.ValidString(s) { // one byte a character: the escape names the letter
+					c = rune(s[0])
+				}
+				switch {
+				case j%2 == arg>>1&1:
+					body = append(body, s...)
+				case way[0] == '%':
+					body = append(body, each(s, way)...)
+				case way[1] == 'u' || way[1] == 'x' && c > 0xff:
+					for _, u := range utf16.Encode([]rune{c}) {
+						body = fmt.Appendf(body, "\\u%04x", u)
+					}
+				default:
+					body = fmt.Appendf(body, way, c)
 				}
 			}
 		case 9: // a part

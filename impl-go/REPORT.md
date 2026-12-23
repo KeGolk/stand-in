@@ -588,7 +588,8 @@ In every 1.0.x, each with a case or a unit test that failed first here. The test
 - `next` finds the forms first. A shape ends where a form starts, and one that is still open when its start goes out drops what
   follows only up to the next form. Where another key's form starts inside a form and ends after it, the text is withheld. C63.
 - `inside` looks for a value, its base64 and its hex from every place in an escape on, whole or not at all: a hash of the first
-  eight characters for each place, then one for each length. `speller` reads a value that holds `%`, `&` or `\` itself in every
+  eight characters for each place, then one for each length. An escape of plain characters is gone over once, from its end, however
+  long it is, and `within` finds a value that stands in it whole. `speller` reads a value that holds `%`, `&` or `\` itself in every
   way at every character, with one bit for each of its characters. C64, C65.
 - The tail and the window hold 44 characters more than the longest value reads, the most an escape has. C64.
 - They also hold the longest credential shape (`shapeRead`, 74 characters). With shorter keys the start of an escaped credential
@@ -599,6 +600,10 @@ In every 1.0.x, each with a case or a unit test that failed first here. The test
   alone told by time whether it was right: 4.8 ms for 1 MiB of it. Eight at once are 1.4 ms now and seven nothing.
 - `innerScrubber`: of a value with another key's value in it, what the mark of the inner one leaves is looked for too, and the same
   for its base64 and hex. `FuzzScrub` found that the inner mark hid the outer value (seed `value-in-value`). C66.
+- `spellings`: a value with a character past ASCII is looked for as a server writes it that read its UTF-8 bytes as Latin-1 or as
+  Windows-1252, and as the bytes it has in those two. `formsOf` leaves out what writes a character by its number where the value
+  is no UTF-8. `escapeAt` reads a surrogate pair as one character, and `decodeEntity` the names of
+  HTML 4 past ASCII. C67, `TestValuePastASCII`; `FuzzScrub` has such values too.
 - `formsOf` lists a value written by two JSON writers of which only the inner one escapes `/`, as the reference does.
 - `FuzzScrub` gives the same bytes in the same pieces to both programs and compares what goes out; it is in `check.sh`.
 - Escaped text costs about twice as much as before (SPEC 15), text without escapes the same.

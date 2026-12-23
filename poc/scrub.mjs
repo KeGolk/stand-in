@@ -3,8 +3,10 @@
 // once and twice, with or without `\/`; percent-encoded the RFC 3986 way and the encodeURIComponent way, in either
 // hex case, with `+` for a space; hex in both cases; standard and URL-safe base64, whole and at all three alignments.
 // Added after the 0.1 review: HTML escaping (PHP htmlspecialchars, and every character as a decimal or hex entity),
-// and UTF-16 in either byte order as it reads after a UTF-8 decode. Encodings no list can foresee (half the
-// characters escaped, say) are caught by the decoded view below, which withholds the response instead.
+// and UTF-16 in either byte order. Encodings no list can foresee (half the characters escaped, say) are caught by the
+// decoded view below, which withholds the response instead.
+
+import { isUtf8 } from 'node:buffer'
 
 function base64Cores(buf) {
   const out = []
@@ -19,22 +21,47 @@ function base64Cores(buf) {
 }
 
 const json = s => JSON.stringify(s).slice(1, -1), jsonEsc = s => json(s).replaceAll('/', '\\/')
-const rfc3986 = s => encodeURIComponent(s).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+// JSON in ASCII only, as Python and PHP write it.
+const ascii = s => s.replace(/[\x80-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+const percent = (buf, keep) => [...buf.toString('latin1')].map(c => /[A-Za-z0-9]/.test(c) || keep.includes(c) ? c : '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')).join('')
 const lowerHex = s => s.replace(/%[0-9A-F]{2}/g, m => m.toLowerCase())
 const HTML = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }
 const htmlForms = s => ["&#039;", "&#39;", "&#x27;", "&apos;"].map(q => s.replace(/[&<>"']/g, c => HTML[c] ?? q))
 const entities = s => [[...s].map(c => `&#${c.codePointAt(0)};`).join(''), [...s].map(c => `&#x${c.codePointAt(0).toString(16)};`).join(''), [...s].map(c => `&#x${c.codePointAt(0).toString(16).toUpperCase()};`).join('')]
 const utf16 = s => [[...s].map(c => c + '\0').join(''), [...s].map(c => '\0' + c).join('')]
+// The same as the bytes themselves, for the byte view: `é` is E9 00 there, which no UTF-8 decode reads as a letter.
+const utf16Bytes = s => { const b = Buffer.from(s, 'utf16le'); return [b.toString('latin1'), Buffer.from(b).swap16().toString('latin1')] }
 
-export function forms(value) {
-  const buf = Buffer.from(value)
-  const all = [value, buf.toString('hex'), buf.toString('hex').toUpperCase(), ...base64Cores(buf)]
-  let j = value
-  for (let i = 0; i < 2; i++) { j = jsonEsc(j); all.push(j, j.replaceAll('\\/', '/')) }
-  all.push(json(json(value)))
-  for (const p of [encodeURIComponent(value), rfc3986(value)]) for (const f of [p, lowerHex(p)]) all.push(f, f.replaceAll('%20', '+'))
-  all.push(...htmlForms(value), ...entities(value), ...utf16(value))
+// The forms of one spelling of a value: `text`, and `buf`, the bytes it is sent in. Where the bytes are no UTF-8 there is no
+// text (below), and what escapes a character by its number writes the value itself.
+function formsOf({ text, buf }, bytes) {
+  const v = text ?? buf.toString('latin1'), written = [v], coded = [buf.toString('hex'), buf.toString('hex').toUpperCase(), ...base64Cores(buf)]
+  let j = v
+  for (let i = 0; i < 2; i++) { j = jsonEsc(j); written.push(j, j.replaceAll('\\/', '/')) }
+  written.push(json(json(v)), ...htmlForms(v))
+  if (text !== null && ascii(v) !== v) for (const e of [s => ascii(json(s)), s => ascii(jsonEsc(s))]) { const two = e(e(v)); coded.push(e(v), two, two.replaceAll('\\/', '/')) }
+  for (const p of [percent(buf, "-_.!~*'()"), percent(buf, '-_.~')]) for (const f of [p, lowerHex(p)]) coded.push(f, f.replaceAll('%20', '+'))
+  if (text !== null) coded.push(...entities(v))
+  const wide = text === null ? [] : bytes ? utf16Bytes(v) : utf16(v)
+  const all = [...(bytes && text !== null ? written.map(asBytes) : written), ...coded, ...wide]
   return [...new Set(all)].filter(f => f.length >= 8).sort((a, b) => b.length - a.length)
+}
+const asText = text => ({ text, buf: Buffer.from(text) })
+export const forms = value => formsOf(asText(value), false)
+
+// The other ways a value past ASCII is spelled. A server that reads the UTF-8 bytes as Latin-1 (Node and Python do so with
+// headers) or as Windows-1252 (what browsers and MySQL call latin1) makes `Ã©` of `é`, and one that answers in one of those two
+// writes `é` as the one byte E9. An echo writes that, and the rest of the value as it is, so each such spelling is looked
+// for as the value itself is. W1252: the characters for the bytes 80 to 9F.
+const W1252 = '\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178'
+const spellings = value => {
+  const latin1 = asBytes(value), all = [asText(value)]
+  if (latin1 === value) return all
+  all.push(asText(latin1), asText(latin1.replace(/[\x80-\x9f]/g, c => W1252[c.charCodeAt(0) - 128])))
+  const windows = [...value].map(c => { const at = W1252.indexOf(c); return at >= 0 ? String.fromCharCode(128 + at) : /[\x80-\x9f]/.test(c) ? '\u0100' : c }).join('')
+  // Only where every character has a byte there. Bytes that are UTF-8 all the same are that text.
+  for (const one of [value, windows]) if (!/[^\0-\xff]/.test(one)) { const buf = Buffer.from(one, 'latin1'); all.push(isUtf8(buf) ? asText(buf.toString('utf8')) : { text: null, buf }) }
+  return all.filter((s, i) => all.findIndex(o => o.buf.equals(s.buf)) === i)
 }
 
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -49,21 +76,42 @@ const NAMED = {
   commat: '@', lsqb: '[', lbrack: '[', bsol: '\\', rsqb: ']', rbrack: ']', hat: '^', lowbar: '_', underbar: '_', grave: '`', lcub: '{',
   lbrace: '{', verbar: '|', vert: '|', rcub: '}', rbrace: '}',
 }
+// The names HTML 4 has for characters past ASCII, in their own letter case (`&Eacute;` is not `&eacute;`): what PHP's htmlentities
+// writes. A number (hex) is the code point of the name after it, and each further name is one more.
+const LETTERS = new Map(), LETTER_NAMES = `
+  a1 iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute
+  micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring
+  AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml
+  times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil
+  egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash
+  ugrave uacute ucirc uuml yacute thorn yuml 152 OElig oelig 160 Scaron scaron 178 Yuml 192 fnof 2c6 circ 2dc
+  tilde 391 Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho 3a3 Sigma
+  Tau Upsilon Phi Chi Psi Omega 3b1 alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi
+  omicron pi rho sigmaf sigma tau upsilon phi chi psi omega 3d1 thetasym upsih 3d6 piv 2002 ensp emsp 2009
+  thinsp 200c zwnj zwj lrm rlm 2013 ndash mdash 2018 lsquo rsquo sbquo 201c ldquo rdquo bdquo 2020 dagger
+  Dagger bull 2026 hellip 2030 permil 2032 prime Prime 2039 lsaquo rsaquo 203e oline 2044 frasl 20ac euro 2111
+  image 2118 weierp 211c real 2122 trade 2135 alefsym 2190 larr uarr rarr darr harr 21b5 crarr 21d0 lArr uArr
+  rArr dArr hArr 2200 forall 2202 part exist 2205 empty 2207 nabla isin notin 220b ni 220f prod 2211 sum minus
+  2217 lowast 221a radic 221d prop infin 2220 ang 2227 and or cap cup int 2234 there4 223c sim 2245 cong 2248
+  asymp 2260 ne equiv 2264 le ge 2282 sub sup nsub 2286 sube supe 2295 oplus 2297 otimes 22a5 perp 22c5 sdot
+  2308 lceil rceil lfloor rfloor 2329 lang rang 25ca loz 2660 spades 2663 clubs 2665 hearts diams`
+{ let n = 0; for (const w of LETTER_NAMES.trim().split(/\s+/)) if (/^[0-9a-f]+$/.test(w)) n = parseInt(w, 16); else LETTERS.set(w, n++) }
 const cp = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
 // In the byte view (one character per byte, as latin1 reads them) a code point stands as its UTF-8 bytes.
 export const asBytes = s => Buffer.from(s, 'utf8').toString('latin1')
 const cpBytes = n => asBytes(cp(n))
 // Numeric entities may carry any number of leading zeros (`&#00000097;` is "a" in every browser). One takes every digit
 // there is, and stays as it is when it stands for no character.
-const ESCAPE = /&#x0*([0-9a-f]{1,6})(?![0-9a-f]);?|&#0*([0-9]{1,7})(?![0-9]);?|&([a-z]{2,8});|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
+// A character past U+FFFF is two `\u` escapes in JSON.
+const ESCAPE = /&#x0*([0-9a-f]{1,6})(?![0-9a-f]);?|&#0*([0-9]{1,7})(?![0-9]);?|&([a-z][a-z0-9]{1,7});|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(.)|%([0-9a-f]{2})/gis
 // One regex, one pass: seven separate replaces cost seven scans of a large response. NUL bytes go first, in a native
 // replaceAll: as a regex match each one would cost a callback, and a binary body can be mostly NUL.
 // A `%00` the regex would read as a percent escape (any not right after a backslash, which `\\(.)` would take) is
 // turned into the NUL it decodes to by a native replace first: a body of `%00` would otherwise cost one callback each.
 const PCT_NUL = /(?<!\\)%00/g
-const meant = c => (m, hx, dec, named, u, x, any, pct) =>
-  hx || dec ? (n => n < 0x110000 ? c(n) : m)(hx ? parseInt(hx, 16) : Number(dec)) : named ? (NAMED[named.toLowerCase()] ?? m)
-    : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? (any === '0' ? '\0' : any) : String.fromCharCode(parseInt(pct, 16))
+const meant = c => (m, hx, dec, named, hi, lo, u, x, any, pct) =>
+  hx || dec ? (n => n < 0x110000 ? c(n) : m)(hx ? parseInt(hx, 16) : Number(dec)) : named ? (LETTERS.has(named) ? c(LETTERS.get(named)) : NAMED[named.toLowerCase()] ?? m)
+    : hi ? c(0x10000 + ((parseInt(hi, 16) & 0x3ff) << 10 | parseInt(lo, 16) & 0x3ff)) : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? (any === '0' ? '\0' : any) : String.fromCharCode(parseInt(pct, 16))
 const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(PCT_NUL, '\0').replace(ESCAPE, meant(c))
 // A numeric entity padded with 32 or more zeros, plainly or after one round of decoding, is how a value is spread over
 // more text than a stream window holds (one character per 60 KB of zeros, say). No real page pads an entity like
@@ -303,13 +351,18 @@ class Inside {
     }
     for (let j = 0; j < from.length; j++) {
       const f = from[j] + 1, e = to[j]
-      let plain = e - f < 8
+      let plain = true
       for (let p = f; plain && p < e; p++) { const c = s.charCodeAt(p); plain = !isStart(c) && c !== 10 && c !== 13 }
-      // Mostly the rest of an escape is a few characters that stand for themselves.
+      // Mostly the rest of an escape is a few characters that stand for themselves. It can also be a number with any
+      // count of zeros, so the hash goes along from its end, no further than a value is long: read again from each
+      // place on, 200 KB of zeros took 12 seconds (16.15).
       if (plain) {
-        for (const v of views) for (let a = e - 1, hash = 0, on = v.at(then[j]); a >= f; a--) {
-          hash = hash + Math.imul(s.charCodeAt(a), this.pow[e - 1 - a]) | 0
-          if (this.#goesOn(v, s, a, e, hash, on)) return true
+        for (const v of views) {
+          if (e - f >= 8 && this.#within(v.list, s.slice(f, e))) return true
+          for (let a = e - 1, hash = 0, on = v.at(then[j]); a >= f && e - a <= this.most; a--) {
+            hash = hash + Math.imul(s.charCodeAt(a), this.pow[e - 1 - a]) | 0
+            if (this.#goesOn(v, s, a, e, hash, on)) return true
+          }
         }
         continue
       }
@@ -326,6 +379,20 @@ class Inside {
           const h = v.flat ? head.replace(/[\r\n]+/g, '') : head, hs = this.#hash(h)
           if (this.#goesOn(v, h, 0, h.length, hs[h.length], v.at(on), hs)) return true
         }
+      }
+    }
+    return false
+  }
+  // Is a value there whole in `t`, the rest of an escape?
+  #within({ ns, of, some, first, w }, t) {
+    const h = this.#hash(t), pow = this.pow
+    for (let a = 0; a + w <= t.length; a++) {
+      if (!first[(h[a + w] - Math.imul(h[a], pow[w])) >>> 14]) continue
+      for (let i = 0; i < ns.length; i++) {
+        const n = ns[i]
+        if (a + n > t.length) continue
+        const x = h[a + n] - Math.imul(h[a], pow[n]) | 0
+        if (some[x >>> 14] && of.get(x)?.includes(t.slice(a, a + n))) return true
       }
     }
     return false
@@ -395,10 +462,11 @@ export class Scrubber {
   constructor(secrets, { bytes = false, inner: alone = false } = {}) {
     this.#secrets = secrets
     this.bytes = bytes
-    const view = bytes ? asBytes : s => s
+    // Each spelling with `value`, how it reads in the text this scrubber is for.
+    if (!alone) secrets = secrets.flatMap(({ name, value }) => spellings(value).map(s => ({ ...s, name, value: bytes ? s.buf.toString('latin1') : s.text ?? s.buf.toString('latin1') })))
     this.mark = new Map()
     const list = []
-    for (const { name, value } of secrets) for (const f of forms(value).map(view)) if (!this.mark.has(f)) { this.mark.set(f, `[secret ${name}]`); list.push(f) }
+    for (const s of secrets) for (const f of formsOf(s, bytes)) if (!this.mark.has(f)) { this.mark.set(f, `[secret ${s.name}]`); list.push(f) }
     list.sort((a, b) => b.length - a.length)
     // Forms first: at a place where a form and a shape both start, the value's own mark wins.
     this.re = new Union([...list.map(escapeRe), ...SHAPE_GROUPS])
@@ -409,17 +477,16 @@ export class Scrubber {
     const inner = alone ? [] : secrets.map(({ value }) => secrets.filter(o => o.value && o.value !== value && value.includes(o.value)))
       .map(held => held.length ? new Scrubber(held, { bytes, inner: true }) : null)
     const asLeft = (i, v) => inner[i] ? [v, inner[i].marked(v).forms] : [v]
-    const raw = [...new Set(secrets.flatMap((s, i) => asLeft(i, view(s.value))))]
+    const raw = [...new Set(secrets.flatMap((s, i) => asLeft(i, s.value)))]
     const anyOf = list => list.length ? new RegExp([...new Set(list)].map(escapeRe).join('|')) : /(?!)/
     this.raw = anyOf(raw)
     // Encoded forms (base64 cores + hex >= 8 chars) checked on decoded / CRLF-stripped views
     // so composed encodings (JSON-escaped base64 `\/`, URL-encoded base64, MIME-wrapped base64)
     // cannot slip past raw-only post-scrub verification.
     const encSet = new Set()
-    for (const [i, { value }] of secrets.entries()) {
-      const buf = Buffer.from(value)
+    for (const [i, { buf }] of secrets.entries()) {
       for (const e of [buf.toString('hex'), buf.toString('hex').toUpperCase(), ...base64Cores(buf)]) {
-        for (const ve of asLeft(i, view(e))) if (ve.length >= 8) encSet.add(ve)
+        for (const ve of asLeft(i, e)) if (ve.length >= 8) encSet.add(ve)
       }
     }
     const encList = [...encSet].sort((a, b) => b.length - a.length)

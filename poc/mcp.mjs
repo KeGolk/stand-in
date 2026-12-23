@@ -111,7 +111,7 @@ async function httpRequest(a, gone) {
   // A body in a coding fetch did not decode is withheld, as over HTTP (7.5).
   const coded = undecoded(up)
   if (coded) { seen.withheld = true; await up.body?.cancel() }
-  const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name, seen), body: coded ? '' : cutFields(gate.scrubber.scrub(Buffer.from(await up.arrayBuffer()).toString('utf8'), seen), d.forward.fields, seen) }
+  const out = { status: up.status, headers: responseHeaders(gate, up, d.forward.name, seen), body: coded ? '' : cutFields(Buffer.from(gate.scrubber.forBytes().scrub(Buffer.from(await up.arrayBuffer()).toString('latin1'), seen), 'latin1').toString('utf8'), d.forward.fields, seen) }
   if (coded) out.headers['sti-notice'] = [out.headers['sti-notice'], 'body-withheld'].filter(Boolean).join(', ')
   noticeOf(gate, d.forward, seen)
   return { content: text(out), structuredContent: out }

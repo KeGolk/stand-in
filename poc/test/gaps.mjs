@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomInt } from 'node:crypto'
 import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
 import { Scrubber, StreamScrub, WITHHELD, decodedView } from '../scrub.mjs'
@@ -664,5 +664,57 @@ test('D28 a stream lets nothing out of the hex or the base64 of a value, or of a
       const o = flow(s, event(f(h)), step), out = longestRun(said(o.out), h)
       assert.ok(out < 6 && (o.cut || /\[(?:secret K|credential)\]/.test(o.out)), `a key of ${n} characters, ${what} as ${way}, in pieces of ${step}: ${out} of ${h.length} characters came out${o.cut ? '' : ', and it was not cut'}`)
     }
+  }
+})
+
+test('D29 a value with a letter past ASCII does not go out in another spelling of it: read as Latin-1 or Windows-1252, or written in one byte a character', () => {
+  const windows = new TextDecoder('windows-1252'), hx = (c, n) => c.toString(16).padStart(n, '0'), after = randomBytes(24).toString('hex')
+  const units = s => Array.from({ length: s.length }, (_, i) => (s.charCodeAt(i) < 0x80 ? s[i] : '\\u' + hx(s.charCodeAt(i), 4))).join('')
+  const NAMES = { é: 'eacute', É: 'Eacute', '½': 'frac12', '€': 'euro', Ã: 'Atilde', '©': 'copy', â: 'acirc', '‚': 'sbquo', '¬': 'not', Â: 'Acirc', Ä: 'Auml', '‘': 'lsquo', '‰': 'permil', ð: 'eth', Ÿ: 'Yuml', '˜': 'tilde', Ð: 'ETH', '–': 'ndash', æ: 'aelig', '—': 'mdash', '¥': 'yen' }
+  const named = t => [...t].map(c => (NAMES[c] ? `&${NAMES[c]};` : c)).join('')
+  // What each server says back, as the bytes it writes. `one`: the letter in Windows-1252, where it has a byte there.
+  for (const [letter, one, ...rest] of [['é', 0xe9], ['€', 0x80], ['đ'], ['Ж'], ['日'], ['😀'], ['Ã©', 0xc3, 0xa9], ['É½', 0xc9, 0xbd]]) {
+    const v = 'pv' + randomBytes(3).toString('hex') + letter + after, b = Buffer.from(v), s = new Scrubber([{ name: 'K', value: v }])
+    const texts = { 'as it is': v, 'read as Latin-1': b.toString('latin1'), 'read as Windows-1252': windows.decode(b) }
+    const said = Object.entries(texts).flatMap(([what, t]) => [[what, Buffer.from(t)], [`${what}, JSON in ASCII`, Buffer.from(units(t))], [`${what}, UTF-16`, Buffer.from(t, 'utf16le')], [`${what}, UTF-16, high byte first`, Buffer.from(t, 'utf16le').swap16()],
+      ...(['hex', 'base64'].map(e => [`${what}, ${e}`, Buffer.from(Buffer.from(t).toString(e))])), [`${what}, percent`, Buffer.from(encodeURIComponent(t))], [`${what}, entities`, Buffer.from([...t].map(c => `&#${c.codePointAt(0)};`).join(''))]])
+    if (one) {
+      const w = Buffer.concat([Buffer.from(v.slice(0, 8)), Buffer.from([one, ...rest]), Buffer.from(after)])
+      said.push(['one byte', w], ['one byte, percent', Buffer.from(encodeURIComponent(v.slice(0, 8)) + [...w.subarray(8, -after.length)].map(c => '%' + hx(c, 2)).join('') + after)], ['one byte, hex', Buffer.from(w.toString('hex'))], ['one byte, base64', Buffer.from(w.toString('base64'))])
+    }
+    for (const [what, t] of said) for (const step of [1, 7, 4000]) {
+      const o = flow(s.forBytes(), `{"got":"${t.toString('latin1')}"} and more${' '.repeat(600)}`, step)
+      truthy(!o.cut && o.out.trimEnd() === '{"got":"[secret K]"} and more', `${letter}, ${what}, in pieces of ${step}: ${o.cut ? 'cut' : 'not marked'}`)
+    }
+    // As text, which is how a receipt and a refusal are cleaned: nothing of the value stays there either.
+    for (const [what, t] of said) if (!/UTF-16|^one byte$/.test(what)) truthy(s.scrub(`x ${t} y`) === 'x [secret K] y', `${letter}, ${what}: not marked in text`)
+    // As PHP's htmlentities writes it: no form, but the decoded view reads it.
+    for (const [what, t] of Object.entries(texts)) {
+      const o = s.forBytes().scrub(Buffer.from(named(t)).toString('latin1'))
+      truthy(longestRun(o, after) < 8, `${letter}, ${what}, named entities: the value came out`)
+      truthy(named(t) === t || o === WITHHELD, `${letter}, ${what}, named entities: not withheld`)
+    }
+    // Half of it escaped: the decoded view reads it.
+    const half = t => [...t].map((c, i) => (i % 2 || c.charCodeAt(0) >= 0x80 ? c : '%' + hx(c.charCodeAt(0), 2))).join('')
+    for (const t of [half(v), half(units(v)), `&#x${hx(v.codePointAt(0), 2)};` + v.slice(1)]) truthy(longestRun(decodedView(s.forBytes().scrub(Buffer.from(t).toString('latin1'))), after) < 8, `${letter}: half escaped, the value came out`)
+    // What only looks like it goes through.
+    for (const near of [v.replace(letter, 'e'), v.slice(0, 8) + letter, after]) truthy(s.forBytes().scrub(Buffer.from(near).toString('latin1')) === Buffer.from(near).toString('latin1'), `${letter}: something else was taken for it`)
+  }
+})
+
+test('D30 an escape can be any length, and is read once, not again from every place in it (2026-12-23)', () => {
+  const took = f => { const t = performance.now(); f(); return performance.now() - t }, zeros = '0'.repeat(200000)
+  const hex = n => '1a' + randomBytes(n / 2).toString('hex'), pct = s => [...s].map(c => '%' + c.charCodeAt(0).toString(16)).join('')
+  const long = hex(1000), short = hex(20), digits = '0000' + randomInt(100000, 1000000), s = new Scrubber([long, short, digits].map((value, i) => ({ name: 'K' + i, value }))).forBytes()
+  for (const [what, t] of Object.entries({ decimal: '&#' + zeros, hexadecimal: '&#x' + zeros, 'one with an end': '&#' + zeros + '65; and more' })) {
+    let out
+    const one = took(() => { out = s.scrub(t) }), sent = took(() => flow(s, t, 16384))
+    assert.equal(out, t)
+    assert.ok(one < 1500 && sent < 1500, `${what}: ${one.toFixed(0)} ms as one text, ${sent.toFixed(0)} ms in pieces`)
+  }
+  // What the escape takes with it is still found: the first characters of a value, or all of one with NULs in it.
+  for (const n of [0, 3, 8, 31, 32, 100, 990, 1000, 1010, 5000]) {
+    for (const v of [long, short]) for (const k of [1, 2, 4]) assert.equal(s.scrub(`"&#x${zeros.slice(0, n)}${v.slice(0, k)}${pct(v.slice(k))}"`), WITHHELD, `${n} zeros, then ${k} characters of a value of ${v.length}`)
+    assert.equal(s.scrub(`"&#${zeros.slice(0, n)}${[...digits].join('\0\0')};"`), WITHHELD, `${n} zeros, then a value with NULs in it`)
   }
 })
