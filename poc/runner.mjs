@@ -7,9 +7,10 @@
 import { accessSync, closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { constants as os } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
-import { Scrubber, StreamScrub } from './scrub.mjs'
+import { Scrubber, StreamScrub, QUEUE } from './scrub.mjs'
 import { Receipts } from './receipts.mjs'
 
 // Programs that run code they are given (a script, `-c`, `-e`, a plugin, a subcommand that execs): a key bound to
@@ -456,13 +457,21 @@ export async function run(cfg, { names, argv, env = process.env, cwd = process.c
   const child = spawn(d.program, d.args, { argv0: d.argv0, env: d.env, cwd, stdio: [d.stdin ? 'pipe' : 'inherit', 'pipe', 'pipe'] })
   if (d.stdin) { child.stdin.on('error', () => {}); child.stdin.end(d.stdin) }
   let withheld = false
-  const pump = (from, to) => new Promise(done => {
+  const pump = async (from, to) => {
     const s = new StreamScrub(scrubber)
     let cut = false
-    const put = f => { if (cut) return; try { const t = f(); if (t) to.write(Buffer.from(t, 'latin1')) } catch { cut = withheld = true } }
-    from.on('data', c => put(() => s.push(c.toString('latin1'))))
-    from.on('end', () => { put(() => s.end()); done() })
-  })
+    // Waits once QUEUE bytes are unread, as the HTTP binding does.
+    const put = async pieces => {
+      while (!cut) {
+        let next
+        try { next = pieces.next() } catch { cut = withheld = true; return }
+        if (next.done) return
+        if (to.write(Buffer.from(next.value, 'latin1')) === false && to.writableLength >= QUEUE) await once(to, 'drain').catch(() => { cut = true })
+      }
+    }
+    try { for await (const c of from) await put(s.pieces(c.toString('latin1'))) } catch { /* the pipe broke: what came is all there is */ }
+    await put(s.rest())
+  }
   const status = new Promise(done => {
     child.on('error', () => done(127))
     child.on('close', (code, signal) => done(signal ? 128 + (os.signals[signal] ?? 0) : code))

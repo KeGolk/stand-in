@@ -5,6 +5,8 @@
 //   {"op":"denied","path":B64,"deny":[...]}        true or false
 //   {"op":"handles","text":B64}                     [[start, end, valid], ...]
 //   {"op":"cut","body":B64,"fields":[...],"chunks":[n, ...]}   {"out":B64,"found":bool}
+//   {"op":"scrub","values":[STRING...],"body":B64,"chunks":[n, ...]}   {"out":B64,"found":[value,credential]}, out null
+//                                                   when it is cut; with no "chunks", the text as a header value
 //   {"op":"canonical","target":B64}                 true or false
 //   {"op":"tokenurl","url":STRING}                  true or false
 //   {"op":"tokenof","kind":K,"text":B64,"now":SECONDS}   {"token","life","refresh"} or null (text that is not UTF-8 is no answer)
@@ -16,7 +18,7 @@ import { createInterface } from 'node:readline'
 import { isUtf8 } from 'node:buffer'
 import { denied } from '../poc/grant.mjs'
 import { HANDLE, checksum } from '../poc/handle.mjs'
-import { FieldCut } from '../poc/scrub.mjs'
+import { FieldCut, Scrubber, StreamScrub, WITHHELD, WITHHELD_KEY } from '../poc/scrub.mjs'
 import { canonicalTarget } from '../poc/sigv4.mjs'
 import { tokenURLOK, tokenOf } from '../poc/mint.mjs'
 import { listedRefusal } from '../poc/runner.mjs'
@@ -32,6 +34,21 @@ const ops = {
     for (const n of q.chunks ?? []) { out += f.push(body.slice(at, at + n)); at += n }
     out += f.push(body.slice(at)) + f.end()
     return { out: Buffer.from(out, 'latin1').toString('base64'), found: !!f.seen.credential }
+  },
+  scrub: q => {
+    const body = str(q.body), s = new Scrubber(q.values.map((value, i) => ({ name: 'K' + i, value }))).forBytes(), st = new StreamScrub(s)
+    let out = '', at = 0, seen = {}
+    if (!q.chunks) {
+      out = s.scrub(body, seen)
+      if (out === WITHHELD || out === WITHHELD_KEY) out = null
+    } else {
+      seen = st.seen
+      try {
+        for (const n of q.chunks) { out += st.push(body.slice(at, at + n)); at += n }
+        out += st.push(body.slice(at)) + st.end()
+      } catch (e) { if (!seen.withheld) throw e; out = null }
+    }
+    return { out: out === null ? null : Buffer.from(out, 'latin1').toString('base64'), found: [!!seen.value, !!seen.credential] }
   },
   canonical: q => canonicalTarget(str(q.target)),
   basic: q => { const c = basicCredential(str(q.value)); return c === null ? null : Buffer.from(c, 'latin1').toString('base64') },

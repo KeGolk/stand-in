@@ -1015,14 +1015,10 @@ func runMain(cfgPath string, names, argv []string, stdout, stderr io.Writer) int
 			n, rerr := r.Read(buf)
 			final := rerr != nil
 			if !cut {
-				chunk, c := st.feed(buf[:n], final)
-				if c {
-					cut = true
+				if cut = st.feedTo(buf[:n], final, func(b []byte) { w.Write(b) }); cut {
 					mu.Lock()
 					withheld = true
 					mu.Unlock()
-				} else if len(chunk) > 0 {
-					w.Write(chunk)
 				}
 			}
 			if final {

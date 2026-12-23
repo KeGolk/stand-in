@@ -2,9 +2,12 @@
 
 ## 1.0.3 (2026-12-23)
 
-Security release (details in SPEC 16.15, the entries of 2026-12-22). Most of it comes from a review of the text against both
-programs, sentence by sentence, on the day 1.0.2 came out. The wire format is unchanged, except the text in front of the
-code in a refusal's `type`.
+Security release (details in SPEC 16.15, the entries of 2026-12-22 and 2026-12-23). Most of it comes from a review of the text
+against both programs, sentence by sentence, on the day 1.0.2 came out, and from a search for ways past the response scrub the
+night after. The wire format is unchanged, except the text in front of the code in a refusal's `type`.
+
+**Update if an agent can get text it chose back from an upstream** (an issue, a file, a message, an error that repeats the
+request). Until this version such text could give the agent a key, whole or in parts: see the next list but one.
 
 What can stop working:
 
@@ -17,8 +20,37 @@ What can stop working:
 - A client that compares the whole `type` of a refusal must read the code after the last colon, or `STI-Refusal`.
 - A read that the user allowed for a while asks again when the client changes a header the card did not show. Tracing
   headers and retry counters do not count (SPEC 8 has the list).
+- A streamed answer is cut when more than 1 MiB of escaped NULs (`%00`, `&#0;`, `\u0000`) stands after a few characters of other
+  text, whatever that text is. Raw NUL bytes, as in a disk image, pass at any length.
 
-Fixed by the review, some of it in one implementation only, the most serious first:
+Fixed in the response scrub. All of these are in every 1.0.x, in both implementations unless it says otherwise. The first and the
+last need only an upstream that gives back text the agent chose; the others need one that sends the key itself back, such as a
+page that repeats the headers of the request:
+
+- An agent could find out a key a few characters at a time. A stream in which more than 1 MiB of text decodes to nothing was cut
+  only when eight characters in a row of a value stood before it, so what became of a stored text said whether a guess was right.
+  In a test against our own upstream, 226 stored files gave 32 characters of a key, in under two minutes. Such a stream is
+  now cut whatever it says, and a part of a value gets no answer anywhere (SPEC 7.5).
+- Text right before a value could take the start of it along. Text that ends in the start of a credential shape (`AIza` and some
+  letters) was marked `[credential]` together with the first characters of the value after it, and the rest came through: 34 of
+  35 characters. Text that ends in the start of an escape (`%4`, `\u00`, `&#x`) did the same where the upstream escaped every
+  character: 30 of 32 came through.
+- A value that itself holds a `%`, an `&` or a `\` came through whole when the upstream escaped every character of it, or every
+  character but the `\`.
+- A value escaped twice, in entities with many zeros, came through in part when it arrived in small pieces, and whole when it was
+  short. So did the hex or base64 of a value in escapes: up to half of it.
+- A new credential that an upstream hands out, written in escapes and sent in small pieces, came through in part before the
+  stream was cut: up to 31 of 74 characters with a key of 35 characters, more with shorter keys.
+- Where one key's value begins with the characters another ends in, and both stood so in a text, the rest of the second came
+  through.
+- Where one key's value holds another's (`id:secret`, where `id` is a key too) and the upstream wrote it with only some
+  characters escaped, the inner one was marked and the rest came through.
+- In `standin-go`, a text full of guesses took about 70% longer to scrub when the first character of a value was right. Now eight
+  characters have to be right at once to change anything. In the reference the first character still makes about 3%.
+- The price: text with escapes takes about twice as long to scrub as before (1 MB of JSON 30 ms in `standin-go`, 39 in the
+  reference), text without them no longer (SPEC 15).
+
+Fixed by the review of the text, some of it in one implementation only, the most serious first:
 
 - A local swap point answers only requests sent to its own address (`127.0.0.1`, `localhost` or `[::1]` with its port), and
   none that a web page sent: another `Host`, a foreign `Origin` or a cross-site `Sec-Fetch-Site` gets 403 (SPEC 7.1).
@@ -59,7 +91,9 @@ Fixed before the review, the same day:
 
 The suites (an implementation that passed before may fail them):
 
-- New cases C50 to C60, M9, M10 and X11, and rows in C10d, C11, C16, C18, C21, C32, C37 and M1.
+- New cases C50 to C60, C62 to C66, M9, M10 and X11, and rows in C10d, C11, C16, C18, C21, C28, C32, C37 and M1.
+- The suite looks for a value after every step of undoing escapes, not only after the last: one that is whole after a step can be
+  gone after the next.
 - What a stream let out before it was cut is judged too, by the cases and by the leak check. The suite's client threw it away.
 - C32 tries every prefix in the table of 7.5 on each run, and sends a private key whose end is missing.
 - `selftest.sh` names the case that caught each broken copy.

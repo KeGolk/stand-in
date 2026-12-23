@@ -4,7 +4,7 @@ Where Stand-in stands on 2026-12-23 (version 1.0.3) and what comes next, in orde
 
 ## Where it stands
 
-- Version 1.0.0 frozen and public (2026-12-11). Every condition in SPEC section 0 is met: both implementations conform (HTTP 73/73, MCP 10/10, run binding 11/11), 0 differences in differential fuzzing, every mutant caught (248), leak check clean with its positive control, and Hushporter 1.0.0 passed the suite of its day. What is open on later Hushporter gates is in SPEC section 12.
+- Version 1.0.0 frozen and public (2026-12-11). Every condition in SPEC section 0 is met: both implementations conform (HTTP 78/78, MCP 10/10, run binding 11/11), 0 differences in differential fuzzing, every mutant caught (266), leak check clean with its positive control, and Hushporter 1.0.0 passed the suite of its day. What is open on later Hushporter gates is in SPEC section 12.
 - Versions 1.0.1 (2026-12-18), 1.0.2 (2026-12-22) and 1.0.3 (2026-12-23), security releases.
 - Own public repository at `KeGolk/stand-in`, Apache-2.0, full history from Hushporter's `protocol/`.
 - Research up to 2026-12-08 (SPEC section 2): nothing

@@ -6,26 +6,31 @@ import (
 	"testing"
 )
 
-// replaceLinear is replaceTo as it was before the four-byte filter: every form
-// that starts with the byte is tried at every place.
+// replaceLinear is marked without the filter by the first eight bytes: every form that starts
+// with the byte is tried at every place.
 func (sc *Scrubber) replaceLinear(data []byte) []byte {
 	var out []byte
 	i, from := 0, 0
-	for i < len(data) {
-		var f *form
+	formAt := func(i int) *form {
 		for _, fi := range sc.byFirst[data[i]] {
 			if bytes.HasPrefix(data[i:], sc.forms[fi].b) {
-				f = &sc.forms[fi]
-				break
+				return &sc.forms[fi]
 			}
 		}
-		if f != nil {
+		return nil
+	}
+	for i < len(data) {
+		if f := formAt(i); f != nil {
 			out = append(append(out, data[from:i]...), f.rep...)
 			i += len(f.b)
 			from = i
 			continue
 		}
-		if n := shapeAt(data[i:]); n > 0 && !sc.fold {
+		to := i + 1 // a shape ends where a form starts
+		for to < len(data) && formAt(to) == nil {
+			to++
+		}
+		if n := shapeAt(data[i:to]); n > 0 && !sc.fold {
 			out = append(append(out, data[from:i]...), credentialMark...)
 			i += n
 			from = i
@@ -58,7 +63,7 @@ func TestFormFilterSameAsLinear(t *testing.T) {
 				b = append(b, byte(r.Intn(256)))
 			}
 		}
-		got, _ := sc.replace(b, true, nil)
+		got := sc.scrubAll(b)
 		want := sc.replaceLinear(b)
 		if !bytes.Equal(got, want) {
 			t.Fatalf("round %d: filter and linear differ\n got %q\nwant %q", k, got, want)
@@ -67,7 +72,7 @@ func TestFormFilterSameAsLinear(t *testing.T) {
 			hits++
 		}
 		lb := lowerASCII(b)
-		got, _ = sc.lower.replace(lb, true, nil)
+		got = sc.lower.scrubAll(lb)
 		if want := sc.lower.replaceLinear(lb); !bytes.Equal(got, want) {
 			t.Fatalf("round %d: lowercase filter and linear differ", k)
 		}
@@ -130,8 +135,8 @@ func TestValueIndexSameAsContains(t *testing.T) {
 	}
 }
 
-// valueIndexAgrees checks one set of values: many go through the index, a few
-// (fewValues or less) are looked for one by one.
+// valueIndexAgrees checks one set of values: those of eight bytes or more go
+// through the index, shorter ones are looked for one by one.
 func valueIndexAgrees(t *testing.T, values [][]byte) {
 	r := rand.New(rand.NewSource(1209))
 	vi := newValueIndex(values)

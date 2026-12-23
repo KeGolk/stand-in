@@ -45,7 +45,7 @@ func TestMintedCredentialsMarked(t *testing.T) {
 	sc := testScrubber()
 	toks := mintedShapes()
 	var fd found
-	out, _ := sc.replace([]byte(`{"keys":["`+strings.Join(toks, `","`)+`"]}`), true, &fd)
+	out, _, _ := sc.marked([]byte(`{"keys":["`+strings.Join(toks, `","`)+`"]}`), &fd)
 	kept := 0
 	for _, tk := range toks {
 		if bytes.Contains(out, []byte(tk)) {

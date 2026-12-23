@@ -41,8 +41,8 @@ mutate segment-scope  grant.mjs 's/export const under = .*/export const under = 
 mutate shared-budget  gate.mjs  's/const budgets = \[\[k\.limits, name, Infinity\], \.\.\.linked\.map/const budgets = [[k.limits, name, Infinity], ...linked.slice(-1).map/'
 mutate rqh            dpop.mjs  's/if \(claims\.rqh !== /if (false \&\& claims.rqh !== /'
 mutate literal-insert gate.mjs  's/template\.replace\(\x27\{secret\}\x27, \(\) => k\.value\)/template.replace(\x27{secret}\x27, k.value)/'
-mutate stream-scrub   scrub.mjs 's/^  push\(chunk\) \{\n.*?^  \}$/  push(chunk) { return chunk }/ms; s/^  end\(\) \{.*$/  end() { return "" }/m'
-mutate decoded-view   scrub.mjs 's/if \(left \|\| this\.raw\.test\(decodedView\(out, this\.bytes\)\)\)/if (left)/; s/if \(left \|\| this\.s\.raw\.test\(d\) \|\| /if (left || /'
+mutate stream-scrub   scrub.mjs 's/^  \*pieces\(chunk\) \{\n.*?^  \}$/  *pieces(chunk) { yield chunk }/ms; s/^  \*rest\(\) \{.*$/  *rest() { }/m'
+mutate decoded-view   scrub.mjs 's/if \(left \|\| clash \|\| this\.readable\(out, d\) \|\| /if (left || clash || /; s/if \(left \|\| this\.s\.readable\(combined, d\) \|\| /if (left || /'
 mutate revocation     gate.mjs  's/if \(leaf\.links\.some\(l => this\.#revoked\.has\(l\.jti\)\)\) throw/if (false) throw/'
 mutate signed-only    gate.mjs  's/this\.signedOnly = true/this.signedOnly = false/'
 mutate relay          server.mjs 's/grants\.length \|\| relay \?/grants.length ?/'
@@ -75,9 +75,24 @@ mutate deny-suffix    grant.mjs 's/ \|\| \(cut !== null && matches\(pat, cut\)\)
 mutate deny-trim      grant.mjs 's/lower\(trimWS\(decodeURIComponent\(s\)\.split\(\x27;\x27\)\[0\]\)\)/lower(decodeURIComponent(s).split(\x27;\x27)[0])/'
 mutate path-rewrite   gate.mjs  's/    if \(rewritesPath\(req\.headers\)\) return[^\n]*\n//'
 mutate rfc2231        gate.mjs  's/\|name\\s\*\\\*\/i\.test\(bare\)/\/i.test(bare)/; s/if \(m\[1\] !== \x27\x27\) return true/if (false) return true/; s/if \(isOverride\(v\)\) return true/if (false) return true/'
-mutate stream-tail    scrub.mjs 's/this\.window = this\.#tail\(seen\.replaceAll\(\x27\\0\x27, \x27\x27\)\)/this.window = seen.slice(-(this.keep + 1))/'
-mutate nul-counted    scrub.mjs 's/(const reads = n => decodedView\(p\.slice\(-n\)\.replace\([^\n]*?, \x27\x27\))/$1.replaceAll(\x27\\0\x27, \x27 \x27)/'
+mutate nul-counted    scrub.mjs 's/(const reads = n => decodedView\(p\.slice\(-n\))(, this\.s\.bytes\))/$1.replaceAll(\x27\\0\x27, \x27 \x27)$2/'
+mutate hex-uncounted  scrub.mjs 's/(const reads = n => decodedView\(p\.slice\(-n\))(, this\.s\.bytes\))/$1$2.replace(\/[0-9a-f]\/gi, \x27\x27)/'
 mutate run-cut        scrub.mjs 's/this\.#capped = short \&\& p\.length - n > lead/this.#capped = false/'
+mutate cut-tells      scrub.mjs 's/\|\| \(!final && this\.#capped\)\)/|| (!final \&\& this.#capped \&\& this.s.raw.source.split(\x27|\x27).some(v => { for (let i = 0; i + 8 <= v.length; i++) if (d.includes(v.slice(i, i + 8))) return true })))/'
+mutate nul-whole      scrub.mjs 's/LONG_RUN = \/\\0\{16,\}\/g/LONG_RUN = \/(?!)\/g/'
+mutate nul-lost       scrub.mjs 's/if \(n\) this\.#runs\.push\([^\n]*?\}\)//'
+mutate shape-first    scrub.mjs 's/edge = Math\.min\(f, sure\)/edge = sure/'
+mutate shape-hides    scrub.mjs 's/ \|\| \(shaped && this\.s\.readable\(before \+ held\.forms\)\)//; s/ \|\| \(forms !== out && this\.readable\(forms\)\)//'
+mutate shape-takes-on scrub.mjs 's/this\.s\.forms\.reader\(p\)\(0\)\?\.index \?\? Infinity, //'
+mutate shape-short    scrub.mjs 's/if \(!sh && f > sure\) return yield \{ at, hold: true \}//'
+mutate shape-inner    scrub.mjs 's/        yield (\{ at, end, mark: CREDENTIAL, more \})/        const q = SHAPE_ANY.exec(s.slice(at + 1, end)); if (q) { const a = at + 1 + q.index; pos = a + q[0].length; yield { at: a, end: pos, mark: CREDENTIAL }; continue }\n        yield $1/'
+mutate overlap        scrub.mjs 's/clash = f\.index \+ f\[0\]\.length > end && this\.mark\.get\(f\[0\]\) !== name/clash = false/'
+mutate escape-takes   scrub.mjs 's/this\.inside\.in\(text\) \|\| //'
+mutate escape-odd     scrub.mjs 's/ \|\| this\.spelled\.in\(text\)//'
+mutate escape-part    scrub.mjs 's/this\.raw = anyOf\(raw\)/this.raw = anyOf(raw.map(v => v.slice(8)))/'
+mutate escape-twice   scrub.mjs 's/if \(two\) all\.push/if (false) all.push/'
+mutate escape-left    scrub.mjs 's/longestRead - 1 \+ LEFT/longestRead - 1/'
+mutate escape-open    scrub.mjs 's/: closed\(this\.pending\)\)/: this.pending)/'
 mutate no-rebuild     gate.mjs  's/const k = e\.decision === \x27forward\x27 \&\& this\.#keys\.get\(e\.name\)/const k = false/'
 mutate log-unchecked  receipts.mjs 's/if \(bad >= 0\) throw/if (false) throw/'
 mutate no-tz          gate.mjs  's/(of budgets\) \{\n +if \(lim\.hours \&\& !withinHours\(lim\.hours, at), lim\.tz/$1/'
@@ -103,7 +118,7 @@ mutate sigv4-scope    gate.mjs  's/m\[3\] !== region \|\| m\[4\] !== service/fal
 mutate sigv4-date     gate.mjs  's/kept\.filter\(\(\[h\]\) => !SIGV4_WRITES/kept.filter(([h]) => h.toLowerCase() === \x27x-amz-date\x27 || !SIGV4_WRITES/'
 mutate sigv4-query    gate.mjs  's/\.some\(x => QUERY_AUTH\.test\(x\.split\(\x27=\x27\)\[0\]\)\)\) return/.some(x => false)) return/'
 mutate shape-dropped  scrub.mjs 's/\x27sntrys_[^\x27]*\x27, //'
-mutate shape-max      scrub.mjs 's/^(export const SHAPE_MAX = Math\.max\()259, /$1/m'
+mutate shape-max      scrub.mjs 's/this\.longestRead = Math\.max\(SHAPE_READ, /this.longestRead = Math.max(0, /'
 mutate mint-cache     mint.mjs  's/if \(this\.token && this\.until - MARGIN > now\) return this\.token/if (false) return this.token/'
 mutate mint-rotate    gate.mjs  's/if \(refresh\) \{ key\.retired/if (false) { key.retired/'
 mutate mint-scrub     gate.mjs  's/key\.minted = \[\.\.\.key\.minted, token\]\.slice\(-8\)/void token/'
@@ -176,8 +191,11 @@ mutate revoked-replaced  gate.mjs   's/for \(const j of revoked \?\? \[\]\) this
 mutate recall-statement  gate.mjs   's/ if \(s\) this\.#take\(s\)//'
 mutate recall-approval   gate.mjs   's/ if \(c\.exp > started\) this\.#approvals\.set\(c\.jti, started \* 1000\)//'
 mutate recall-proof      gate.mjs   's/ if \(started - at <= this\.proofs\.remember\) this\.proofs\.used\(e\.proof, at\)//'
-mutate shape-no-end      scrub.mjs  's/if \(k === CREDENTIAL && at === p\.length && !final\) this\.#more = moreOf\(m\[0\]\)//'
+mutate shape-no-end      scrub.mjs  's/if \(shape && !final\) this\.#more = m\.more//'
 mutate shape-cap         scrub.mjs  's/gh\[su\]_\[A-Za-z0-9\._-\]\{36,\}/gh[su]_[A-Za-z0-9._-]{36,250}/'
+mutate hex-short         scrub.mjs  's/, \.\.\.encList\.map\(v => v\.length\)\)/)/'
+mutate inner-value       scrub.mjs  's/asLeft\(i, view\(s\.value\)\)/[view(s.value)]/'
+mutate inner-encoded     scrub.mjs  's/asLeft\(i, view\(e\)\)/[view(e)]/'
 mutate whole-number      gate.mjs   's/Number\.isSafeInteger\(remember\)/Number.isInteger(remember)/'
 mutate whole-seq         gate.mjs   's/!Number\.isSafeInteger\(claims\.seq\)/!Number.isInteger(claims.seq)/'
 mutate s3-family         sigv4.mjs  's/new Set\(\[\x27s3\x27, [^\]]*\]\)/new Set([\x27s3\x27])/'
@@ -291,6 +309,9 @@ echo "$(grep -c ': caught (' "$work"/r* | awk -F: '{s+=$NF} END {print s}') of $
 # Not here: nul-window (NULs kept in the stream window), retired 2026-10-29. Since the window is read again only
 # once the text waiting reaches half its size, keeping NULs costs twice the time, not a stall, and no fair limit
 # tells the two apart; stream-batch, the change that made it so, is here instead.
+# Not here: stream-tail (a short window before the released text), retired 2026-12-23. The tail held back always holds
+# all but one of a value's characters as they decode, or the stream is cut (C62), so the look that lets the first one go
+# sees the whole value; the longer window is a second guard that no case can tell from the first.
 # Not here: the Kelvin-sign host (R11). Node's HTTP parser refuses non-ASCII request targets before the gate sees
 # them, so over HTTP/1.1 the suite cannot reach that check; the unit case covers it.
 exit $bad

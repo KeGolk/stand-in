@@ -492,3 +492,177 @@ test('a local swap point answers only at its own address, and at the names local
   for (const bad of ['gate.test', null, [7], [''], ['Gate.test'], ['gate.test/'], ['http://gate.test'], ['gate.test:443'], ['gate.test:0'], ['gate.test:99999'], ['*'], ['*.test'], ['gate .test'], Array(17).fill('gate.test')]) assert.throws(() => config(bad), /local_names/, JSON.stringify(bad))
   assert.throws(() => config(['gate.test'], true), /local_names/)
 })
+
+// A stream in pieces of `step` characters: what went out, and whether it was cut.
+const flow = (s, text, step = text.length || 1) => {
+  const st = new StreamScrub(s)
+  let out = '', cut = false
+  try { for (let i = 0; i < text.length; i += step) out += st.push(text.slice(i, i + step)); out += st.end() } catch { cut = true }
+  return { out, cut, st }
+}
+
+test('D18 a long run of NUL is held as a count and comes back at its full length, wherever the pieces and other runs fall', () => {
+  const { gate, values } = setup()
+  const s = gate.scrubber.forBytes(), v = values.OPENAI_API_KEY, le = [...v].map(c => c + '\0').join('')
+  for (const n of [15, 16, 17, 31, 32, 33, 5000]) for (const step of [1, 3, 16, 17, 1000]) {
+    const z = '\0'.repeat(n)
+    for (const [what, text, want] of [['alone', z], ['at the start', z + 'line'], ['at the end', 'line' + z], ['twice', 'a' + z + 'b' + z + 'c' + '-'.repeat(700)],
+      ['around a value', z + v + z + 'x', z + '[secret OPENAI_API_KEY]' + z + 'x'], ['after UTF-16', 'x' + le + z + 'y', 'x[secret OPENAI_API_KEY]' + z + 'y']]) {
+      const r = flow(s, text, step)
+      assert.ok(!r.cut && r.out === (want ?? text), `${n} NULs ${what}, in pieces of ${step}: ${r.cut ? 'cut' : `${r.out.length} characters out, ${(want ?? text).length} expected`}`)
+    }
+  }
+  // Two characters and 64 MiB of NUL after them wait for what follows in a few characters of memory.
+  const st = new StreamScrub(s), mb = '\0'.repeat(1 << 20)
+  let n = st.push('ab').length
+  for (let i = 0; i < 64; i++) n += st.push(mb).length
+  assert.ok(n === 0 && st.pending.length < 100, `64 MiB of NUL after two characters: ${n} went out, ${st.pending.length} wait`)
+  for (const piece of st.rest()) { assert.ok(piece.length <= 1 << 17, `a piece of ${piece.length} characters`); n += piece.length }
+  assert.equal(n, (64 << 20) + 2)
+})
+
+test('D19 whether a stream is cut does not depend on part of a value in it', () => {
+  const { gate, values } = setup()
+  const s = gate.scrubber.forBytes(), v = values.OPENAI_API_KEY
+  for (const [nothing, cut] of [['\0', false], ['%00', true], ['\\u0000', true], ['&#0;', true]]) {
+    const pad = nothing.repeat((1.2 * (1 << 20)) / nothing.length)
+    // No filler a value can end in: it would complete the value.
+    for (const n of [0, 7, 8, v.length - 1]) {
+      const r = flow(s, v.slice(0, n).padStart(v.length + 20, '~') + pad + '~'.repeat(60), 1 << 16)
+      assert.equal(r.cut, cut, `${n} characters of a value before 1.2 MiB of ${JSON.stringify(nothing)}`)
+    }
+  }
+  // The same under 1 MiB is let through, whatever it says.
+  for (const n of [0, 8]) assert.ok(!flow(s, v.slice(0, n) + '%00'.repeat(1e5) + '~'.repeat(60), 1 << 16).cut)
+})
+
+test('D20 a credential shape takes nothing of a value that starts in it or right after it', () => {
+  const { gate, values } = setup()
+  const s = gate.scrubber.forBytes(), v = values.OPENAI_API_KEY, half = [...v].map((c, i) => (i % 2 ? c : '%' + c.charCodeAt(0).toString(16))).join('')
+  const leads = ['AI' + 'za' + 'a'.repeat(35), 'AI' + 'za' + 'a'.repeat(30), 'npm' + '_' + 'a'.repeat(36), 'npm' + '_' + 'a'.repeat(20), 'xo' + 'xb-' + '1'.repeat(400), 'gh' + 'p_' + 'a'.repeat(10)]
+  for (const lead of leads) for (const step of [1, 2, 7, 64, 5000]) {
+    const what = `${lead.slice(0, 4)} and ${lead.length - 4} more in pieces of ${step}`
+    const plain = flow(s, 'x ' + lead + v + ' y' + '-'.repeat(700), step)
+    assert.ok(!plain.cut && /^x (\[credential\]|\S{1,40})\[secret OPENAI_API_KEY\] y-+$/.test(plain.out), `${what}: the value is not marked as one`)
+    const r = flow(s, 'x ' + lead + half + ' y' + '-'.repeat(700), step)
+    assert.ok(longestRun(decodedView(r.out), v) < 8, `${what}: ${longestRun(decodedView(r.out), v)} characters of a value in escapes went out`)
+    assert.equal(s.scrub('x ' + lead + half), WITHHELD, `${what}: a header with it went out`)
+  }
+})
+
+test('D21 text in which the values of two keys overlap is withheld, and one value inside another is not', () => {
+  const a = plant(), b = a.slice(-10) + plant()
+  const s = new Scrubber([{ name: 'A', value: a }, { name: 'B', value: b }]).forBytes(), over = 'x ' + a + b.slice(10) + ' y'
+  assert.equal(s.scrub(over), WITHHELD)
+  for (const step of [1, 9, 500]) { const r = flow(s, over + '-'.repeat(400), step); assert.ok(r.cut && longestRun(r.out, b) < 8, `in pieces of ${step}`) }
+  const inside = new Scrubber([{ name: 'A', value: a }, { name: 'B', value: a.slice(4, 16) }]).forBytes()
+  assert.equal(inside.scrub('x ' + a + ' y'), 'x [secret A] y')
+})
+
+test('D22 the start of an escape before a value does not hide it, nor does what looks like an escape in it', () => {
+  // `&#x` takes any number of zeros with its digits.
+  const hex = randomBytes(16).toString('hex'), zeros = '0000010' + randomBytes(13).toString('hex'), number = '000000000010-' + plant(), odd = 'p%41\\n&lt;' + plant() + '\\'
+  const all = { '%xx': c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'), '\\uxxxx': c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'), 'padded entities': c => `&#${String(c.charCodeAt(0)).padStart(9, '0')};`, 'NULs': c => c + '\0\0\0' }
+  for (const [name, v] of [['hex', hex], ['hex after zeros', zeros], ['number', number], ['twelve', hex.slice(0, 12)], ['eleven odd', 'a%4&' + hex.slice(0, 6) + '\\'], ['odd', odd]]) {
+    const s = new Scrubber([{ name: 'K', value: v }]).forBytes()
+    for (const [what, enc] of Object.entries(all)) for (const lead of ['', '%', '%4', '\\', '\\u', '\\\\u', '\\u00', '\\\\\\', '&#x', '&#']) for (const step of [1, 7, 5000]) {
+      const text = 'x ' + lead + [...v].map(enc).join('') + '-'.repeat(700)
+      assert.ok(flow(s, text, step).cut, `${JSON.stringify(lead)} before a value of ${name} characters as ${what}, in pieces of ${step}: not cut`)
+      if (step === 1) assert.equal(s.scrub(text), WITHHELD)
+    }
+    assert.ok(!flow(s, 'x ' + v.slice(Math.max(1, v.length - 18)) + ' %41 ' + '-'.repeat(700), 7).cut, 'the last characters of a value cut a stream')
+  }
+  // A header name keeps no case, and carries no mark.
+  assert.ok(new Scrubber([{ name: 'K', value: hex }]).holdsAnyCase('X-%' + [...hex].map(all['%xx']).join('')))
+})
+
+test('D23 when text goes out, and how much of it, does not depend on part of a value in it', () => {
+  const v = plant(), s = new Scrubber([{ name: 'K', value: v }]).forBytes()
+  // Text of the same length that is no part of the value.
+  const all = 'abcdefghijklmnopqrstuvwyzABCDEFGHIJKLMNOPQRSTUVWYZ0123456789-_', other = t => [...t].map(c => { const i = all.indexOf(c); return i < 0 ? c : all[(i + 7) % all.length] }).join('')
+  const sizes = writes => {
+    const st = new StreamScrub(s), out = []
+    try { for (const w of writes) out.push(st.push(w).length); out.push(st.end().length) } catch { out.push('cut') }
+    return out.join()
+  }
+  const each = f => t => [...t].map(c => f(c)).join(''), as = f => t => Buffer.from(t).toString(f)
+  const encodings = { 'plain text': t => t, base64: as('base64url'), hex: as('hex'), 'UTF-16': each(c => c + '\0'), '%xx': each(c => '%' + c.charCodeAt(0).toString(16)), entities: each(c => `&#${String(c.charCodeAt(0)).padStart(3, '0')};`) }
+  const plans = [g => ['w'.repeat(400), 'say ' + g, '\n', ...Array(80).fill('zzzzz')], g => Array(30).fill(`a line of a log, ${g}\n`), g => ['w'.repeat(300), ...g, ...Array(80).fill('~~~~~')]]
+  for (const [what, enc] of Object.entries(encodings)) for (const [i, plan] of plans.entries()) {
+    const wrong = t => (/%|&/.test(enc('a')) ? enc(other(t)) : other(enc(t)))
+    for (let n = 1; n < v.length; n++) assert.ok(sizes(plan(enc(v.slice(0, n)))) === sizes(plan(wrong(v.slice(0, n)))), `${n} characters of a value as ${what}, plan ${i}`)
+    assert.ok(sizes(plan(enc(v))) !== sizes(plan(wrong(v))), `the whole value as ${what}, plan ${i}: no difference seen, so this test sees none`)
+  }
+})
+
+test('D24 a guess at a part of a value gets no answer: no mark, no cut, the text as it was', () => {
+  const x = c => c.charCodeAt(0).toString(16).padStart(2, '0'), each = f => t => [...t].map(f).join('')
+  const ways = { plain: t => t, '%xx': each(c => '%' + x(c)), '%25xx': each(c => '%25' + x(c)), '\\uxxxx': each(c => '\\u00' + x(c)), '\\xxx': each(c => '\\x' + x(c)), '&#x': each(c => `&#x${x(c)};`), padded: each(c => `&#${String(c.charCodeAt(0)).padStart(9, '0')};`),
+    'every other': t => [...t].map((c, i) => (i % 2 || !/\w/.test(c) ? '%' + x(c) : c)).join(''), JSON: t => JSON.stringify(t).slice(1, -1), 'JSON in %xx': t => each(c => '%' + x(c))(JSON.stringify(t).slice(1, -1)), NULs: each(c => c + '\0'), base64: t => Buffer.from(t).toString('base64').replaceAll('=', '%3D'), hex: t => each(c => '%' + x(c))(Buffer.from(t).toString('hex')) }
+  // One that starts with 3 or 6 can be the inside of an escape: `%31` is a `%` and then `31`.
+  // The wrong last one differs in one of its first four bits: base64 is not compared by the others (SPEC 4.4).
+  for (const v of ['correct-horse-battery-staple', 'e' + randomBytes(16).toString('hex'), plant(), 'e' + randomBytes(6).toString('hex'), 'p%41\\n&lt;' + plant()]) {
+    const s = new Scrubber([{ name: 'K', value: v }]).forBytes()
+    for (const [what, part] of Object.entries({ 'without its first 8': v.slice(8), 'without its first': v.slice(1), 'without its last': v.slice(0, -1), 'with 8 wrong first ones': 'q'.repeat(8) + v.slice(8), 'with a wrong last one': v.slice(0, -1) + String.fromCharCode(v.charCodeAt(v.length - 1) ^ 16) }))
+      for (const [way, enc] of Object.entries(ways)) for (const lead of ['', '%', '%4', '\\', '\\u00', '&#x', '\\n']) {
+        const text = `x ${lead}${enc(part)} y${'-'.repeat(700)}`, o = flow(s, text, 9)
+        assert.ok(s.scrub(text) === text && !o.cut && o.out === text, `a value ${what}, as ${way}, after ${JSON.stringify(lead)}`)
+      }
+    assert.equal(s.scrub(`x %4${ways['%xx'](v)} y`), WITHHELD)
+  }
+})
+
+test('D25 long text with nothing in it that is an escape is not cut, whatever its characters', () => {
+  const s = new Scrubber([{ name: 'K', value: plant() }]).forBytes()
+  for (const [what, text] of Object.entries({ hex: randomBytes(1300000).toString('hex'), digits: '0123456789'.repeat(250000), 'the letter a': 'a'.repeat(2500000), 'hex in %xx': '%61%62'.repeat(400000), 'hex after an ampersand': '&' + 'a1'.repeat(1250000) })) {
+    const o = flow(s, text, 65536)
+    assert.ok(!o.cut && o.out === text, what)
+  }
+})
+
+test('D26 a numeric entity takes all its digits, and stays as it is when no character has its number, as in the Go swap point', () => {
+  for (const [text, reads] of [['&#x41;', 'A'], ['&#65', 'A'], ['&#x0000041g', 'Ag'], ['&#x110000;', '&#x110000;'], ['&#x505d93009c', '&#x505d93009c'], ['&#1114112;', '&#1114112;'], ['&#12345678', '&#12345678'], ['&amp;#x110000;', '&#x110000;']]) assert.equal(decodedView(text), reads, text)
+  // Six of a value's own digits were read as a number, and what came after them as the end of a credential: it was cut.
+  const v = randomBytes(24).toString('hex').replace(/^./, '5'), s = new Scrubber([{ name: 'K', value: v }]).forBytes()
+  const o = flow(s, '~'.repeat(400) + 'AIza3&#x' + v, 1)
+  assert.ok(!o.cut && o.out.endsWith('AIza3&#x[secret K]'), 'a value of hex digits after `&#x`')
+})
+
+test('D27 a value with the value of another key in it does not go out around the mark of the inner one', () => {
+  const x = c => c.charCodeAt(0).toString(16).padStart(2, '0'), late = f => t => [...t].map((c, i, all) => (i === all.length - 9 ? f(c) : c)).join('')
+  const odd = { 'one %xx': late(c => '%' + x(c)), 'one \\uxxxx': late(c => '\\u00' + x(c)), 'one entity': late(c => `&#x${x(c)};`), 'one NUL': late(c => c + '\0'), 'UTF-16 without its last NUL': t => [...t].join('\0') }
+  const b64 = t => Buffer.from(t).toString('base64'), hex = t => Buffer.from(t).toString('hex')
+  const ways = { ...odd, ...Object.fromEntries(Object.entries(odd).flatMap(([n, f]) => [[`${n} in base64`, t => f(b64(t))], [`${n} in hex`, t => f(hex(t))], [`${n} in wrapped base64`, t => f(b64(t).replace(/.{20}/g, '$&\r\n'))]])) }
+  const id = plant(), rest = () => randomBytes(33).toString('base64url')
+  for (const [where, outer] of Object.entries({ 'at its start': id + ':' + rest(), 'in the middle': 'user-' + id + '/' + rest(), twice: `${id}.${id}.${rest()}`, 'at its end': rest() + '@' + id, 'next to a &': id + '&' + rest() })) {
+    const inner2 = outer.slice(-14, -4), all = [{ name: 'INNER', value: id }, { name: 'OUTER', value: outer }]
+    for (const keys of [all, [...all].reverse(), [{ name: 'SMALL', value: inner2 }, ...all]]) {
+      const s = new Scrubber(keys).forBytes(), left = outer.replaceAll(id, '~'.repeat(id.length))
+      for (const [way, f] of Object.entries(ways)) for (const lead of ['', '&#']) {
+        const text = `x ${lead}${f(outer)} y${'~'.repeat(700)}`
+        assert.equal(s.scrub(text), WITHHELD, `the inner one ${where}, ${way}, a header`)
+        for (const step of [1, 9, 100]) {
+          const o = flow(s, text, step), flat = o.out.replaceAll('\0', '').replace(/[\r\n]/g, '')
+          assert.ok(o.cut && Math.max(longestRun(flat, left), longestRun(flat, b64(left)), longestRun(flat, hex(left))) < 8, `the inner one ${where}, ${way}, in pieces of ${step}: ${flat.slice(0, 120)}`)
+        }
+      }
+      for (const f of [t => t, b64, hex]) assert.equal(s.scrub(`x ${f(outer)} y`), 'x [secret OUTER] y')
+      assert.equal(s.scrub(`x ${id} y`), 'x [secret INNER] y')
+    }
+  }
+})
+
+test('D28 a stream lets nothing out of the hex or the base64 of a value, or of a credential, written in escapes and in small pieces', () => {
+  const x = c => c.charCodeAt(0).toString(16).padStart(2, '0'), each = f => t => [...t].map(f).join('')
+  const ways = { '%xx': each(c => '%' + x(c)), '\\u00xx': each(c => '\\u00' + x(c)), '&#x': each(c => `&#x${x(c)};`), '&#': each(c => `&#${c.charCodeAt(0)};`), padded: each(c => `&#x${'0'.repeat(29)}${x(c)};`), '\\u in %xx': t => each(c => '%' + x(c))(each(c => '\\u00' + x(c))(t)) }
+  const said = t => [t, t = t.replace(/%([0-9a-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), t.replace(/&#x0*([0-9a-f]{2});|\\u00([0-9a-f]{2})/g, (_, a, b) => String.fromCharCode(parseInt(a ?? b, 16))).replace(/&#([0-9]+);/g, (_, n) => String.fromCharCode(n))].join('\n')
+  const event = t => `: hello\n\ndata: {"id":1,"text":"first"}\n\ndata: {"id":2,"text":"${t}"}\n\n` + 'data: {"text":"more"}\n\n'.repeat(40)
+  for (const n of [8, 33, 120]) {
+    const v = ('k' + randomBytes(90).toString('base64url')).slice(0, n - 1) + 'q', s = new Scrubber([{ name: 'K', value: v }]).forBytes()
+    const hidden = { hex: Buffer.from(v).toString('hex'), base64: Buffer.from(v).toString('base64'), 'a new Linear key': 'lin_oauth_' + randomBytes(32).toString('hex'), 'a new GitHub token': 'ghp_' + randomBytes(18).toString('hex') }
+    for (const [what, h] of Object.entries(hidden)) for (const [way, f] of Object.entries(ways)) for (const step of [1, 7, 40]) {
+      const o = flow(s, event(f(h)), step), out = longestRun(said(o.out), h)
+      assert.ok(out < 6 && (o.cut || /\[(?:secret K|credential)\]/.test(o.out)), `a key of ${n} characters, ${what} as ${way}, in pieces of ${step}: ${out} of ${h.length} characters came out${o.cut ? '' : ', and it was not cut'}`)
+    }
+  }
+})

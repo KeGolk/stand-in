@@ -282,13 +282,21 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 		// stream, a cut gzip) must not look complete: what is safe goes out,
 		// then the stream stops without its last chunk.
 		truncated := rerr != nil && rerr != io.EOF
-		chunk, cut := st.feed(buf[:n], final)
-		if !cut && fc != nil {
-			chunk = fc.push(chunk)
-			if final {
-				chunk = append(chunk, fc.end()...)
+		send := func(b []byte) {
+			if len(b) == 0 {
+				return
 			}
+			if !sent {
+				sendHead()
+			}
+			writeChunk(b)
 		}
+		cut := st.feedTo(buf[:n], final, func(b []byte) {
+			if fc != nil {
+				b = fc.push(b)
+			}
+			send(b)
+		})
 		if cut {
 			if !sent {
 				hdrs = append(notice("body-withheld"), Header{"Content-Length", "0"})
@@ -299,11 +307,8 @@ func (sp *SwapPoint) forward(d *dec, bw *bufio.Writer) bool {
 			bw.Flush()
 			return false // cut where it stands: no last chunk
 		}
-		if len(chunk) > 0 {
-			if !sent {
-				sendHead()
-			}
-			writeChunk(chunk)
+		if final && fc != nil {
+			send(fc.end())
 		}
 		if truncated {
 			if !sent {

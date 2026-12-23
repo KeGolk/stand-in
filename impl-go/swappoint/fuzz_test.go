@@ -6,9 +6,12 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -143,6 +146,196 @@ func FuzzFieldCut(f *testing.F) {
 			t.Fatalf("cut %q: whole %q, in chunks %v %q", body, whole, chunks, out)
 		}
 	})
+}
+
+// FuzzScrub reads the fuzz input as a list of pieces to build a body from: two
+// values whole and in part, in every form, spread, next to the starts of
+// credential shapes, of escapes and of runs of NUL. The body then goes through
+// both scrubbers as a stream, cut at the same places, and as a header value.
+func FuzzScrub(f *testing.F) {
+	f.Add(uint64(1), []byte("\x00\x10\x20\x30\x40\x50\x60\x70\x80\x90"), uint8(7))
+	f.Add(uint64(2), []byte{0x31, 0x00, 0x32, 0x01, 0x33, 0x02, 0x34, 0x03, 0x35, 0x04}, uint8(1))
+	f.Add(uint64(3), []byte{0x41, 0x05, 0x42, 0x06, 0x43, 0x07, 0x44, 0x08, 0x45, 0x09, 0x46, 0x0a}, uint8(50))
+	f.Add(uint64(4), []byte{0x51, 0x10, 0x52, 0x11, 0x53, 0x12, 0xf0, 0x13, 0xf1, 0x14, 0x00}, uint8(0))
+	f.Fuzz(func(t *testing.T, seed uint64, ops []byte, step uint8) {
+		vals, body, joints, whole := scrubBody(seed, ops)
+		var keys []*Key
+		for i, v := range vals {
+			keys = append(keys, &Key{Name: fmt.Sprintf("K%d", i), value: secret(v)})
+		}
+		sc := newScrubber(keys)
+		// Two pieces next to each other can share characters: base64 without its last character, and a value that starts
+		// with that one. Its mark takes them, and what is left of the other can go out (SPEC 4.4).
+		for i := 0; whole && i < len(body); i++ {
+			if f := sc.formAt(body, i); f != nil {
+				j, _ := slices.BinarySearch(joints, i+1)
+				whole = j == len(joints) || joints[j] >= i+len(f.b)
+			}
+		}
+		chunks := []int{}
+		if step > 0 && len(body) < 1<<14 {
+			for at := 0; at < len(body); at += int(step) {
+				chunks = append(chunks, int(step))
+			}
+		} else if step > 0 {
+			for at := 0; at < len(body); at += int(step) << 10 {
+				chunks = append(chunks, int(step)<<10)
+			}
+		}
+		type answer struct {
+			Out   *string `json:"out"`
+			Found [2]bool `json:"found"`
+		}
+		check := func(how string, chunks []int, out []byte, ok bool, fd found) {
+			var want answer
+			q := map[string]any{"op": "scrub", "values": vals, "body": b64(body)}
+			if chunks != nil {
+				q["chunks"] = chunks
+			}
+			ask(t, q, &want)
+			ref := []byte(nil)
+			if want.Out != nil {
+				ref, _ = base64.StdEncoding.DecodeString(*want.Out)
+			}
+			if (want.Out != nil) != ok || !bytes.Equal(ref, out) {
+				t.Fatalf("%s, values %q, body %q: reference passes it: %v, this: %v\nreference %q\nthis      %q", how, vals, short(body), want.Out != nil, ok, short(ref), short(out))
+			}
+			if ok && want.Found != [2]bool{fd.value, fd.credential} {
+				t.Fatalf("%s, values %q, body %q: found %v, this %v", how, vals, short(body), want.Found, fd)
+			}
+			// Nothing in the body is a part of a value, so no part of one may come out.
+			for _, v := range vals {
+				for i := 0; ok && whole && i+8 <= len(v); i++ {
+					if bytes.Contains(out, []byte(v[i:i+8])) || bytes.Contains(decodedView(out), []byte(v[i:i+8])) {
+						t.Fatalf("%s, values %q, body %q: part of a value came out: %q", how, vals, short(body), short(out))
+					}
+				}
+			}
+		}
+		st, at, cut := sc.newStream(), 0, false
+		var out []byte
+		for _, n := range append(chunks, len(body)) {
+			e := min(at+n, len(body))
+			o, c := st.feed(body[at:e], false)
+			if out, at, cut = append(out, o...), e, c; cut {
+				break
+			}
+		}
+		if !cut {
+			var o []byte
+			o, cut = st.feed(nil, true)
+			out = append(out, o...)
+		}
+		if cut {
+			out = nil
+		}
+		check(fmt.Sprintf("stream in steps of %d", step), chunks, out, !cut, st.found)
+		if len(body) < 1<<14 {
+			var fd found
+			line, ok := sc.scrubHeaderFound(string(body), &fd)
+			check("header", nil, []byte(line), ok, fd)
+		}
+	})
+}
+
+func short(b []byte) string {
+	s := string(b)
+	for _, c := range []string{"\x00", "%00", "&#0;"} {
+		for n := 1 << 21; n > 8; n >>= 1 {
+			s = strings.ReplaceAll(s, strings.Repeat(c, n), fmt.Sprintf("<%d %q>", n, c))
+		}
+	}
+	return s[:min(len(s), 3000)]
+}
+
+// scrubBody makes two values and a body from ops, two bytes a piece. joints are
+// the places where one piece ends and the next begins, and whole says that no
+// piece is a part of a value.
+func scrubBody(seed uint64, ops []byte) (vals []string, body []byte, joints []int, whole bool) {
+	rnd := rand.New(rand.NewPCG(seed, 1))
+	pick := func(set string, n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = set[rnd.IntN(len(set))]
+		}
+		return string(b)
+	}
+	const word = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	sets := []string{word, word + "-_", word + "+/=", word + "!\"&%\\'<>/ ", "0123456789abcdef"}
+	for range 2 {
+		n, zeros := 16+rnd.IntN(40), 0
+		switch rnd.IntN(8) {
+		case 0, 1:
+			n = 8 + rnd.IntN(10)
+		case 2:
+			zeros = 1 + rnd.IntN(12)
+		}
+		vals = append(vals, strings.Repeat("0", zeros)+pick(sets[rnd.IntN(len(sets))], n))
+	}
+	if rnd.IntN(4) == 0 { // the second goes on from the end of the first
+		vals[1] = vals[0][len(vals[0])-min(rnd.IntN(12)+1, len(vals[0])):] + vals[1]
+	}
+	leads := []string{"AIza", "ghp_", "github_pat_", "sk-ant-", "xoxb-", "eyJ", "AKIA", "glpat-", "sti1_", "hvs."}
+	starts := []string{"%", "%4", "%2", "%25", "&", "&#", "&#x", "&#x4", "&#0", "\\", "\\u", "\\u00", "\\u004", "\\x", "\\x4", "\r\n", "\n", "=", "&amp;", "&a"}
+	whole = true
+	long := 0
+	for i := 0; i+1 < len(ops) && i < 80; i += 2 {
+		op, arg := ops[i], int(ops[i+1])
+		v := vals[arg&1]
+		joints = append(joints, len(body))
+		switch op >> 4 {
+		case 0, 1: // a form
+			fs := formsOf([]byte(v))
+			// `&#X` is a form here and only the decoded view reads it there.
+			body = append(body, strings.ReplaceAll(fs[(arg>>1+int(op)<<4)%len(fs)], "&#X", "&#x")...)
+		case 2:
+			body = append(body, v...)
+		case 3: // a start of a shape, and enough to fill it, or a little less
+			body = append(append(body, leads[int(op&15)%len(leads)]...), pick(word, arg%64)...)
+		case 4:
+			body = append(body, starts[arg%len(starts)]...)
+		case 5:
+			body = append(body, make([]byte, arg%40)...)
+		case 6:
+			body = append(body, pick(word+"  \n\"", arg%64)...)
+		case 7: // spread
+			sep := []string{"\x00", "\x00\x00\x00", strings.Repeat("\x00", 20), "%00", "&#0;", "\r\n"}[int(op&15)%6]
+			body = append(body, strings.Join(strings.Split(v, ""), sep)...)
+			whole = whole && sep != "\r\n"
+		case 8: // every other character escaped, one of three ways
+			for j, c := range []byte(v) {
+				if j%2 == arg>>1&1 {
+					body = append(body, c)
+				} else {
+					body = append(body, fmt.Sprintf([]string{"%%%02x", "&#%d;", "&#x%x;", "\\u%04x", "\\x%02x", "&#%08d;"}[int(op&15)%6], c)...)
+				}
+			}
+		case 9: // a part
+			whole = false
+			n := 1 + (arg>>1)%len(v)
+			if op&1 == 0 {
+				body = append(body, v[:n]...)
+			} else {
+				body = append(body, v[len(v)-n:]...)
+			}
+		case 10:
+			body = append(body, " \"',;:.{}[]()<>\t\r\n"[arg%18])
+		case 11:
+			body = append(body, starts[arg%len(starts)]...)
+			body = append(body, v...)
+		case 12:
+			body = append(append(body, leads[int(op&15)%len(leads)]...), pick(word, arg>>1&63)...)
+			body = append(body, v...)
+		case 15: // a long run of nothing, well under or well over 1 MiB
+			if long++; long <= 2 {
+				c := []string{"\x00", "%00", "&#0;", "\x00"}[op&3]
+				body = append(body, strings.Repeat(c, []int{300 << 10, 1536 << 10}[arg>>1&1]/len(c))...)
+			}
+		default:
+			body = append(body, ' ')
+		}
+	}
+	return vals, body, joints, whole
 }
 
 func FuzzCanonicalTarget(f *testing.F) {

@@ -5,7 +5,7 @@ import { isUtf8 } from 'node:buffer'
 import dns from 'node:dns'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { StreamScrub, FieldCut } from './scrub.mjs'
+import { StreamScrub, FieldCut, QUEUE } from './scrub.mjs'
 import { refusal, normalizeHost } from './gate.mjs'
 import { fieldText } from './dpop.mjs'
 
@@ -275,14 +275,23 @@ export function serve(gate, { dial = DEFAULT_DIAL, relay = false, control = null
     // A key's withheld fields are cut after the scrub, from what it releases (section 7.5).
     const fields = d.forward.fields?.length ? new FieldCut(d.forward.fields) : null
     const pass = t => fields ? fields.push(t) : t
-    const write = t => { if (!res.headersSent) res.writeHead(up.status, out); if (t) res.write(Buffer.from(t, 'latin1')) }
+    // Waits once QUEUE bytes are unread: a long run of NUL is held as a count, and can be more than fits in memory.
+    const write = async t => {
+      if (!res.headersSent) res.writeHead(up.status, out)
+      if (!t || res.write(Buffer.from(t, 'latin1')) || res.writableLength < QUEUE) return
+      await new Promise((ok, left) => {
+        const done = f => () => { res.off('drain', drained); res.off('close', closed); f() }, drained = done(ok), closed = done(() => left(new Error('the consumer left')))
+        res.on('drain', drained); res.on('close', closed)
+        if (res.destroyed) closed()
+      })
+    }
     try {
       // The scrub reads bytes as fetch decoded them. A coding it does not decode (zstd, a list, a second header, a
       // name it does not know) leaves the value compressed where no form matches: withheld (7.5).
       if (undecoded(up)) { stream.seen.withheld = true; throw new Error('a body in a coding the scrub cannot read') }
-      if (up.body) for await (const chunk of up.body) { const t = pass(stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1'))); if (t) write(t) }
-      const last = pass(stream.end()) + (fields ? fields.end() : '')
-      write(last)
+      if (up.body) for await (const chunk of up.body) for (const piece of stream.pieces(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1'))) { const t = pass(piece); if (t) await write(t) }
+      for (const piece of stream.rest()) { const t = pass(piece); if (t) await write(t) }
+      await write(fields ? fields.end() : '')
       res.end()
     } catch {
       if (res.headersSent) res.destroy()

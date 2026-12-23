@@ -11,10 +11,10 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18), 
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 73/73, MCP 10/10, run binding 11/11 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 73/73, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 78/78, MCP 10/10, run binding 11/11 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 78/78, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 248 of 248 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 266 of 266 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then. The gates of Hushporter 1.0.3 pass most of today's suite, not all of it: section 12 names what is open |
@@ -138,8 +138,13 @@ the value, and side channels in response timing or size.
 - Misuse inside the grant. An injected agent can still call the allowed host with the allowed methods. Stand-in bounds
   and records it; approval (section 8) is the answer for anything costly.
 - An upstream that echoes the value in a form the scrub does not know and the decoded view (7.5) does not undo:
-  reversed, split across responses, encrypted, or in a binary encoding. A value spread over long runs of NULs, raw
-  or escaped, is caught when it is whole, but its first characters can stream out before that.
+  reversed, split across responses, encrypted, or in a binary encoding. Two that a program may well write are among
+  them: quoted-printable (`=2D`, in mail) and octal escapes (`\055`). Text with more than 1 MiB of raw or escaped NULs
+  between a few characters is cut in a stream, whatever it says (7.5), raw NULs in long runs excepted.
+- Two keys' values that share characters in a text, so that the last of one are the first of the other. Such a text is
+  withheld where both stand in a form that 7.5 lists. Where one of them is in an encoding that only the decoded view
+  reads, the other's mark takes the characters they share, and the rest of it can go out. A program that writes one value
+  after another shares none, so it takes a text made for it by someone who knows both.
 - Exposure classes E1 and E2 (section 10): a credential handed out, or a child process that holds the value, is
   outside the swap point's reach. A minted token that stays in the swap point (5.2) is E0.
 - A credential the upstream hands back with no prefix to know it by: a Cloudflare API token made before the 2026
@@ -156,7 +161,11 @@ the value, and side channels in response timing or size.
   The key's `deny_paths` is the answer for an endpoint that returns such a body.
 - A guess confirmed. If the agent can make the upstream echo text it chose and that text is the whole value, the
   scrub marks it, and the agent learns its guess was right. That needs a whole value to guess (a value leaked
-  before, say); the notice line (section 9) puts every such echo on record.
+  before, or a password short enough to try them all); a part of one gets no answer (7.5). The notice line (section 9)
+  puts every such echo on record. Base64 is compared by the characters whose six bits all come from the value, so a guess
+  written in base64 that is wrong only in up to 4 bits at its start or its end counts as the whole. Of a value that holds
+  another key's value, what is left without it counts as the whole after the mark of the inner one, which the agent can
+  write itself: such a value is as hard to guess as its own part of it.
 
 ## 5. Objects
 
@@ -756,47 +765,74 @@ decision and may still be served.
 ### 7.5 Response duties
 
 - Scrub the value of every key from the response, headers and body, in these forms: plain; JSON-escaped once and
-  twice, with and without `\/` (PHP's `json_encode`); percent-encoded the RFC 3986 way and the `encodeURIComponent`
+  twice, with and without `\/` (PHP's `json_encode`), and twice with `/` escaped the first time only; percent-encoded the RFC 3986 way and the `encodeURIComponent`
   way, either hex case, `+` for space; HTML (`htmlspecialchars` with `&#039;`, `&#39;`, `&#x27;` and `&apos;` for
   the quote, and every character as a decimal or lowercase or uppercase hex entity); hex in both cases; standard and
   URL-safe base64, whole, without padding, and at all three byte alignments (only the characters whose six bits all
   come from the value); UTF-16 in either byte order as it reads after a UTF-8 decode. Forms shorter than 8
   characters are skipped. Hex entities are written `&#x` with lowercase or uppercase digits; the decoded view below
   reads `&#X` too. Scanning left to right, at each position the longest form that matches is replaced by
-  `[secret NAME]`.
+  `[secret NAME]`. Where a form of another key's value starts inside a form and ends after it, marking the first would
+  leave the rest of the second, so the body or header is withheld (a stream is cut).
 - Header names are checked too, ignoring letter case (HTTP stacks lowercase names, and a lowercased hex value is the
   whole value): a response header whose name holds a form or a value in any case, plainly or in the decoded view
   below, is dropped whole, since a name cannot carry a `[secret NAME]` mark.
 - Then check a decoded view of the scrubbed text: NUL characters dropped, then HTML numeric entities (with any
-  number of leading zeros), every HTML named reference of at most 8 letters that stands for one ASCII character, in
+  number of leading zeros and all the digits there are, and left as they stand when no character has that number),
+  every HTML named reference of at most 8 letters that stands for one ASCII character, in
   any letter case (`amp`, `lt`, `quot`, `sol`, `colon`, `lowbar`, `period`, `commat`, `percnt`, `bsol` and the rest of
   WHATWG's list), `nbsp` as a space, `\uXXXX`, `\xXX`, backslash escapes and percent escapes
-  undone, all of that twice, and NUL characters dropped again at the end. If any value is readable there, or any form is still present, withhold the body or
-  header rather than send it: replace it with a short notice that names no value. Implementations MAY undo more.
+  undone, all of that twice, and NUL characters dropped again at the end. If any value is readable there, or its base64
+  or hex with line ends left out, or any form is still present, withhold the body or header rather than send it:
+  replace it with a short notice that names no value. Implementations MAY undo more. The view is taken of the text
+  with only the forms marked as well as of the text that goes out, since a credential shape (below) may have taken a
+  value's first characters.
+- Text right before a value can end in the start of an escape (`%4`, `\u00`, `&#x`), which then takes the first
+  characters of the value with it and leaves the rest. A value can hold what looks like an escape itself. So a value
+  (and its base64 and hex) also counts as readable when it is read from its own first character on, at any place in the
+  text, inside an escape too: each character as it stands, as the escape that starts there, or as the escape that is
+  there once those inside it are undone (`%5Cu0061`, `%%36%31`), and what decodes to NUL left out. For a value without
+  `&`, `\` and `%` it is enough to start at the places inside an escape and to undo every escape from there on. A value
+  that holds one of the three is read in every one of these ways at every character.
+- A value can hold another key's value (`id:secret`, where `id` is a key too). Where the outer one is in an encoding no form
+  lists, the inner one may still be in one, and its mark breaks the outer one up. So what marking the inner ones makes of
+  such a value (`[secret ID]:secret`), of its base64 and of its hex counts as that value in the checks of the decoded view.
+- Only a whole value counts. A swap point MUST NOT give an answer of any kind to a part of one: not a mark, not a
+  withheld body, not a cut, not a notice. An agent that can store text at the upstream could otherwise try a value a
+  few characters at a time. For the same reason the work a check does SHOULD follow from the text and the lengths of
+  the values alone, not from how much of a value the text holds.
 - The body is scrubbed as bytes, not as text: each form and each value is matched as its UTF-8 bytes, and every
   other byte leaves exactly as it came, so an image, a PDF or a protobuf body is unchanged unless it holds a form.
   A swap point MUST NOT transcode a body or replace bytes that are not valid UTF-8. In the decoded view of a body,
   an entity or `\u` escape stands for its code point's UTF-8 bytes and a percent escape for the one byte it names.
-- A streamed body is released as it arrives except a held-back tail: at least one character shorter than the
-  longest form, and long enough that its decoded view holds the longest value less one character (up to 1 MiB),
-  measured in what the decoded view reads (so a NUL, raw or decoded, does not count) and without what is left of an
-  escape the tail starts inside: the end of an entity name and its `;` (up to 8 letters, such as `mp;` of
-  `&amp;#112;`), then digits, `#`, `x` and a `;`. A tail measured in raw characters alone lets an encoding that no form lists
-  but the decoded view reads (zero-padded entities, every other character escaped, characters spread over runs of
-  NUL) out all but its last character before the cut, when it arrives a few bytes at a time. When the pending text
-  holds fewer characters than that, the NULs before its first character (raw, `%00`, `%2500`, `&#0;`, `&#x0;` with
-  any number of zeros, `\u0000`, `\x00`) may go out, so a body of NULs is not held whole. If the tail reaches 1 MiB
-  first and text goes out anyway, the stream is cut as soon as the decoded view below holds 8 characters in a row
-  of a value (all of a shorter one), so no more than that goes out however thinly a value is spread. The decoded-view check runs on what is released, the held-back tail (its forms
-  marked as they will be) and the end of what went before: enough of that end that its decoded view holds at least
-  twice the longest value plus 8 characters (up to 1 MiB), so an encoding of any length is seen whole, as a buffered
-  check would see it. Text that decodes to little makes that end long, and reading it again for every piece that
+- A streamed body is released as it arrives except a held-back tail: at least one character shorter than the longest
+  form, and long enough that its decoded view holds the longest value, or its base64 or hex, or the longest string a
+  credential shape (below) needs to be told, less one character, and 44
+  characters more (up to 1 MiB), measured in what the decoded view reads, so a NUL, raw or decoded, does not count. 44
+  is the most characters an escape has here (an entity with 31 zeros): what is left of one that the tail starts inside
+  is read as characters too, `mp;` of `&amp;#112;` or most of an entity whose own characters are percent-encoded. A tail
+  measured in raw characters alone lets an encoding that no form lists but the decoded view reads (zero-padded entities,
+  every other character escaped, characters spread over runs of NUL) out all but its last character before the cut, when
+  it arrives a few bytes at a time.
+- When the pending text holds fewer characters than that, the NULs before its first character (raw, `%00`, `%2500`,
+  `&#0;`, `&#x0;` with any number of zeros, `\u0000`, `\x00`) may go out, so a body of NULs is not held whole. A run of
+  more than 16 raw NULs is held as 16 of them and a count, and goes out at its full length, so a file with a gigabyte of
+  zeros in it passes. If the tail reaches 1 MiB and still holds fewer characters, and text would have to go out, the
+  stream is cut, or the body withheld, **whatever the text says**. A swap point MUST NOT make that depend on whether part
+  of a value is in it: stored text would then tell its author whether a guess at eight characters of a value is right,
+  and eight more after that.
+- The decoded-view check runs on what is released, the held-back tail (its forms marked as they will be, and without an
+  escape at its end that may still go on: `&#x4d` is a character, and with the `;` that follows the end of a form) and
+  the end of what went before: enough of that end that its decoded view holds at least the longest value, its
+  base64 or hex or the longest shape, and 44 characters more (up to 1 MiB), so an encoding of any length is seen whole, as a buffered check
+  would see it. Text that decodes to little makes that end long, and reading it again for every piece that
   arrives costs the square of its length: a swap point SHOULD then wait until the pending text is half as long as it.
-  Waiting only holds back more. If the check finds a value before any of the body went out, the body is withheld: the status
-  and scrubbed headers go out with `STI-Notice: body-withheld` and an empty body. After, the stream is cut where it
-  stands; what already went out held no form and no more of a value than the tail allows. A numeric entity padded with 32 or more zeros, in the text or after one round
-  of decoding, is treated the same way: it is how a value is spread over more text than any window holds (one
-  character per 60 KB of zeros), and no real page pads an entity like that.
+  Waiting only holds back more.
+- If the check finds a value before any of the body went out, the body is withheld: the status and scrubbed headers go
+  out with `STI-Notice: body-withheld` and an empty body. After, the stream is cut where it stands; what already went out
+  held no form and no value. A numeric entity padded with 32 or more zeros, in the text or after one round of decoding,
+  is treated the same way: it is how a value is spread over more text than any window holds (one character per 60 KB of
+  zeros), and no real page pads an entity like that.
 - The consumer does not choose how much of the response it gets: `Range` and `If-Range` are not forwarded with a
   value (section 7.4 step 11), so a reflecting upstream cannot hand the value back a few bytes per response.
 - The consumer does not choose the response encoding: the swap point drops its `Accept-Charset` and
@@ -813,8 +849,8 @@ decision and may still be served.
   headers, `Content-Encoding` (the body goes out decoded), trailers, 1xx answers, and the reason phrase of the status
   line. None of them is needed, and the last three would go past the scrub.
 - Credentials the upstream hands out (G9). A key that can make keys (GitLab, Slack, OpenAI admin, Stripe) must not
-  become a new key the agent holds, since nothing would bound or record that key's use. In every response, after the
-  forms, each match of these shapes is replaced by `[credential]` wherever it stands, the run after the prefix taken
+  become a new key the agent holds, since nothing would bound or record that key's use. In every response each match of
+  these shapes is replaced by `[credential]` wherever it stands, the run after the prefix taken
   greedily (case-sensitive; `A` is `[A-Za-z0-9]`). Most runs have no greatest length: issuers make their tokens longer
   (GitHub's `ghs_` tokens went from 40 characters to about 520, and can grow), and a run cut at a length would hand
   the agent the rest of the token:
@@ -867,15 +903,21 @@ decision and may still be served.
   | `tskey-` | 20 or more of `A`, `_` and `-` |
   | `cfk_`, `cfut_`, `cfat_`, `cfoat_`, `cfast_` | 40 or more of `A`, `_` and `-` |
 
-  At a place where a form and a shape both start, the form wins; then the shapes in this order. When the text holds
+  Forms are marked first, wherever they start. A shape that starts in the text before a form ends where the form
+  starts, and is none if too little is left of it: otherwise a caller's text that ends in the start of a shape takes the
+  first characters of a value right after it, and the rest goes out. The leftmost shape is marked first; of those that
+  start at the same place, the first in this order. In a stream, a form is known whole only when it starts early enough
+  in the pending text for the longest form to fit, and a shape that reaches past that place and is too short before it
+  waits. When the text holds
   an escape (`\`, `%`, `&` or a NUL) and its decoded view, after the forms and shapes are marked, still holds a
   shape, the body is withheld (a stream is cut) as for a value: the upstream wrote an escape inside a credential
   (PHP's `json_encode` writes `/` as `\/`, .NET's encoder `+` as `\u002B`, a reflecting upstream may escape the
   prefix), which the agent's parser undoes. A streamed body holds back at least 258 bytes whatever the values' forms,
   which is more than any shape needs before it can be told: the whole of one with a greatest length, and the shortest
-  match of one without. When the hold ends inside a run with no greatest length, the mark goes out at once and every
+  match of one without. Its decoded view holds that much too, 74 characters in this list (`lin_oauth_`), since an escape
+  can make each of them many times as long. When the hold ends inside a run with no greatest length, the mark goes out at once and every
   character that goes on with the run is dropped as it comes, so the result is the one a buffered scrub gives, however
-  long the token is and wherever the stream is cut. A PEM private
+  long the token is and wherever the stream is cut. A form that starts among those characters ends the dropping. A PEM private
   key header (`-----BEGIN ` and any words, then `PRIVATE KEY-----`), in the text or its decoded view, is treated
   like a value: its base64 lines have no prefix to find them by. So is `PRIVATE KEY-----` as base64 (standard or
   URL-safe, at any of the three alignments, the 20 or 21 characters whose six bits all come from it): Google's
@@ -1374,15 +1416,16 @@ body and a body of `%00` without a stall (16 MiB and 6 MiB, 4 s each, and the `%
 manifest only for a grant holder; C25 one approval card at a time, refunds; C26 no value in a response header name;
 C27 a value in padded entities (60,000 and 600,000 zeros a character) never streams out, not one character; C28 a
 value in padded or half-escaped entities, sent 7 bytes at a time, or with its characters apart by runs of NUL (64
-bytes, 200,000 and 300,000), does not stream out before the cut, on A and on a swap point whose longest value is about
-three times the reflected one; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method, `#`, a default
+bytes, 200,000 and 300,000), does not stream out before the cut, on A, on a swap point whose longest value is about
+three times the reflected one and on one with no other key; C29 `TRACE`, `CONNECT`, a body on `GET` or `HEAD`, a lowercase method, `#`, a default
 port and an empty query never go out; C30 a key's quota across a restart, and no start on a log cut at the end (with
 the head) or with an edited line; C31 `hours` in a key's `tz` (Auckland), and on both sides of a DST change
 (Belgrade); C32 credentials the upstream mints (ten shapes, then the 45 in 7.5, made from the pattern each run: every
 prefix in the table at its shortest, and one of each shape at its greatest length, or at 600 characters a run where
 there is none, in a body, streamed in 5-byte pieces, as cookies and token headers, and a PEM private key, plainly, with
 no line end after its last line, cut inside that line and before it, and inside base64 as Google and Kubernetes return
-one, whole and streamed, and credentials with a JSON escape inside or with every character escaped, whole and streamed)
+one, whole and streamed, and credentials with a JSON escape inside or with every character escaped, whole and streamed, the longest of them
+as entities with 29 zeros beside a key of 8 characters)
 never reach the agent, not even the first part of one before a stream is cut; C33 WebSocket and h2c upgrades refused, never forwarded; C34 notice lines
 after a reflected value and a minted credential, none after a clean answer; C35 a path under `deny_paths` in 24
 spellings (case, escapes, `;`, a wildcard segment, an undecodable escape, a format suffix, white space around a
@@ -1450,7 +1493,18 @@ or left out asks again, and one that only counts tries or names a trace does not
 policies in another spelling, each member of a site on its own, `{secret}` twice, an `STI-*` site, a member twice, a
 receipt key of 16 bytes, and a configuration that is not JSON, whose error repeats none of it; C60 paths under
 `/.well-known/` that are not the swap point's 404, its own under another method 405 with `Allow`, and `Retry-After` on
-a rate the seconds until there is room; R4 targets that are not exact, sent byte for byte; R7 a value with `$`
+a rate the seconds until there is room; C62 what a caller can learn from a cut: 0, 7, 8, 20 and all but one characters
+of the value, and 96 guesses at eight of them, before 1.5 MiB of padding that decodes to nothing (raw NUL, `%00`,
+`\u0000`, `&#0;`) all end in the same way, a file with 40 MiB of NUL in it and one of 3 MiB of hex digits come back
+whole, and the value with padding before its last character does not; C63 the start of six credential shapes right
+before a value, plain and in two encodings, whole and in pieces, in the body and in a header, leaves nothing of the
+value readable and the text after it whole, and nor does the end of another key's value where the two overlap; C64 the
+start of an escape right before a value written in escapes, once and twice, for a value of hex digits, one with zeros in
+front, one of 12 characters and one that holds what looks like escapes, and the hex and base64 of a value in escapes, as
+text and as an event stream, in pieces of 1 and 40 bytes; C65 guesses at part of a value (without its
+first eight characters, its first, its last, or with the first eight wrong) in twelve encodings, alone and after the start
+of an escape, come back unchanged, as a wrong guess of the same length does; C66 a value with
+another key's value in it, at its start, in the middle and twice, written so that only the inner one can be marked; R4 targets that are not exact, sent byte for byte; R7 a value with `$`
 patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500 generated requests judged at the
 upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is not JSON or not
 an object, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed
@@ -1513,8 +1567,8 @@ Scrubbing 4 MB took about the same time after the port as before (JSON 35.6 ms a
 of 8, run binding 10 of 10 on the suite as it stood before PR 65. The JWT assertion claims of PR 65 (C38, C40) came
 with 1.0.0; section 0 has its result and those after it.
 
-This suite ran against the three gates of Hushporter 1.0.3 on 2026-12-22. The leak check had 0 hits and its positive control
-found in every run:
+The suite as it was on 2026-12-22, before C62 to C66, ran against the three gates of Hushporter 1.0.3 as they were that day. The
+leak check had 0 hits and its positive control found in every run:
 
 | Gate | HTTP | MCP | Run binding |
 | --- | --- | --- | --- |
@@ -1639,6 +1693,23 @@ earlier (16.15). Plain text did not move: 1 MB in 64-byte pieces takes about 120
 | `&#0;` | 980 to 10 ms | 1,121 to 141 ms | 1,013 to 40 ms | 1,877 to 1,017 ms |
 | `\u0000` | 377 to 4.2 ms | 413 to 65 ms | 777 to 52 ms | 1,375 to 649 ms |
 | `\x00` | 400 to 6.7 ms | 496 to 58 ms | 1,252 to 37 ms | 2,035 to 1,187 ms |
+
+2026-12-23, same kind of VM, 1 MB in 64 KB pieces, before and after a value is looked for from every place in an escape
+(16.15), best of three runs in the reference and of five in Go. Text without escapes did not move, nor did the added latency
+end to end (2 KB JSON, 406 to 430 us in the reference). Text with escapes costs about twice as much, and more where it is
+nothing but escapes or a value itself holds a `%`, an `&` or a `\`.
+
+| Text | Go, 1 key | Go, 50 keys | Go, a value with `\&%` | Reference, 1 key | Reference, 50 keys | Reference, a value with `\&%` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Base64 | 14 to 15 ms | 14 to 15 ms | 14 to 15 ms | 15 to 14 ms | 16 to 16 ms | 14 to 14 ms |
+| JSON, four escapes in 64 characters | 14 to 30 ms | 16 to 30 ms | 14 to 37 ms | 24 to 39 ms | 52 to 67 ms | 23 to 66 ms |
+| An escape every 17 characters | 23 to 41 ms | 23 to 43 ms | 22 to 49 ms | 27 to 48 ms | 43 to 61 ms | 26 to 71 ms |
+| Nothing but escapes of five kinds | 19 to 43 ms | 19 to 44 ms | 19 to 67 ms | 54 to 158 ms | 52 to 138 ms | 60 to 268 ms |
+| `&#x5c;` repeated | 27 to 127 ms | 28 to 125 ms | 28 to 155 ms | 56 to 546 ms | 52 to 572 ms | 55 to 707 ms |
+| Backslashes | 31 to 77 ms | 34 to 76 ms | 33 to 149 ms | 118 to 328 ms | 116 to 310 ms | 115 to 708 ms |
+
+A run of 16 MiB of NUL takes 58 ms in the reference (1,115 before), since it is held as a count. In Go the scrub's time no
+longer grows with keys of many lengths: 1 MB of base64 with 50 of them takes 15 ms (23 before).
 
 ### macOS conformance, 2026-12-10
 
@@ -2289,6 +2360,64 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   CVE-2026-95858); argument injection that turns approvals off (gemini-mcp-tool CVE-2026-142216). Each reaches a
   value only when the agent can read it; here it holds handles, a handle works only at its swap point for its
   key's sites, and approvals belong to the swap point and its approver, not to arguments the agent passes.
+- 2026-12-22 and 2026-12-23, night: a search for ways past the response scrub (7.5), before 1.0.3 went out. Nine faults, all of them in
+  every 1.0.x, eight in both programs with a case that failed first on both, and the time one in Go. Two more were in the first
+  fixes and never released.
+  - The cut told what it saw. This text said that where 1 MiB of the held tail decodes to fewer characters than a value has,
+    the stream is cut once eight characters in a row of a value are in it, so that no more goes out. An agent that can store
+    text at the upstream could so ask whether a guess at eight characters is right, and then for one more at a time: 32
+    characters of a planted key in 226 stored files, end to end against the reference in 110 seconds and against the Go swap
+    point in 27. It is cut whatever it says now. A file with long runs of NUL would then be cut as well, so a run is held as
+    a count and passes at any length. C62, `cut-tells`.
+  - A credential shape took the start of a value. The scrub went from the left once, forms and shapes together, so a shape
+    that began in the caller's text and ran on into the value was marked with it, and the rest of the value was no form any
+    more: 34 of 35 characters came back. Forms are marked first now. In a stream both have to be known whole before anything
+    goes out. C63, five `shape-*` mutants.
+  - So did the start of an escape (`%4`, `\u00`, `&#x`) in the decoded view, before a value in an encoding that no form lists:
+    30 of 32. C64, `escape-takes`.
+  - The first fix for that looked for a value without its first eight characters too. That gave a guess at the rest of a value an
+    answer of its own, so one secret could be guessed as two halves. It was found by the Hushporter side before it was
+    released. A value now counts only when the whole of it is there, read from its own first character on, whatever stands before
+    it, and 7.5 says that no part may get an answer. C65 and D24 hold both programs to it, `escape-part`.
+  - A value that holds a `%`, an `&` or a `\` itself was never found in the decoded view, since undoing the escapes around it
+    undoes it too. C64, `escape-odd`.
+  - What is left of an escape that the held tail starts in was counted as characters of the text, so a value escaped twice, in
+    small pieces, came out in part (29 of 40 characters) and a short one whole. So did the hex or base64 of a value in escapes,
+    up to 60 of 120 hex digits. The tail is 44 characters longer now, the most
+    an escape has. The first try took digits out before counting, and cut every file of hex digits longer than 1 MiB. C62 and C64,
+    `escape-left`, `hex-uncounted`, `hex-short`.
+  - The tail followed the values only, not the credentials an upstream hands out (G9). One of 74 characters in escapes, in small
+    pieces, came out in part before the cut when the longest key was shorter: up to 31 characters with a key of 35, and with one of
+    8 to 20 the whole of it when each escape was an entity with 29 zeros. The tail's decoded view holds the longest shape now. A
+    mutant that was no longer caught led to it: with the 44 characters more, the least of 258 bytes that `shape-max` took away
+    did nothing for the row in C32 any more. C32 now has the longest shape and a key of 8 characters, and `shape-max` takes the
+    shape out of what the tail holds.
+  - Two values that overlap: the form of the first was marked, and the rest of the second stood there. Such text is withheld.
+    C63, `overlap`.
+  - One value inside another (`id:secret`, where `id` is a key too): with one character of the outer one escaped, or in UTF-16
+    without its last NUL, only the inner one could be marked, and its mark hid the outer one from the check: everything after it
+    went out. What the inner mark leaves of such a value is looked for too now. C66, `inner-value`, `inner-encoded`.
+  - Time. The same text, 1 MiB full of one guess, was scrubbed with a key that starts with the guess and with one that differs in
+    the last character of it, for guesses of 1 to 39 characters in four encodings. In the Go swap point a right first character
+    took 4.8 ms longer (6.8 without), and nothing after the first one showed: its search passed over places by the first byte.
+    It now goes by a hash of eight bytes, with another multiplier in every process; seven right characters show nothing, eight at
+    once 1.4 ms, and the ones after them nothing. In the reference a right first character takes 0.5 ms longer (17), and
+    nothing later shows. No difference was found end to end, over the gate or the run binding. A value without its first eight characters,
+    its first or its last, or with the first eight wrong, alone and after `%4`, plain and as `%xx`, takes as long as a wrong guess:
+    medians from 0.6 ms shorter to 0.8 longer in Go (of 13 to 50) and from 1.3 to 1.4 in the reference (of 15 to 120), and every range holds zero.
+  - The judge had the same blind spot as the programs: the suite undid all escapes and looked at the end, and a value that is
+    whole after one step is gone after the next. It looks after each step now.
+  - The reference did not know a slash escaped by the inner of two JSON writers only, and the Go swap point one escaped by
+    neither when the value also holds a quote or a backslash. Either withheld what the other marked. Both list both now.
+  How it was looked for: 4,000 random texts a run, each a value or a near miss in up to two of the encodings after a random start
+  of an escape (P5), read by a third decoder that shares no code with either program; and a fuzzer that gives the same bytes in
+  the same pieces to both (`FuzzScrub`), which found the value inside another, and that the reference cut a value it should have marked when only the last `;`
+  of its form was missing (`escape-open`). It found that
+  the reference read six digits of a number like `&#x505d93009c`, dropped them and took the rest for text, where the Go swap point
+  leaves such a number as it stands: a value of hex digits after `AIza3&#x` was cut in one and marked in the other. Both leave it now
+  (D26, `entity-digits`). And it found that of two values that share a character the second can go out where no
+  form lists it. That is in 4.4 now and not fixed, as are octal escapes and quoted-printable, which neither program reads. 18 new
+  mutants (266 in all).
 - 2026-12-22, evening, the names of refusals: `tag:ivanm.dev,2026-03:stand-in:refusal:CODE`, with the month, in place
   of `2026`. RFC 4151 asks for a date on which the tag's owner held the domain, a year alone means its 1 January, and
   ivanm.dev was registered on 2026-02-15. The code, `STI-Refusal` and the status did not change. 7.6 says how a client

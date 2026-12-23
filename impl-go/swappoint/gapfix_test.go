@@ -198,8 +198,8 @@ func TestNULBodyStreams(t *testing.T) {
 // A body that decodes to little, in small pieces: every piece used to decode a
 // window of 1 MiB again, so 6 MiB of %00 in 4 KiB pieces took 8 seconds, and
 // the same size of %20 a tenth of one. Now it is twice the time of %20, and
-// ten times with a letter in front (the window then keeps its full size): the
-// limit is twenty, so a busy machine does not fail it and the old code does.
+// more with a letter every 8 KB (the window then holds 700 KB): the limit is
+// twenty, so a busy machine does not fail it and the old code does.
 func TestEscapedNULBodyInSmallPieces(t *testing.T) {
 	sc := newScrubber([]*Key{{Name: "K", value: secret(randBase62(40))}})
 	run := func(body []byte) time.Duration {
@@ -221,7 +221,7 @@ func TestEscapedNULBodyInSmallPieces(t *testing.T) {
 		return time.Since(t0)
 	}
 	plain := run(bytes.Repeat([]byte("%20"), 2<<20))
-	for _, body := range [][]byte{bytes.Repeat([]byte("%00"), 2<<20), append([]byte("a"), bytes.Repeat([]byte("%00"), 2<<20)...)} {
+	for _, body := range [][]byte{bytes.Repeat([]byte("%00"), 2<<20), bytes.Repeat(append([]byte("a"), bytes.Repeat([]byte("%00"), 2730)...), 768)} {
 		if el := run(body); el > 20*plain+500*time.Millisecond*raceSlowdown {
 			t.Errorf("6 MiB starting %q took %v, the same size of %%20 %v", body[:4], el, plain)
 		} else {

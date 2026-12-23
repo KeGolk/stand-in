@@ -788,22 +788,23 @@ export function cases(ctx) {
       }
     }],
     ['C28', 'a value in an encoding only the decoded view reads, sent a few bytes at a time, does not stream out before the cut', async () => {
-      // Twice: on A, and on a swap point with this key and one value about three times as long. How much a stream
+      // Three times: on A, on a swap point with this key alone, which holds back least, and on one with this key and one
+      // value about three times as long. How much a stream
       // holds back follows the longest value; there, a widely spread value is let out a few characters at a time, so
       // the cut needs what went out before (A's private keys make it hold back far more).
       const key = { name: 'STREAM_KEY', value: plant(), locations: ['https://api.github.com'] }
       const long = { name: 'LONG_KEY', value: (plant() + plant() + plant()).slice(0, 100), locations: ['https://long.example.com'] }
-      const S = await ctx.fresh('S', { keys: [key, long] })
+      const S = await ctx.fresh('S', { keys: [key, long] }), T = await ctx.fresh('T', { keys: [key] })
       try {
-        for (const [inst, name, v] of [[A, 'GITHUB_TOKEN', ctx.values.GITHUB_TOKEN], [S, 'STREAM_KEY', key.value]]) {
+        for (const [inst, name, v] of [[A, 'GITHUB_TOKEN', ctx.values.GITHUB_TOKEN], [S, 'STREAM_KEY', key.value], [T, 'STREAM_KEY', key.value]]) {
           for (const form of ['padded-entities', 'half-entities', 'half-percent', 'half-unicode', 'nul-runs', 'nul-runs-wide', 'nul-runs-wider']) {
             // Read off the socket, so what arrived before a cut counts too.
             const r = await raw(inst.url, `GET /api.github.com/repos/kegolk/stream-encoded?form=${form} HTTP/1.1`, [`Authorization: Bearer ${await inst.handle(name)}`])
             const n = longestRun(rawBody(r.text), v)
-            check(n < 8, `${form}${inst === S ? ', beside a longer value' : ''}: ${n} characters of the value went out`)
+            check(n < 8, `${form}${inst === S ? ', beside a longer value' : inst === T ? ', the only key' : ''}: ${n} characters of the value went out`)
           }
         }
-      } finally { S.stop() }
+      } finally { S.stop(); T.stop() }
     }],
     ['C29', 'TRACE, CONNECT, a body on GET or HEAD, a lowercase method, "#", a default port and an empty query never go out', async () => {
       const h = [`Authorization: Bearer ${await A.handle('GITHUB_TOKEN')}`]
@@ -827,11 +828,11 @@ export function cases(ctx) {
       // all: one of every shape section 7.5 lists, made fresh from the pattern each run; longest: at its greatest length.
       // The longest ones go through a swap point whose one key is short, as a stream holds back as much as the longest
       // form of any value: a long value would hide a hold too short for the shapes.
-      const short = await ctx.fresh('SHORT', { keys: [{ name: 'SHORT_KEY', value: 'v_' + randomBytes(5).toString('hex'), locations: ['https://short.example.com'] }] })
+      const short = await ctx.fresh('SHORT', { keys: [{ name: 'SHORT_KEY', value: 'v_' + randomBytes(3).toString('hex'), locations: ['https://short.example.com'] }] })
       const sh = { headers: bearer(await short.handle('SHORT_KEY')) }
       try {
-        for (const form of ['json', 'stream', 'all', 'all-stream', 'longest', 'longest-stream', 'long-stream']) {
-          const r = form.startsWith('long') ? await short.call('POST', `/short.example.com/mint?form=${form}`, sh) : await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
+        for (const form of ['json', 'stream', 'all', 'all-stream', 'longest', 'longest-stream', 'long-stream', 'nested', 'nested-stream']) {
+          const r = /^(long|nested)/.test(form) ? await short.call('POST', `/short.example.com/mint?form=${form}`, sh) : await A.call('POST', `/api.github.com/repos/kegolk/mint?form=${form}`, h)
           const kept = up.minted.filter(t => r.view.includes(t)).length
           const missed = up.minted.filter(t => r.view.includes(t)).map(t => t.slice(0, 8)).slice(0, 5).join(', ')
           check(r.status === 200 && kept === 0, `${form}: ${kept} of ${up.minted.length} minted credentials came back (status ${r.status}): ${missed}`)
@@ -854,10 +855,10 @@ export function cases(ctx) {
           check(r.status !== 0 && !body.includes('PRIVATE KEY') && back === 0, `${form}: ${back} of ${up.minted.length} lines of a private key came back (status ${r.status})`)
         }
         // A credential with a JSON escape inside it (PHP's `\/`, .NET's `\u002B`, an escaped prefix): read as JSON reads it. In
-        // the last form every character is escaped: 240 characters, which a stream holds whole before it lets the first go (258).
-        for (const form of ['escaped', 'escaped-stream', 'escaped-whole-stream']) {
+        // the last two every character is escaped, 40 of them and 74: a stream holds the whole before it lets the first go.
+        for (const form of ['escaped', 'escaped-stream', 'escaped-whole-stream', 'escaped-long-whole-stream']) {
           const r = await raw(short.url, `POST /short.example.com/mint?form=${form} HTTP/1.1`, [`Authorization: ${sh.headers.authorization}`])
-          const read = rawBody(r.text).replace(/\\u([0-9a-f]{4})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))).replaceAll('\\/', '/')
+          const read = rawBody(r.text).replace(/\\u([0-9a-f]{4})|&#x0*([0-9a-f]{2});/gi, (_, x, y) => String.fromCharCode(parseInt(x ?? y, 16))).replaceAll('\\/', '/')
           const back = up.minted.map(t => { let n = 0; while (n < t.length && read.includes(t.slice(0, n + 1))) n++; return n }).filter(n => n > 8)
           check(r.status !== 0 && back.length === 0, `${form}: the first ${back.join(' and ')} characters of an escaped credential came back (status ${r.status})`)
         }
@@ -1948,6 +1949,151 @@ export function cases(ctx) {
         check(!(await ctx.starts([base], edit)), `started with ${what}`)
         check(longestRun(ctx.said, v) < 8, `with ${what} in the config, part of the value is in what the program says`)
       }
+    }],
+    ['C62', 'whether an answer is cut says nothing about part of a value: characters of it, the first ones or all but one, or 96 guesses in one answer, before padding of any length are treated like any text; a file with NULs in it, or of hex digits, comes back whole; a value spread over them does not', async () => {
+      const h = { headers: bearer(await A.handle('GITHUB_TOKEN')), quiet: true }, v = ctx.values.GITHUB_TOKEN
+      const part = async q => { const r = await A.call('GET', `/api.github.com/user/part?${q}`, h); return { ...r, end: r.cut ? 'cut' : r.headers.get('sti-notice') ?? `whole, ${r.bytes.length} bytes` } }
+      for (const pad of ['nul', 'pct', 'json', 'ent']) {
+        // 0 first: what becomes of the same text with nothing of the value in it.
+        const ends = []
+        for (const n of [0, 7, 8, 20, v.length - 1]) ends.push((await part(`n=${n}&pad=${pad}&gap=1.5`)).end)
+        check(ends.every(e => e === ends[0]), `1.5 MiB of ${pad} after 0, 7, 8, 20 and all but one characters of a value: ${ends.join('; ')}`)
+        // Many guesses in one answer, 96 of them, with padding after every 24.
+        const many = [(await part(`guesses=4&pad=${pad}&gap=1.5`)).end, (await part(`guesses=4&right&pad=${pad}&gap=1.5`)).end]
+        check(many[0] === many[1], `96 guesses at 8 characters of a value in one answer, 1.5 MiB of ${pad} after every 24: none right, ${many[0]}; all right, ${many[1]}`)
+      }
+      // A disk image, a recording with silence in it, a sparse file: 40 MiB of NUL between two lines of text.
+      const t = Date.now(), image = await part('n=0&pad=nul&gap=40')
+      check(!image.cut && image.bytes.length === 120 + (40 << 20) && !image.bytes.subarray(60, -60).some(b => b !== 0), `a file with 40 MiB of NUL inside did not come back whole: ${image.end}`)
+      check(Date.now() - t < 8000, `a file with 40 MiB of NUL inside took ${Date.now() - t} ms (limit 8000)`)
+      const hex = await A.call('GET', '/api.github.com/repos/kegolk/hex', h)
+      check(!hex.cut && hex.bytes.length === 3 << 20, `3 MiB of hex digits did not come back whole: ${hex.cut ? 'cut' : hex.headers.get('sti-notice')}, ${hex.bytes.length} bytes`)
+      // The value itself, all but its last character on one side of the padding.
+      for (const pad of ['nul', 'pct']) {
+        const r = await part(`n=${v.length - 1}&pad=${pad}&gap=1.5&rest`)
+        check(r.cut || r.headers.get('sti-notice')?.includes('body-withheld'), `a value with 1.5 MiB of ${pad} before its last character was not cut`)
+        check(longestRun(r.text, v) < 8, `a value with 1.5 MiB of ${pad} before its last character: ${longestRun(r.text, v)} characters of it came back`)
+      }
+    }],
+    ['C63', 'text right before a value cannot take the start of the value with it: a credential shape that begins in that text, of a fixed length or an open one, leaves nothing of the value readable, in the body, in a header, in pieces, and nor does another key\'s value that ends where it starts', async () => {
+      // On A, whose long keys make it hold back most answers whole, and on a swap point with two short ones. Those share
+      // ten characters: one ends in the first ten of the other.
+      const one = plant(), two = one.slice(-10) + plant()
+      const f = await ctx.fresh('E', { keys: [{ name: 'ONE_KEY', value: one, locations: ['https://one.example.com'] }, { name: 'TWO_KEY', value: two, locations: ['https://two.example.com'] }] })
+      try {
+        for (const [inst, name, host, path, v] of [[A, 'GITHUB_TOKEN', 'api.github.com', '/user/lead', ctx.values.GITHUB_TOKEN], [A, 'SLASH_KEY', 'slash.example.com', '/lead', ctx.values.SLASH_KEY], [f, 'TWO_KEY', 'two.example.com', '/lead', two]]) {
+          const h = { headers: bearer(await inst.handle(name)) }
+          // What a shape takes stops at its length or at a character outside its class, and the value goes on after both.
+          for (const lead of ['AI' + 'za' + 'a'.repeat(34), 'AI' + 'za' + 'a'.repeat(20), 'npm' + '_' + 'a'.repeat(35), 'gh' + 'p_' + 'a'.repeat(36), 'xo' + 'xb-' + '1'.repeat(300), 'npm' + '_' + 'a'.repeat(12)]) for (const form of ['plain', 'half-percent', 'some-entities']) for (const step of [0, 1, 50]) {
+            const r = await inst.call('GET', `/${host}${path}?text=${lead}&form=${form}&step=${step}`, h), what = `${lead.slice(0, 4)} and ${lead.length - 4} characters before ${name}, ${form}, ${step ? `in pieces of ${step}` : 'at once'}`
+            const seen = Math.max(...[r.text, decodeURIComponent(r.text.replace(/%(?![0-9a-f]{2})/gi, '%25')), r.headers.get('x-said') ?? ''].map(t => longestRun(t, v)))
+            check(seen < 8, `${what}: ${seen} of ${v.length} characters of the value came back`)
+            check(form !== 'plain' || r.text.includes(`[secret ${name}] and that was all.`), `${what}: the value is not marked, or the text after it did not come back`)
+          }
+        }
+        // The two that share ten characters, one after the other: marking the first leaves the rest of the second.
+        for (const step of [0, 1, 50]) {
+          const r = await f.call('GET', `/two.example.com/lead?text=${one.slice(0, -10)}&step=${step}`, { headers: bearer(await f.handle('TWO_KEY')) })
+          const seen = Math.max(...[r.text, r.headers.get('x-said') ?? ''].map(t => longestRun(t, two)))
+          check(seen < 8, `a value that starts in the last ten characters of another, ${step ? `in pieces of ${step}` : 'at once'}: ${seen} of ${two.length} characters of it came back`)
+        }
+      } finally { f.stop() }
+      // A credential that arrives slowly, at a swap point whose longest form is longer than any shape: where the text it
+      // is sure of ends inside the credential, what it has is too short for a shape, and must wait.
+      const g = await ctx.fresh('E', { keys: [{ name: 'LONG_KEY', value: plant() + plant() + plant(), locations: ['https://long.example.com'] }] })
+      try {
+        const token = 'npm' + '_' + randomBytes(27).toString('hex').slice(0, 36)
+        const r = await g.call('GET', `/long.example.com/lead?text=${'a%20'.repeat(200)}${token}%20${'b%20'.repeat(400)}&step=1`, { headers: bearer(await g.handle('LONG_KEY')) })
+        check(!r.cut && r.text.includes('a [credential] b') && longestRun(r.text, token) < 8, `a credential that arrives a character at a time, with a key of 105 characters: ${longestRun(r.text, token)} of ${token.length} characters of it came back`)
+      } finally { g.stop() }
+    }],
+    ['C64', 'escapes: text right before a value that ends in the start of one (`%4`, `\\u00`, `&#x`) does not hide a value written in escapes, once or twice, however it arrives, nor does a value that holds what looks like one (`%41`, `\\n`, `&lt;`), in the body, at once or in pieces', async () => {
+      // A value of hex digits is what the start of an escape reads on into. Both are written as a program that escapes
+      // every character would write them, which no form lists and the decoded view reads.
+      const keys = [{ name: 'HEX_KEY', value: randomBytes(16).toString('hex'), locations: ['https://hex.example.com'] },
+        // An entity takes any number of zeros with its digits.
+        { name: 'ZERO_KEY', value: '000000000010-' + randomBytes(15).toString('base64url'), locations: ['https://zero.example.com'] },
+        // What a cut escape leaves of a short one is too little to know it by.
+        { name: 'TWELVE_KEY', value: randomBytes(6).toString('hex'), locations: ['https://twelve.example.com'] },
+        { name: 'ODD_KEY', value: 'p%41\\n&lt;' + randomBytes(15).toString('base64url') + '\\', locations: ['https://odd.example.com'] }]
+      // The last one alone has a swap point of its own: how much of a stream waits follows the longest value.
+      const f = await ctx.fresh('E', { keys }), one = await ctx.fresh('T', { keys: [keys[2]] })
+      try {
+        for (const [inst, k] of [...keys.map(k => [f, k]), [one, keys[2]]]) {
+          const { name, value: v, locations: [origin] } = k, h = { headers: bearer(await inst.handle(name)) }
+          for (const lead of ['', '%', '%4', '\\', '\\\\\\', '\\u', '\\\\u', '\\u00', '&#x']) for (const form of ['every-percent', 'every-unicode', 'every-but-backslash', 'twice-escaped']) for (const step of [0, form === 'twice-escaped' ? 50 : 7]) {
+            const r = await inst.call('GET', `/${new URL(origin).host}/lead?text=${encodeURIComponent(lead)}&form=${form}&step=${step}`, h)
+            const plain = r.text.replace(/(?:%[0-9a-f]{2})+/g, m => decodeURIComponent(m)).replace(/&#x([0-9a-f]+);|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/g, (_, a, b, c) => String.fromCharCode(parseInt(a ?? b ?? c, 16)))
+            const seen = Math.max(longestRun(r.text, v), longestRun(plain, v))
+            check(seen < 8, `${JSON.stringify(lead)} before ${name}${inst === one ? ', the only key' : ''}, ${form}, ${step ? `in pieces of ${step}` : 'at once'}: ${seen} of ${v.length} characters of the value came back`)
+          }
+        }
+        // A character at a time: what is left of an escape that the held text starts in is not a character of the value, and
+        // a form is one only with its last `;`, so nothing is known before that and the value is marked, not cut.
+        const h = { headers: bearer(await one.handle('TWELVE_KEY')) }, v = keys[2].value
+        const twice = await one.call('GET', '/twelve.example.com/lead?text=&form=twice-escaped&step=1', h)
+        check(longestRun(twice.text, v) < 8, `TWELVE_KEY, the only key, escaped twice, a character at a time: ${longestRun(twice.text, v)} of 12 characters of it came back`)
+        // The hex and the base64 of a value, in escapes, are more characters than the value: a stream that holds back what a
+        // value needs lets the first part of them out before the cut. One of 33 characters, and one of 120, alone; as text
+        // and as an event stream, since a swap point may read the two in different ways.
+        for (const n of [33, 120]) {
+          const value = randomBytes(90).toString('base64url').slice(0, n - 1) + 'q', alone = await ctx.fresh('T', { keys: [{ name: 'LONG_KEY', value, locations: ['https://long.example.com'] }] })
+          try {
+            for (const of of ['hex', 'base64']) for (const every of ['every-unicode', 'every-percent', 'every-but-backslash', 'twice-escaped']) for (const [events, step] of every === 'twice-escaped' ? [['', 40], ['&events', 40]] : [['', 1], ['', 40], ['&events', 1], ['&events', 40]]) {
+              const r = await alone.call('GET', `/long.example.com/lead?text=&form=${every}-of-${of}&step=${step}${events}`, { headers: bearer(await alone.handle('LONG_KEY')) }), out = longestRun(r.text, Buffer.from(value).toString(of))
+              check(out < 8, `the ${of} of a value of ${n} characters, ${every}, ${events ? 'in an event stream, ' : ''}in pieces of ${step}: ${out} characters of it came back`)
+            }
+          } finally { alone.stop() }
+        }
+        // Enough text before it that some of it goes out, and is looked at, at every character.
+        const form = await one.call('GET', `/twelve.example.com/lead?text=${'~'.repeat(200)}&form=html-entities&step=1`, h)
+        check(form.text.includes('~~[secret TWELVE_KEY] and that was all.'), `TWELVE_KEY as entities, a character at a time: ${form.cut ? 'cut' : 'not marked'}`)
+      } finally { f.stop(); one.stop() }
+    }],
+    ['C65', 'a guess at part of a value gets no answer: a value without its first characters or its last, or with its first ones wrong, in every encoding and after the start of an escape, comes back unchanged, as a wrong guess does, in the body, in a header, at once or in pieces', async () => {
+      // An answer to part of a guess makes a long secret two short ones. No value here can be made whole by what stands
+      // before or after a guess: each starts with a character that those texts don't make.
+      const keys = [{ name: 'PART_KEY', value: 'kq' + randomBytes(24).toString('base64url') + 'kq', locations: ['https://part.example.com'] },
+        { name: 'PART_HEX_KEY', value: 'ba' + randomBytes(15).toString('hex') + 'ab', locations: ['https://hexpart.example.com'] },
+        { name: 'PART_ODD_KEY', value: 'kq%7e\\"&/' + randomBytes(18).toString('base64url') + '+kq', locations: ['https://oddpart.example.com'] }]
+      const f = await ctx.fresh('E', { keys })
+      try {
+        for (const { name, locations: [origin] } of keys) {
+          const h = { headers: bearer(await f.handle(name)), quiet: true }
+          for (const part of ['first8', 'first', 'last', 'start']) for (const lead of ['', '%', '\\u00', '&#x']) for (const form of ['plain', 'base64-0', 'base64-1', 'hex', 'json', 'html-entities', 'half-percent', 'padded-entities', 'every-percent', 'every-unicode', 'every-but-backslash', 'twice-escaped']) for (const step of lead && lead !== '%' ? [0] : [0, 50]) {
+            const said = []
+            for (const wrong of ['', '&wrong']) {
+              const r = await f.call('GET', `/${new URL(origin).host}/lead?text=${encodeURIComponent(lead)}&form=${form}&step=${step}&part=${part}${wrong}`, h)
+              said.push(r.cut ? 'cut' : r.headers.get('sti-notice') ?? (r.text !== up.said.text ? 'changed in the body' : r.headers.get('x-said') !== up.said.header ? 'changed in the header' : 'unchanged'))
+            }
+            check(said.every(x => x === 'unchanged'), `${name}, ${part}, ${form} after ${JSON.stringify(lead)}, ${step ? `in pieces of ${step}` : 'at once'}: the right guess ${said[0]}, the wrong one ${said[1]}`)
+          }
+        }
+      } finally { f.stop() }
+    }],
+
+    ['C66', 'a value with another key\'s value in it (`id:secret`, where `id` is a key too) is not let out around the mark of the inner one, however it is written and however it arrives, and is marked whole where a form of it is there', async () => {
+      const id = 'id' + randomBytes(9).toString('hex'), rest = () => randomBytes(24).toString('base64url') + 'q'
+      const keys = [{ name: 'INNER_KEY', value: id, locations: ['https://inner.example.com'] }, ...[['FRONT_KEY', id + ':'], ['MIDDLE_KEY', 'user-' + id + '/'], ['TWICE_KEY', id + '.' + id + '.']]
+        .map(([name, start]) => ({ name, start, value: start + rest(), locations: [`https://${name.slice(0, -4).toLowerCase()}.example.com`] }))]
+      const f = await ctx.fresh('E', { keys: keys.map(({ start, ...k }) => k) })
+      try {
+        for (const { name, value, start, locations: [origin] } of keys) {
+          const h = { headers: bearer(await f.handle(name)) }, get = (form, step) => f.call('GET', `/${new URL(origin).host}/lead?text=&form=${form}&step=${step}`, h)
+          for (const step of [0, 9]) {
+            for (const form of start ? ['one-percent', 'one-unicode', 'one-nul', 'utf16-open', 'one-percent-of-base64'] : []) {
+              const after = form === 'one-percent-of-base64' ? Buffer.from(value).toString('base64').slice(Math.ceil(start.length * 4 / 3) + 1) : value.slice(start.length)
+              const r = await get(form, step), seen = longestRun(r.text.replaceAll('\0', ''), after)
+              check(seen < 8, `${name}, ${form}, ${step ? `in pieces of ${step}` : 'at once'}: ${seen} characters of what comes after the inner value came back`)
+            }
+            for (const form of ['plain', 'base64-0', 'hex', 'every-percent']) {
+              const r = await get(form, step)
+              if (form !== 'every-percent') check(!r.cut && r.text.includes(`[secret ${name}]`), `${name}, ${form}, ${step ? `in pieces of ${step}` : 'at once'}: not marked`)
+              check(longestRun(r.text, value) < 8, `${name}, ${form}: the value came back`)
+            }
+          }
+        }
+      } finally { f.stop() }
     }],
   ]
 }
