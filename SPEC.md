@@ -1586,21 +1586,21 @@ Scrubbing 4 MB took about the same time after the port as before (JSON 35.6 ms a
 of 8, run binding 10 of 10 on the suite as it stood before PR 65. The JWT assertion claims of PR 65 (C38, C40) came
 with 1.0.0; section 0 has its result and those after it.
 
-The suite as it was on 2026-12-22, before C62 to C67, ran against the three gates of Hushporter 1.0.3 as they were that day. The
-leak check had 0 hits and its positive control found in every run:
+The suite of 1.0.3, C62 to C67 with it, ran against the three gates of Hushporter 1.0.3 on 2026-12-23. The leak check had 0
+hits and its positive control found in every run:
 
 | Gate | HTTP | MCP | Run binding |
 | --- | --- | --- | --- |
-| macOS (GateCore) | 64 of 73 | 10 of 10 | 11 of 11 |
-| Linux, ARM (built on `impl-go`) | 73 of 73 | it has none | it has none |
-| Windows, x64 (built on `impl-go`) | 72 of 73 | it has none | it has none |
+| macOS (GateCore) | 70 of 79 | 10 of 10 | 11 of 11 |
+| Linux, ARM (built on `impl-go`) | 79 of 79 | it has none | it has none |
+| Windows, x64 (built on `impl-go`) | 78 of 79 | it has none | it has none |
 
-The HTTP suite ran on an optimized build on macOS, the way it ships. A debug build passes 63: C22 takes longer there than the 4
-seconds it may. MCP and the run binding ran on debug builds. On Linux and Windows the suite ran on an earlier commit; the code
-of those two gates has not changed since.
+On macOS the HTTP suite ran on an optimized build, the way it ships; MCP and the run binding ran on debug builds. It was macOS
+27.2.1 with Node 22.23.4, Kali Linux Rolling with Node 24.22.2 and Windows 11 Pro with Node 24.15.0. Both gates on `impl-go` were
+built with Go 1.27.5.
 
-On Windows C32 fails because the suite's client gives up after 5 seconds. With 60 it passed, twice, in a copy of the suite.
-30 unit tests of `impl-go` fail on Windows too, all of them in what the tests set up.
+On Windows C32 fails because the suite's client gives up after 5 seconds. With 60 it passed, in one run of a copy of the suite.
+30 unit tests of `impl-go` fail on Windows too, as many as before; the messages looked at come from what the tests set up.
 
 On macOS nine cases fail. A case stops at its first failed check, and what it would ask after that is then not judged:
 
@@ -1611,13 +1611,14 @@ On macOS nine cases fail. A case stops at its first failed check, and what it wo
 | C54 | One root grant has five cards open at once | What a request gets while a card is open; a card of its own for another key, another root and a local agent |
 | C55 | `crit` in a signed header is accepted | The other rows on signed parts |
 | C56 | A second `STI-Grant` is accepted | A second `DPoP`; `DPoP` dropped from a request with no handle (Hushporter's own tests cover it for local requests); the rows on a relay |
-| C57 | `/.sti-test/receipts-head`, a route of the harness, answers another `Host` with 200 | Nothing: without that row the case passes |
-| C59 | The harness's configuration file is read less strictly than the case asks | The configuration rows after that one |
-| C60 | `/.well-known/stand-in/statements` answers another method with 400, not 405 | Nothing: without that row the case passes |
+| C57 | `/.sti-test/receipts-head`, a route of the harness, answers another `Host` with 200 | Without that row the case passed on 2026-12-22 |
+| C59 | The harness did not start with a location that has a port, which is a valid one | The configuration rows after that one |
+| C60 | `/.well-known/stand-in/statements` answers another method with 400, not 405 | Without that row the case passed on 2026-12-22 |
 | R10 | A handle without a grant gets 403 without the code `consumer-proof` | Whether anything reached the upstream |
 
 What was seen in C49 and C53 to C56 needs remote grants, and R10 a relay. The macOS gate as it is installed has neither, nor the
-two routes of C57 and C60, and it never reads the file of C59. The nine count as failed all the same.
+two routes of C57 and C60, and it never reads the harness's configuration, which C59 is about. The nine count as failed all the
+same.
 
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
