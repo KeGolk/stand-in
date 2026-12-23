@@ -77,6 +77,8 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
   running check breaks.
 - `selftest.sh` runs each mutant against the suite named by the `suite=` line above it: an HTTP gate mutant goes
   before `suite=cli`, or it runs against the MCP suite and shows as NOT caught (2026-12-09).
+- Pieces a test sends apart arrive together on a busy machine. A row about what a stream lets out too early must fail for any
+  way they arrive: choose a value of which half would go out, not a few characters (C68, 2026-12-23).
 - The Go swap point started with a config that has no test routes runs in MCP mode: pass `--http` for the HTTP suite.
 - Running a few cases with `--only` prints "positive control MISSING"; that is expected, the control lives in other cases.
 - Some editing tools turn a `\uXXXX` escape you type into the character itself. After writing escapes into a test

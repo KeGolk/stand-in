@@ -2125,7 +2125,7 @@ export function cases(ctx) {
       const word = n => randomBytes(2 * n).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n)
       // The base64 of the first, two characters into a group, starts with an n; that of the last, one into it, with Cn.
       const one = 'g' + word(59), many = Array.from({ length: 5 }, () => word(37)).join('\n'), letter = '\u0427' + word(29), odd = [word(20), word(20) + '%41', word(20) + '&amp;' + word(9)].join('\n'), tab = word(20) + '\t' + word(20), end = word(20) + '\n' + word(9) + '%4'
-      const quotes = Array.from({ length: 30 }, () => '"""' + word(5)).join(''), slash = word(20) + '\\' + word(9)
+      const quotes = Array.from({ length: 24 }, () => '"'.repeat(10) + word(5)).join(''), slash = word(20) + '\\' + word(9)
       const f = await ctx.fresh('E', { keys: [{ name: 'LINE_KEY', value: one, locations: ['https://line.example.com'] }, { name: 'LINES_KEY', value: many, locations: ['https://lines.example.com'], site: { query: 'key' } }, { name: 'LETTER_KEY', value: letter, locations: ['https://letter.example.com'] },
         ...[['ODD_KEY', odd], ['TAB_KEY', tab], ['END_KEY', end], ['QUOTE_KEY', quotes], ['SLASH_KEY', slash]].map(([name, value]) => ({ name, value, locations: [`https://${name.slice(0, 3).toLowerCase()}.example.com`], site: { query: 'key' } }))] })
       try {
@@ -2160,7 +2160,8 @@ export function cases(ctx) {
           await gone(`${name}, JSON ${depth} deep${how}`, enc(nest(`it is ${value}${after}now`, depth)), value.slice(0, 20))
         }
         // One with many quotes, whole and in pieces: a part of it is not out before the end of it is there. JSON in HTML leaves
-        // `quot;` of each when it is undone, which is more than the quote and must not count as more of the value.
+        // `&quot;` of each when it is undone, which is more than the quote and must not count as more of the value. With this
+        // many, half of the value would go out first, so that it shows however the pieces arrive.
         for (const depth of [1, 3, 6]) for (const how of ['', ', in HTML']) for (const step of [undefined, 40]) {
           const text = more[how](nest(`it is ${quotes} now`, depth)) + ' '.repeat(2000), words = quotes.match(/\w+/g), back = (await get(text, step)).text
           check(words.every(w => text.includes(w)) && !words.some(w => back.includes(w)), `a value with quotes, JSON ${depth} deep${how}${step ? `, in pieces of ${step}` : ''}: a part of it came back`)
