@@ -238,7 +238,10 @@ test(`P5 no value goes out in escapes, whatever stands before it, and a guess at
     // A guess that is right but for one character, or for its start or end, is no value: nothing may happen to it, or a
     // caller would learn which part was right.
     const at = r.int(v.length), other = v[at] === 'g' ? 'h' : 'g', near = r.pick([v.slice(0, at) + other + v.slice(at + 1), v.slice(8), v.slice(1), v.slice(0, -1), 'g'.repeat(8) + v.slice(8)]), t = write(near)
-    if (readable(t, v)) continue
+    // Backslashes do not count, since JSON in JSON adds them, nor does the letter that makes one a line end or a NUL (7.5): a
+    // text that has all the rest of the value in a row has the whole of it.
+    const rest = [/\\+[nrt0]?/g, /\\+/g]
+    if (readable(t, v) || rest.some(e => readable(t, v.replace(e, '')) || [near, lead + near + after, t].some(x => x.replace(e, '').includes(v.replace(e, ''))))) continue
     const o = stream(s, t, 1 + r.int(40))
     // What has arrived is read as it stands: `\u` alone is a `u`, whatever comes after it.
     if (o.cut && Array.from(t, (_, i) => t.slice(0, i)).some(x => readable(x, v))) continue

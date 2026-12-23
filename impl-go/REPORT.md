@@ -604,6 +604,13 @@ In every 1.0.x, each with a case or a unit test that failed first here. The test
   Windows-1252, and as the bytes it has in those two. `formsOf` leaves out what writes a character by its number where the value
   is no UTF-8. `escapeAt` reads a surrogate pair as one character, and `decodeEntity` the names of
   HTML 4 past ASCII. C67, `TestValuePastASCII`; `FuzzScrub` has such values too.
+- `flatView`: a text without CR, LF, TAB and backslashes, and without the letters that make a line end or a tab of a backslash. Every
+  value (`flatVals`) and its base64 and hex are looked for there, so JSON inside JSON hides nothing however deep it is. `flatFirst`
+  leaves the backslashes out before the two rounds, for JSON in JSON in HTML, and `flatValues` lists what a value with `%`, `&` or
+  `\` looks like after each round. `inside` goes on in the flat view, from the letters it leaves out as well, and gives back the
+  text with `\n` and the like read as letters. `characters` counts what the flat view reads, for `hold` and `tail`. `stripCRLF` is
+  gone: the flat view does its work. C68, X1, M5, `TestFlatView`.
+- `spellings` has a value with a line end once with LF and once with CR LF. C68, X1.
 - `formsOf` lists a value written by two JSON writers of which only the inner one escapes `/`, as the reference does.
 - `FuzzScrub` gives the same bytes in the same pieces to both programs and compares what goes out; it is in `check.sh`.
-- Escaped text costs about twice as much as before (SPEC 15), text without escapes the same.
+- Escaped text costs three to four times as much as before (SPEC 15), text without escapes the same.

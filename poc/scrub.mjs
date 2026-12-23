@@ -54,7 +54,7 @@ export const forms = value => formsOf(asText(value), false)
 // writes `é` as the one byte E9. An echo writes that, and the rest of the value as it is, so each such spelling is looked
 // for as the value itself is. W1252: the characters for the bytes 80 to 9F.
 const W1252 = '\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178'
-const spellings = value => {
+const pastAscii = value => {
   const latin1 = asBytes(value), all = [asText(value)]
   if (latin1 === value) return all
   all.push(asText(latin1), asText(latin1.replace(/[\x80-\x9f]/g, c => W1252[c.charCodeAt(0) - 128])))
@@ -63,6 +63,8 @@ const spellings = value => {
   for (const one of [value, windows]) if (!/[^\0-\xff]/.test(one)) { const buf = Buffer.from(one, 'latin1'); all.push(isUtf8(buf) ? asText(buf.toString('utf8')) : { text: null, buf }) }
   return all.filter((s, i) => all.findIndex(o => o.buf.equals(s.buf)) === i)
 }
+// A value of several lines counts with each of its line ends as LF and as CR LF too: a program that prints it may write either.
+const spellings = value => [...new Set([value, ...(/[\r\n]/.test(value) ? ['\n', '\r\n'].map(end => value.replace(/\r\n|\r|\n/g, end)) : [])])].flatMap(pastAscii)
 
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -109,9 +111,12 @@ const ESCAPE = /&#x0*([0-9a-f]{1,6})(?![0-9a-f]);?|&#0*([0-9]{1,7})(?![0-9]);?|&
 // A `%00` the regex would read as a percent escape (any not right after a backslash, which `\\(.)` would take) is
 // turned into the NUL it decodes to by a native replace first: a body of `%00` would otherwise cost one callback each.
 const PCT_NUL = /(?<!\\)%00/g
+// What a backslash and one of these letters stand for. Read as the letter, a line end in JSON that is escaped once more
+// put an `n` into each line of a value's base64, and none of it was found (16.15).
+const CONTROLS = { 0: '\0', n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' }
 const meant = c => (m, hx, dec, named, hi, lo, u, x, any, pct) =>
   hx || dec ? (n => n < 0x110000 ? c(n) : m)(hx ? parseInt(hx, 16) : Number(dec)) : named ? (LETTERS.has(named) ? c(LETTERS.get(named)) : NAMED[named.toLowerCase()] ?? m)
-    : hi ? c(0x10000 + ((parseInt(hi, 16) & 0x3ff) << 10 | parseInt(lo, 16) & 0x3ff)) : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? (any === '0' ? '\0' : any) : String.fromCharCode(parseInt(pct, 16))
+    : hi ? c(0x10000 + ((parseInt(hi, 16) & 0x3ff) << 10 | parseInt(lo, 16) & 0x3ff)) : u ? c(parseInt(u, 16)) : x ? c(parseInt(x, 16)) : any !== undefined ? CONTROLS[any] ?? any : String.fromCharCode(parseInt(pct, 16))
 const unescapeOnce = (s, c) => s.replaceAll('\0', '').replace(PCT_NUL, '\0').replace(ESCAPE, meant(c))
 // A numeric entity padded with 32 or more zeros, plainly or after one round of decoding, is how a value is spread over
 // more text than a stream window holds (one character per 60 KB of zeros, say). No real page pads an entity like
@@ -132,6 +137,16 @@ export const decodedView = (s, bytes = false, seen = null) => {
 // the number of keys. Longest forms come first in the alternation, so an encoding that holds the raw value is taken
 // whole. A second check runs after the replace; if any form is still there (overlapping values can cause that), the
 // whole text is withheld rather than sent with part of a secret in it.
+// The flat view: the decoded view without line ends and tabs, and without backslashes, each run of them together with what
+// makes it a line end or a tab. JSON adds nothing but backslashes to a line end, a quote or a backslash, so JSON in JSON
+// reads the same here however deep it is, and base64 in lines reads as one line. The pattern takes a run where it
+// starts and always matches there, so a long one is read once.
+const FLAT = /\\+(?:[nrt]|u000[9aAdD]|x0[9aAdD])?|[\r\n\t]+/g, FLAT_ANY = /[\\\r\n\t]/
+const flatView = d => (FLAT_ANY.test(d) ? d.replace(FLAT, '') : d)
+// The flat view with the backslashes left out first, for JSON in JSON in HTML: a round reads `\\\&quot;` as a backslash and a
+// `&` that has one of its own, and the quote is never read. Null where it can show nothing more.
+const flatFirst = (s, bytes) => { if (!s.includes('\\')) return null; const f = flatView(s); return /[&%]/.test(f) ? flatView(decodedView(f, bytes)) : null }
+
 export const WITHHELD = '[response withheld: a secret was still readable in it after scrubbing]'
 export const WITHHELD_KEY = '[response withheld: it held a private key]'
 // What stands in a receipt for a member in which a value was still readable (section 9).
@@ -246,6 +261,7 @@ export const PRIVATE_KEY = new RegExp(['-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY---
 // and every form and value is matched as its UTF-8 bytes. So an image or a PDF passes byte for byte, and a body that
 // is not valid UTF-8 cannot hide a value behind a decoding error. Headers and MCP results are text.
 // The escape that starts at `p`, if one does: what it stands for (nothing for a NUL) and where it ends. `c` is `meant`.
+// `letter`: the other reading of `\\n` and the like, since a program may put a backslash before any character.
 const ONE = new RegExp(ESCAPE.source, 'iys'), STARTS = '\\%&', isStart = c => c === 92 || c === 37 || c === 38
 const HEX = new Int8Array(65536).fill(-1)
 for (let i = 0; i < 16; i++) for (const c of [i.toString(16), i.toString(16).toUpperCase()]) HEX[c.charCodeAt(0)] = i
@@ -256,7 +272,7 @@ function escapeAt(s, p, c) {
     return h >= 0 && l >= 0 ? { is: h || l ? String.fromCharCode(h << 4 | l) : '', end: p + 3 } : null
   }
   if (a !== 92 && a !== 38 || p + 1 >= s.length) return null
-  if (a === 92 && !'uUxX0'.includes(s[p + 1])) return { is: s[p + 1], end: p + 2 }
+  if (a === 92 && !'uUxX0'.includes(s[p + 1])) return CONTROLS[s[p + 1]] ? { is: CONTROLS[s[p + 1]], end: p + 2, letter: s[p + 1] } : { is: s[p + 1], end: p + 2 }
   ONE.lastIndex = p
   const m = ONE.exec(s), is = m && c(...m)
   return !m || is === m[0] ? null : { is: is === '\0' ? '' : is, end: p + m[0].length }
@@ -280,7 +296,7 @@ function escapesAt(s, p, c) {
     for (let i = 0; i < is.length; i++) ends.push(at)
   }
   const two = escapeAt(text, 0, c), all = one ? [one] : []
-  if (two) all.push({ is: two.is, end: ends[two.end - 1] })
+  if (two) all.push({ is: two.is, end: ends[two.end - 1], letter: two.letter })
   return all
 }
 // `text` without NUL, raw or as a long run of one escape: one of the run reads the same, from inside it too.
@@ -317,13 +333,14 @@ class Inside {
     for (let i = 0; i < t.length; i++) h[i + 1] = Math.imul(h[i], BASE) + t.charCodeAt(i)
     return h
   }
-  // Is one of the first list readable in `text`, or one of the second when line ends are left out?
-  in(text, low = t => t) {
+  // Is one of the first list readable in `text`, or one of the second in its flat view? `also` is asked of the whole text
+  // read with `\n` and the like as the letter.
+  in(text, low = t => t, also = () => false) {
     if (!this.most) return false
     const s = something(text), last = p => escapesAt(s, p, this.c).at(-1)
     // The escapes in the text: where each starts and ends, and where the reading goes on after it.
     const from = [], to = [], then = [], next = /[\\%&]/g
-    let d = '', at = 0
+    let d = '', letters = null, at = 0
     for (let p = -1; ;) {
       if (!isStart(s.charCodeAt(p = p < at ? at : p + 1))) {
         next.lastIndex = p
@@ -332,37 +349,56 @@ class Inside {
       }
       // `%20` and the like, which most escapes are, without a look for more.
       const n = s.charCodeAt(p) === 37 && p + 2 < s.length ? HEX[s.charCodeAt(p + 1)] << 4 | HEX[s.charCodeAt(p + 2)] : 0
-      let is, end
+      let is, end, letter
       if (n > 0 && !isStart(n)) { is = CHARS[n]; end = p + 3 }
-      else { const e = last(p); if (!e) continue; ({ is, end } = e) }
-      d += at < p ? s.slice(at, p) + low(is) : low(is); at = end
+      else { const e = last(p); if (!e) continue; ({ is, end, letter } = e) }
+      const before = at < p ? s.slice(at, p) : ''
+      if (letter) letters ??= d
+      if (letters !== null) letters += before + low(letter ?? is)
+      d += before + low(is); at = end
       from.push(p); to.push(at); then.push(d.length)
     }
     if (!from.length) return false
     d += s.slice(at)
+    if (letters !== null && also(letters + s.slice(at))) return true
     const views = [{ list: this.lists[0], d, h: this.#hash(d), at: i => i }]
     if (this.lists[1]) {
-      if (!/[\r\n]/.test(d)) views.push({ ...views[0], list: this.lists[1] })
+      if (!FLAT_ANY.test(d)) views.push({ ...views[0], list: this.lists[1] })
       else {
-        const ends = new Int32Array(d.length + 1), flat = d.replace(/[\r\n]+/g, '')
-        for (let i = 0; i < d.length; i++) { const c = d.charCodeAt(i); ends[i + 1] = ends[i] + (c === 10 || c === 13 ? 1 : 0) }
-        views.push({ list: this.lists[1], d: flat, h: this.#hash(flat), at: i => i - ends[i], flat: true })
+        // How many characters are left out before each place, and where letters are left out with their backslashes.
+        const gone = new Int32Array(d.length + 1), starts = []
+        for (let i = 0, n = 0; i < d.length;) {
+          const c = d.charCodeAt(i)
+          let to = i + 1
+          if (c === 92) {
+            while (d.charCodeAt(to) === 92) to++
+            const more = LETTERS_OF_END.exec(d.slice(to, to + 5))?.[0].length ?? 0
+            if (more) starts.push(to, to += more)
+          } else if (c !== 10 && c !== 13 && c !== 9) { gone[++i] = n; continue }
+          while (i < to) gone[++i] = ++n
+        }
+        // `past`: where the letters that are left out at a place end.
+        const flat = flatView(d), past = i => { while (i < d.length && gone[i + 1] > gone[i] && !FLAT_ANY.test(d[i])) i++; return i }
+        const v = { list: this.lists[1], d: flat, h: this.#hash(flat), at: i => i - gone[i], past }
+        // A value can start with those letters: a backslash right before its base64 makes a line end of an `n`.
+        for (let i = 0; i < starts.length; i += 2) if (this.#startsIn(v, d, starts[i], starts[i + 1], starts[i + 1], v.at(starts[i + 1]))) return true
+        views.push(v)
       }
     }
     for (let j = 0; j < from.length; j++) {
       const f = from[j] + 1, e = to[j]
       let plain = true
-      for (let p = f; plain && p < e; p++) { const c = s.charCodeAt(p); plain = !isStart(c) && c !== 10 && c !== 13 }
+      for (let p = f; plain && p < e; p++) { const c = s.charCodeAt(p); plain = !isStart(c) && c !== 10 && c !== 13 && c !== 9 }
       // Mostly the rest of an escape is a few characters that stand for themselves. It can also be a number with any
       // count of zeros, so the hash goes along from its end, no further than a value is long: read again from each
       // place on, 200 KB of zeros took 12 seconds (16.15).
       if (plain) {
         for (const v of views) {
           if (e - f >= 8 && this.#within(v.list, s.slice(f, e))) return true
-          for (let a = e - 1, hash = 0, on = v.at(then[j]); a >= f && e - a <= this.most; a--) {
-            hash = hash + Math.imul(s.charCodeAt(a), this.pow[e - 1 - a]) | 0
-            if (this.#goesOn(v, s, a, e, hash, on)) return true
-          }
+          if (this.#startsIn(v, s, f, e, e, v.at(then[j]))) return true
+          // Where the reading goes on at letters the flat view leaves out, with them too: `%255` and then `Cn`.
+          const on = v.past?.(then[j]) ?? 0
+          if (on > then[j]) { const t = s.slice(f, e) + d.slice(then[j], on); if (this.#startsIn(v, t, 0, e - f, t.length, v.at(on))) return true }
         }
         continue
       }
@@ -376,10 +412,21 @@ class Inside {
           head += low(e.is); p = e.end
         }
         for (const v of views) {
-          const h = v.flat ? head.replace(/[\r\n]+/g, '') : head, hs = this.#hash(h)
-          if (this.#goesOn(v, h, 0, h.length, hs[h.length], v.at(on), hs)) return true
+          const h = v.past ? head.replace(/[\r\n\t]+/g, '') : head, to = v.past?.(on) ?? on
+          for (const [t, i] of to > on ? [[h, on], [h + d.slice(on, to), to]] : [[h, on]]) {
+            const hs = this.#hash(t)
+            if (this.#goesOn(v, t, 0, t.length, hs[t.length], v.at(i), hs)) return true
+          }
         }
       }
+    }
+    return false
+  }
+  // Does a value start in `t` from `f` to `m`, and go on in the view at `on` where `t` ends at `e`?
+  #startsIn(v, t, f, m, e, on) {
+    for (let a = e - 1, hash = 0; a >= f && e - a <= this.most; a--) {
+      hash = hash + Math.imul(t.charCodeAt(a), this.pow[e - 1 - a]) | 0
+      if (a < m && this.#goesOn(v, t, a, e, hash, on)) return true
     }
     return false
   }
@@ -411,6 +458,7 @@ class Inside {
     return false
   }
 }
+const LETTERS_OF_END = /^(?:[nrt]|u000[9aAdD]|x0[9aAdD])/
 const BASE = crypto.getRandomValues(new Int32Array(1))[0] | 1
 // Finds the values that do hold a `&`, a `\` or a `%`, which undoing every escape in a text is not enough to find: it is
 // itself read as part of an escape (`\` and then the `%6d` that stands for an `m`). They are read from every place on, each
@@ -445,10 +493,12 @@ class Spelled {
       const got = later.size && later.get(p)
       if (got) { join(b, got); later.delete(p) }
       if (STARTS.includes(s[p])) for (const e of escapesAt(s, p, this.c)) {
-        const o = b.slice()
-        for (const c of low(e.is).split('')) if (this.#step(o, c)) return true
-        if (later.has(e.end)) join(later.get(e.end), o)
-        else later.set(e.end, o)
+        for (const is of e.letter ? [e.is, e.letter] : [e.is]) {
+          const o = b.slice()
+          for (const c of low(is).split('')) if (this.#step(o, c)) return true
+          if (later.has(e.end)) join(later.get(e.end), o)
+          else later.set(e.end, o)
+        }
       }
       if (this.#step(b, s[p])) return true
     }
@@ -494,7 +544,13 @@ export class Scrubber {
     this.encodedList = encList
     this.longestRead = Math.max(SHAPE_READ, ...raw.map(v => v.length), ...encList.map(v => v.length))
     const odd = v => /[&\\%]/.test(v), plain = l => l.filter(v => !odd(v)), low = l => [...new Set(l.map(v => v.toLowerCase()))]
-    this.inside = new Inside([plain(raw), encList], bytes)
+    // What is looked for in the flat view: the encoded forms, and each value without what is left out there. A round undone in
+    // the text undoes a `%41` in the value too, so a value that holds one is there after each round as well: with its
+    // backslashes read, with them left out, and with only its percent escapes or only its entities undone.
+    const once = v => unescapeOnce(v, bytes ? cpBytes : cp).replaceAll('\0', ''), only = (v, re) => v.replace(re, m => once(m))
+    const undone = v => { const f = flatView(v), a = once(v), b = once(f); return odd(v) ? [f, a, once(a), b, once(b), only(f, /%[0-9a-f]{2}/gi), only(f, /&#x0*[0-9a-f]{1,6}(?![0-9a-f]);?|&#0*[0-9]{1,7}(?![0-9]);?|&[a-z][a-z0-9]{1,7};/gi)] : [f] }
+    this.flatValues = [...new Set(raw.flatMap(undone).map(flatView))].filter(v => v.length >= 8)
+    this.inside = new Inside([plain(raw), [...encList, ...plain(this.flatValues)]], bytes)
     this.spelled = new Spelled(raw.filter(odd), bytes)
     // For text whose case is not kept, such as header names: any form or value, in any case.
     // Plain lowercased literal array avoids V8's multi-second JIT compile of giant case-insensitive regexes over RSA PEM keys.
@@ -518,20 +574,14 @@ export class Scrubber {
     return false
   }
 
-  // Does the decoded or MIME-unwrapped view still expose an encoded (base64/hex) form?
-  holdsEncodedIn(out, d) {
-    if (!this.encodedList.length) return false
+  // Does the decoded view or the flat one still show an encoded (base64 or hex) form, or the flat one a value? A value is
+  // looked for in the flat view of the text as it is and after one round too: it can hold a `%41` itself.
+  holdsEncodedIn(out, d, flat) {
     const has = s => this.encodedList.some(e => s.includes(e))
-    if (d !== out && has(d)) return true
-    if (out.includes('\r') || out.includes('\n') || out.includes('\\r') || out.includes('\\n')) {
-      const flatOut = out.replace(/(?:\\r|\\n|\r|\n)+/g, '')
-      if (flatOut !== out && has(flatOut)) return true
-    }
-    if (d !== out && (d.includes('\r') || d.includes('\n') || d.includes('\\r') || d.includes('\\n'))) {
-      const flatD = d.replace(/(?:\\r|\\n|\r|\n)+/g, '')
-      if (flatD !== d && has(flatD)) return true
-    }
-    return false
+    const first = d === out ? null : flatFirst(out, this.bytes)
+    if ((d !== out && has(d)) || (flat !== d && has(flat)) || (first !== null && has(first))) return true
+    const views = d === out ? [flat] : [flat, flatView(out), flatView(unescapeOnce(out, this.bytes ? cpBytes : cp).replaceAll('\0', '')), first ?? '']
+    return views.some(t => this.flatValues.some(v => t.includes(v)))
   }
 
   // The same keys, for bodies read as bytes. Built once.
@@ -587,18 +637,19 @@ export class Scrubber {
     return { out, forms: shaped ? forms + s.slice(at) : out, clash }
   }
 
-  // Is a value readable in this text or in its decoded view, plainly or as base64 or hex? `d` is that view.
-  readable(text, d = decodedView(text, this.bytes)) {
-    return this.raw.test(d) || this.holdsEncodedIn(text, d) || (d !== text && (this.inside.in(text) || this.spelled.in(text)))
+  // Is a value readable in this text or in its decoded view, plainly or as base64 or hex? `d` is that view, `flat` the flat one.
+  readable(text, d = decodedView(text, this.bytes), flat = flatView(d)) {
+    const has = t => this.encodedList.some(e => t.includes(e)), shows = t => has(t) || PRIVATE_KEY.test(t)
+    const also = t => this.raw.test(t) || has(t) || (FLAT_ANY.test(t) && shows(t.replace(/[\\\r\n\t]+/g, '')))
+    return this.raw.test(d) || this.holdsEncodedIn(text, d, flat) || (d !== text && (this.inside.in(text, undefined, also) || this.spelled.in(text)))
   }
 
   // `seen`, when given, collects what was found: `value` (a form was marked), `credential` (a shape was).
   scrub(text, seen = null) {
     const s = String(text)
     const { out, forms, clash } = this.marked(s, seen)
-    const left = this.re.test(out), d = decodedView(out, this.bytes)
-    if (left || clash || this.readable(out, d) || (forms !== out && this.readable(forms)) || escapedShape(out, d)) { if (seen) seen.withheld = true; return WITHHELD }
-    const dFlat = /[\r\n]/.test(d) ? d.replace(/[\r\n]+/g, '') : d
+    const left = this.re.test(out), d = decodedView(out, this.bytes), dFlat = flatView(d)
+    if (left || clash || this.readable(out, d, dFlat) || (forms !== out && this.readable(forms)) || escapedShape(out, d)) { if (seen) seen.withheld = true; return WITHHELD }
     if (PRIVATE_KEY.test(out) || PRIVATE_KEY.test(d) || (dFlat !== d && PRIVATE_KEY.test(dFlat))) { if (seen) seen.withheld = true; return WITHHELD_KEY }
     return out
   }
@@ -691,11 +742,11 @@ export class StreamScrub {
     // is a character, and with the `;` that follows the end of a form.
     const held = this.s.marked(final ? this.pending : closed(this.pending)), before = (this.#unshaped ?? this.window) + forms
     const view = { padded: false }, combined = seen + held.out, d = decodedView(combined, this.s.bytes, view)
-    const dFlat = /[\r\n]/.test(d) ? d.replace(/[\r\n]+/g, '') : d
+    const dFlat = flatView(d)
     const shaped = this.#unshaped !== null || forms !== out || held.forms !== held.out
     // Text that would have to go out before it holds a value's worth of characters (`#capped`) is cut, whatever it
     // says: a cut that depends on what it says tells the caller whether a guess at part of a value is right (16.15).
-    if (left || this.s.readable(combined, d) || clash || held.clash || (shaped && this.s.readable(before + held.forms)) || view.padded || PRIVATE_KEY.test(combined) || PRIVATE_KEY.test(d) || (dFlat !== d && PRIVATE_KEY.test(dFlat)) || escapedShape(combined, d) || (!final && this.#capped)) {
+    if (left || this.s.readable(combined, d, dFlat) || clash || held.clash || (shaped && this.s.readable(before + held.forms)) || view.padded || PRIVATE_KEY.test(combined) || PRIVATE_KEY.test(d) || (dFlat !== d && PRIVATE_KEY.test(dFlat)) || escapedShape(combined, d) || (!final && this.#capped)) {
       this.seen.withheld = true
       throw new Error('a secret was still readable in a streamed response')
     }
@@ -708,6 +759,11 @@ export class StreamScrub {
     return { out, longer }
   }
 
+  // How many characters `t` counts for: those of its flat view, since what is left out there stands between a value's own
+  // characters in any number and length. A line end or a tab that stands there as such counts: a server may keep a stream
+  // open with bare line ends, and they must go through.
+  #reads(t) { return Math.min(flatView(decodedView(t, this.s.bytes)).length, flatFirst(t, this.s.bytes)?.length ?? Infinity) + (t.match(/[\r\n\t]/g)?.length ?? 0) }
+
   // How much of the end of the pending text is held back: at least one character less than the longest form, and
   // enough that its decoded view holds the longest value, or its hex or base64, less one character. An encoding the forms
   // do not list but the decoded view reads (zero-padded entities, every other character escaped, characters spread over
@@ -719,7 +775,7 @@ export class StreamScrub {
   // the stream is `#capped`. UTF-16 needs no more: its form is one of the forms, so the raw hold covers it.
   #hold(p) {
     const need = this.s.longestRead - 1 + LEFT
-    const reads = n => decodedView(p.slice(-n), this.s.bytes).length
+    const reads = n => this.#reads(p.slice(-n))
     let n = Math.min(this.keep, p.length), short
     while ((short = reads(n) < need) && n < p.length && n < MAX_TAIL) n = Math.min(2 * n, p.length)
     const lead = NUL_LEAD.exec(p)?.[0].length ?? 0
@@ -733,7 +789,7 @@ export class StreamScrub {
   #tail(seen) {
     const need = this.s.longestRead + LEFT
     let n = this.least
-    while (n < seen.length && n < MAX_TAIL && decodedView(seen.slice(-n), this.s.bytes).length < need) n *= 2
+    while (n < seen.length && n < MAX_TAIL && this.#reads(seen.slice(-n)) < need) n *= 2
     return seen.slice(-n)
   }
 

@@ -1,20 +1,20 @@
 # Stand-in 1.0
 
-Version 1.0.3, a security release of 23 December 2026. The wire format is the one frozen in 1.0.0, public since
+Version 1.0.3, a security release of 24 December 2026. The wire format is the one frozen in 1.0.0, public since
 2026-12-11 under the Apache License 2.0. Changes after 1.0.3 are in `CHANGELOG.md` under Unreleased and in 16.15.
 
 ## 0. Status
 
-The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18), 1.0.2 (2026-12-22) and 1.0.3 (2026-12-23) did not change it: handles
+The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18), 1.0.2 (2026-12-22) and 1.0.3 (2026-12-24) did not change it: handles
 (`sti1_`), headers (`STI-*`), refusal codes, receipt lines and the discovery manifest are fixed; incompatible changes require 2.0 (`sti2_`), and section 13 says what a 1.x revision may add. 1.0.3 corrected the year in the `type` URI that carries a refusal code (7.6). All freeze conditions hold:
 
 | Condition | State |
 | --- | --- |
 | Every question in section 14 decided | Met |
-| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 79/79, MCP 10/10, run binding 11/11 |
-| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 79/79, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
+| The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 80/80, MCP 10/10, run binding 11/11 |
+| A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 80/80, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 279 of 279 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 303 of 303 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then. The gates of Hushporter 1.0.3 pass most of today's suite, not all of it: section 12 names what is open |
@@ -142,8 +142,14 @@ the value, and side channels in response timing or size.
   them: quoted-printable (`=2D`, in mail) and octal escapes (`\055`). A value with a letter past ASCII has more of them:
   a charset that 7.5 does not name (Windows-1250, KOI8-R), text read in the wrong charset twice, a named reference that
   only HTML 5 has (`&ccaron;`), and a `?` or U+FFFD where the letter was. All of the value but the letter can go out then. Text
-  with more than 1 MiB of raw or escaped NULs between a few characters is cut in a stream, whatever it says (7.5), raw
-  NULs in long runs excepted.
+  with more than 1 MiB of raw or escaped NULs, escaped line ends or backslashes between a few characters is cut in a stream, whatever
+  it says (7.5), raw NULs in long runs excepted.
+- Escapes more than two deep, other than the backslashes of JSON in JSON (7.5): percent-encoding or HTML escaping three times, and
+  a character of the value that a program writes as `\u` and a number, in JSON three deep. Go does that to `&`, `<` and `>`, .NET to
+  quotes and `+` too, Python to letters past ASCII. The same goes for a value that ends in the start of an escape (`%4`) with a
+  character after it that completes the escape, where backslashes are written as entities.
+- Thousands of bare line ends in a row between the lines of a value's base64, in a stream: they count as text, so the lines
+  before them can go out. Without a stream such a body is withheld.
 - Two keys' values that share characters in a text, so that the last of one are the first of the other. Such a text is
   withheld where both stand in a form that 7.5 lists. Where one of them is in an encoding that only the decoded view
   reads, the other's mark takes the characters they share, and the rest of it can go out. A program that writes one value
@@ -778,6 +784,8 @@ decision and may still be served.
   reads `&#X` too. Scanning left to right, at each position the longest form that matches is replaced by
   `[secret NAME]`. Where a form of another key's value starts inside a form and ends after it, marking the first would
   leave the rest of the second, so the body or header is withheld (a stream is cut).
+- A value that holds a line end counts in two more spellings: with every line end in it as LF, and with every one as CR LF,
+  since a program that prints it may write either.
 - A value with a character past ASCII comes back in other spellings than its own, with the rest of it as it was. Each of
   these counts as the value itself, in every rule of this section, where it differs from the ones before it: its UTF-8
   bytes read as Latin-1 (`é` as `Ã©`, what Node and Python make of a header) and as Windows-1252 (what browsers and MySQL
@@ -796,11 +804,33 @@ decision and may still be served.
   WHATWG's list), `nbsp` as a space, the other 247 names of HTML 4.01 in their own letter case (`&eacute;` is not
   `&Eacute;`; PHP's `htmlentities` writes them), `\uXXXX` (two of them that are a surrogate pair are one character),
   `\xXX`, backslash escapes and percent escapes undone, all of that twice, and NUL characters dropped again at the end.
+  `\n`, `\r`, `\t`, `\b`, `\f` and `\0` are the control characters they stand for, a backslash before any other character is
+  that character.
   If any value is readable there, or its base64 or hex with line ends left out, or any form is still present, withhold
   the body or header rather than send it: replace it with a short notice that names no value. A swap point MAY mark such
   a value in place as `[secret NAME]` instead, all of it as it stands in the text, when what goes out then passes this
   check. Implementations MAY undo more. The view is taken of the text with only the forms marked as well as of the text
   that goes out, since a credential shape (below) may have taken a value's first characters.
+- JSON writes a line end, a quote and a backslash with a backslash before it (PHP a slash too), and JSON inside JSON doubles
+  those each time: `\n`, `\\n`, `\\\\n`. So a value of several lines, or its base64 in lines, can stand in a text with more
+  backslashes than two rounds undo. The **flat view** of a text is that text without CR, LF and TAB and without backslashes, each
+  run of backslashes together with one `n`, `r`, `t`, `u000a`, `u000d`, `u0009`, `x0a`, `x0d` or `x09` after it (`\\+(?:[nrt]|
+  u000[9aAdD]|x0[9aAdD])?|[\r\n\t]+`, every match left out). JSON in JSON reads the same there however deep it is. These count as
+  readable too:
+  - a value, made flat itself, in the flat view of the text as it is, of the text after one round and of the decoded view, when
+    at least 8 characters of it are left. A round undone in the text undoes a `%41` in the value as well, so a value that holds
+    `&`, `\` or `%` counts there as it looks after one round and after two, with its backslashes read or left out first, and with
+    only its percent escapes or only its entities undone;
+  - its base64 or hex in the flat view of the decoded view. A private key (below) is told there as well;
+  - each of these where the backslashes are left out before the two rounds and once more after them. JSON in JSON in HTML has
+    `\\\&quot;`, and a round reads `\&` as a `&`, so the quote never shows. A text without a backslash, or without `&` and `%`
+    once it is flat, has nothing more to show here;
+  - a value, its base64 or its hex that starts with the letters the flat view leaves out: a backslash right before a base64 that
+    begins with an `n` makes a line end of the two.
+
+  A program may also put a backslash before any character at all. So the text is read once more with the letter for each `\n`
+  and the like, for a value, its base64 and its hex, and in that reading once more without any CR, LF, TAB and backslash, for
+  base64, hex and private keys.
 - Text right before a value can end in the start of an escape (`%4`, `\u00`, `&#x`), which then takes the first
   characters of the value with it and leaves the rest. A value can hold what looks like an escape itself. So a value
   (and its base64 and hex) also counts as readable when it is read from its own first character on, at any place in the
@@ -815,21 +845,25 @@ decision and may still be served.
   such a value (`[secret ID]:secret`), of its base64 and of its hex counts as that value in the checks of the decoded view.
 - Only a whole value counts. A swap point MUST NOT give an answer of any kind to a part of one: not a mark, not a
   withheld body, not a cut, not a notice. An agent that can store text at the upstream could otherwise try a value a
-  few characters at a time. For the same reason the work a check does SHOULD follow from the text and the lengths of
-  the values alone, not from how much of a value the text holds.
+  few characters at a time. Line ends, tabs and backslashes in a value, and a letter `n`, `r`, `t` or `0` after one of
+  those, do not make a part: what has all the rest of a value in a row counts as the whole of it. For the same reason
+  the work a check does SHOULD follow from the text and the lengths of the values alone, not from how much of a value
+  the text holds.
 - The body is scrubbed as bytes, not as text: each form and each value is matched as its UTF-8 bytes, and every
   other byte leaves exactly as it came, so an image, a PDF or a protobuf body is unchanged unless it holds a form.
   A swap point MUST NOT transcode a body or replace bytes that are not valid UTF-8. In the decoded view of a body,
   an entity or `\u` escape stands for its code point's UTF-8 bytes and a percent escape for the one byte it names.
 - A streamed body is released as it arrives except a held-back tail: at least one character shorter than the longest
   form, and long enough that its decoded view holds the longest value, or its base64 or hex, or the longest string a
-  credential shape (below) needs to be told, less one character, and 44
-  characters more (up to 1 MiB), measured in what the decoded view reads, so a NUL, raw or decoded, does not count. 44
-  is the most characters an escape has here (an entity with 31 zeros): what is left of one that the tail starts inside
-  is read as characters too, `mp;` of `&amp;#112;` or most of an entity whose own characters are percent-encoded. A tail
-  measured in raw characters alone lets an encoding that no form lists but the decoded view reads (zero-padded entities,
-  every other character escaped, characters spread over runs of NUL) out all but its last character before the cut, when
-  it arrives a few bytes at a time.
+  credential shape (below) needs to be told, less one character, and 44 characters more (up to 1 MiB), measured in the
+  flat view of the decoded view, or in the one with the backslashes left out first where that is shorter. So a NUL, raw
+  or decoded, does not count, nor does a backslash, a line end or a tab that is written as an escape. A CR, LF or TAB
+  that stands in the body as such does count: some servers keep a stream open with those, and they have to go through.
+  44 is the most characters an escape has here (an entity with 31 zeros): what is left of one that the tail starts
+  inside is read as characters too, `mp;` of `&amp;#112;` or most of an entity whose own characters are
+  percent-encoded. A tail measured in raw characters alone lets an encoding that no form lists but the decoded view
+  reads (zero-padded entities, every other character escaped, characters spread over runs of NUL) out all but its last
+  character before the cut, when it arrives a few bytes at a time.
 - When the pending text holds fewer characters than that, the NULs before its first character (raw, `%00`, `%2500`,
   `&#0;`, `&#x0;` with any number of zeros, `\u0000`, `\x00`) may go out, so a body of NULs is not held whole. A run of
   more than 16 raw NULs is held as 16 of them and a count, and goes out at its full length, so a file with a gigabyte of
@@ -1524,7 +1558,11 @@ another key's value in it, at its start, in the middle and twice, written so tha
 values with `éÉ`, `č`, `€½`, `đ` or an emoji in them, the fourth on a Basic site, sent back by a server that reads the header's
 bytes as Latin-1 or as Windows-1252 (JSON, percent, entities by number and by name, base64, hex), by one
 that reads them right and writes JSON in ASCII, Windows-1252 or UTF-16, and in headers, whole and in pieces of 1 and 40
-bytes; R4 targets that are not exact, sent byte for byte; R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500
+bytes; C68 line ends written another way: a value's base64 and hex in lines and a value of several lines, with LF and CR LF, in
+JSON up to four deep, with `\n`, `\u000a` or `\x0a`, plain, percent-encoded once and twice and with every backslash an entity;
+values that hold `%41` and `&amp;`, a tab, a backslash or many quotes, in HTML and after `encodeURI` too; all of it after
+text that ends in a backslash or `%5`; a private key of five kinds in a file as GitHub gives it, from each of the 45 places in a line
+it can start at; and a log, a certificate, Windows paths and 3 MiB of bare line ends, which come back as they were; R4 targets that are not exact, sent byte for byte; R7 a value with `$` patterns; R8 query, body and Content-Type bound in proofs; R10 relays; B1 1500
 generated requests judged at the upstream. MCP: M1 to M5 (M1 with JSON-RPC errors: an unknown method, an unknown tool, a line that is not JSON or not
 an object, and an answer after each); M6 deny_paths and withhold_fields through `http_request`, M7 a SigV4 key signed
 again, M8 an upgrade and hop-by-hop headers given to `http_request`; M9 a request cancelled, or the server's input
@@ -1620,6 +1658,10 @@ What was seen in C49 and C53 to C56 needs remote grants, and R10 a relay. The ma
 two routes of C57 and C60, and it never reads the harness's configuration, which C59 is about. The nine count as failed all the
 same.
 
+One more difference, which no case asks for yet. The macOS gate starts with a key for a header that holds a line end or a tab, where 5.2
+says it does not. With a line end every request with that key gets 502, and nothing is sent. A tab is sent as it is. No value comes
+back in either. Hushporter's next release will refuse such a key.
+
 GateCore is stricter than the reference on grants in places this text allows (16.13).
 
 ## 13. Versioning
@@ -1714,22 +1756,26 @@ earlier (16.15). Plain text did not move: 1 MB in 64-byte pieces takes about 120
 | `\u0000` | 377 to 4.2 ms | 413 to 65 ms | 777 to 52 ms | 1,375 to 649 ms |
 | `\x00` | 400 to 6.7 ms | 496 to 58 ms | 1,252 to 37 ms | 2,035 to 1,187 ms |
 
-2026-12-23, same kind of VM, 1 MB in 64 KB pieces, before and after a value is looked for from every place in an escape
-(16.15), best of three runs in the reference and of five in Go. Text without escapes did not move, nor did the added latency
-end to end (2 KB JSON, 406 to 430 us in the reference). Text with escapes costs about twice as much, and more where it is
-nothing but escapes or a value itself holds a `%`, an `&` or a `\`.
+2026-12-23, same kind of VM, 1 MB in 64 KB pieces, 1.0.2 and 1.0.3, best of nine runs in the reference and of fifteen in Go. What
+1.0.3 adds is that a value is looked for from every place in an escape, and again with the line ends and backslashes of JSON left
+out (7.5, 16.15). Text without escapes did not move, but for the reference with 50 keys. JSON takes about four times as long in Go and about three times in the
+reference: 40 ms more for each MB. The added latency end to end (2 KB JSON) was 260 and 350 us in the reference before, in two
+runs, and 400 and 440 after.
 
 | Text | Go, 1 key | Go, 50 keys | Go, a value with `\&%` | Reference, 1 key | Reference, 50 keys | Reference, a value with `\&%` |
 | --- | --- | --- | --- | --- | --- | --- |
-| Base64 | 14 to 15 ms | 14 to 15 ms | 14 to 15 ms | 15 to 14 ms | 16 to 16 ms | 14 to 14 ms |
-| JSON, four escapes in 64 characters | 14 to 30 ms | 16 to 30 ms | 14 to 37 ms | 24 to 39 ms | 52 to 67 ms | 23 to 66 ms |
-| An escape every 17 characters | 23 to 41 ms | 23 to 43 ms | 22 to 49 ms | 27 to 48 ms | 43 to 61 ms | 26 to 71 ms |
-| Nothing but escapes of five kinds | 19 to 43 ms | 19 to 44 ms | 19 to 67 ms | 54 to 158 ms | 52 to 138 ms | 60 to 268 ms |
-| `&#x5c;` repeated | 27 to 127 ms | 28 to 125 ms | 28 to 155 ms | 56 to 546 ms | 52 to 572 ms | 55 to 707 ms |
-| Backslashes | 31 to 77 ms | 34 to 76 ms | 33 to 149 ms | 118 to 328 ms | 116 to 310 ms | 115 to 708 ms |
+| Base64 | 14 to 16 ms | 14 to 16 ms | 14 to 17 ms | 15 to 15 ms | 15 to 24 ms | 13 to 14 ms |
+| JSON, four escapes in 64 characters | 14 to 54 ms | 15 to 55 ms | 14 to 62 ms | 24 to 63 ms | 52 to 118 ms | 23 to 103 ms |
+| An escape every 17 characters | 20 to 70 ms | 22 to 72 ms | 21 to 80 ms | 27 to 78 ms | 44 to 110 ms | 27 to 128 ms |
+| Nothing but escapes of five kinds | 19 to 72 ms | 20 to 73 ms | 19 to 107 ms | 61 to 295 ms | 58 to 303 ms | 62 to 422 ms |
+| `&#x5c;` repeated | 27 to 266 ms | 27 to 263 ms | 26 to 317 ms | 65 to 1,807 ms | 57 to 1,925 ms | 64 to 2,225 ms |
+| Backslashes | 32 to 339 ms | 33 to 339 ms | 33 to 476 ms | 131 to 3,130 ms | 126 to 3,478 ms | 128 to 4,313 ms |
+
+The last two rows are text that no longer counts as any, so a stream holds all of it and reads it again as it grows, as it does with
+`%00`; the longest wait for one piece was 0.43 s in the reference. The same MB in one body takes the reference 0.8 to 1.0 s.
 
 A run of 16 MiB of NUL takes 58 ms in the reference (1,115 before), since it is held as a count. In Go the scrub's time no
-longer grows with keys of many lengths: 1 MB of base64 with 50 of them takes 15 ms (23 before).
+longer grows with keys of many lengths: 1 MB of base64 with 50 of them takes 16 ms (23 before).
 
 ### macOS conformance, 2026-12-10
 
@@ -2448,13 +2494,31 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   leaves such a number as it stands: a value of hex digits after `AIza3&#x` was cut in one and marked in the other. Both leave it now
   (D26, `entity-digits`). And it found that of two values that share a character the second can go out where no
   form lists it. That is in 4.4 now and not fixed, as are octal escapes and quoted-printable, which neither program reads. 31 new
-  mutants (279 in all).
+  mutants.
 
   The first full check of all this missed `padded-stream`, a mutant from October. C27 stopped waiting after five seconds and
   took no answer for a good one, and the reference had become that slow: the search from inside an escape read on anew from each
   of 60,000 zeros. 200 KB of them took 12 seconds with a value of 1,000 characters, and one millisecond in 1.0.2. The search
   now goes over an escape once (D30, `TestLongEscape`), and C27 fails when the answer has not ended after five seconds. The Go
   search did the same work, but its check for such an entity comes first, so no answer waited for it.
+- 2026-12-23, day: line ends (7.5), found by the daily review after the night's work was done, before 1.0.3 went out. The eleventh
+  fault of the scrub, in every 1.0.x, in both programs. The Hushporter side found how far it went.
+  - The reference read `\n` as the letter `n` after a backslash was undone. A value's base64 in lines of 60 or 76, as mail and GitHub
+    have it, or its hex, in JSON inside JSON then had an `n` in every line, and no line of it was known. In plain JSON two rounds
+    were enough. The Go swap point read the line end, but only two deep: in JSON three deep, or percent-encoded after two,
+    neither of them saw it. Of 267 such texts 92 came out in Go, and more in the reference.
+  - A value of several lines, such as a certificate's key or a service account file, came out in the same places and more: also
+    in plain JSON inside JSON, and with CR LF for LF as it is, which a program under `run` may write.
+  - A new private key that is in no vault (G9) came out of a file read through GitHub's contents API, where a line of the base64 ended inside
+    what the key is known by: 48 of 400 made-up files in the reference, whole, and 130 in part in pieces of 64 bytes. The Go swap
+    point stopped all of them.
+  - A key or password with a quote or a backslash in it came out of JSON three deep, whole, and one of many quotes in JSON six deep
+    in part before a cut. The suite's own new case found these on the day, in the first version of the fix.
+  - The fix is the flat view, and one rule for it: what JSON adds is left out of the text and of the value alike, so depth
+    makes no difference. C68, M5, X1, D31, D32, `TestFlatView`, and 24 new mutants (303 in all). `FuzzScrub` has values in lines too.
+  - What it costs a guess: P5 in `poc/test/fuzz.mjs` asks that nothing happens to a part of a value. A value that begins or ends in a backslash is now found
+    without that one. It takes all the rest of the value to be found, so nothing can be tried in parts. P5 allows that and nothing else.
+  - What stays open is in 4.4.
 - 2026-12-22, evening, the names of refusals: `tag:ivanm.dev,2026-03:stand-in:refusal:CODE`, with the month, in place
   of `2026`. RFC 4151 asks for a date on which the tag's owner held the domain, a year alone means its 1 January, and
   ivanm.dev was registered on 2026-02-15. The code, `STI-Refusal` and the status did not change. 7.6 says how a client

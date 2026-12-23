@@ -236,6 +236,13 @@ export class Upstream {
       s.write(Buffer.concat([Buffer.from((' ' + v.slice(0, n)).padStart(60, '-')), run]))
       return s.end((q2.has('rest') ? v.slice(n) : '').padEnd(60, '-'))
     }
+    // A text the case made (`say`), whole or in pieces of `step` that arrive apart.
+    if (path.endsWith('/say')) {
+      const { text, step = Infinity, type = 'text/plain; charset=utf-8' } = this.say, b = Buffer.from(text)
+      s.writeHead(200, { 'content-type': type })
+      for (let i = 0; i < b.length; i += step) { s.write(b.subarray(i, i + step)); if (step < b.length) await new Promise(r => setTimeout(r, 1)) }
+      return s.end()
+    }
     if (path.endsWith('/lead')) {
       // The credential right after text the caller chose (`text`), in the body (`form`: plain, or one of EVERY or
       // REFLECT_FORMS) and in a header, whole or in pieces of `step` that arrive apart.
@@ -330,7 +337,9 @@ const EVERY = {
   // One character of it only, late in the value; and UTF-16 whose last character has no NUL after it: high byte first, at
   // the end of the text.
   'one-percent': (c, i, all) => (i === LATE(all) ? '%' + hx(c, 2) : c), 'one-unicode': (c, i, all) => (i === LATE(all) ? '\\u' + hx(c, 4) : c), 'one-nul': (c, i, all) => (i === LATE(all) ? c + '\0' : c),
-  'utf16-open': (c, i, all) => (i < all.length - 1 ? c + '\0' : c)
+  'utf16-open': (c, i, all) => (i < all.length - 1 ? c + '\0' : c),
+  // A backslash before every letter that starts no other escape with it: `\n` is the letter here.
+  'every-backslash': c => (/[a-z]/i.test(c) && !/[ux]/i.test(c) ? '\\' + c : c)
 }
 // Text the decoded view (7.5) reads as nothing.
 const PADS = { nul: '\0', pct: '%00', json: '\\u0000', ent: '&#0;' }

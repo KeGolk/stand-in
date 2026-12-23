@@ -157,6 +157,22 @@ const cases = [
       const r = JSON.stringify(await call('http_request', { key: name, url: `https://acute.example.com/heard?form=${form}` }))
       check(r.includes(`[secret ${name}]`) && longestRun(r.replaceAll('\\u0000', ''), after) < 8, `${form}: the value with a letter past ASCII was not marked, or part of it came back`)
     }
+    // Its base64 in lines, in JSON in JSON, and a new private key in a file as GitHub gives it, wherever in a line it starts
+    // (7.5, C68).
+    const wrap = s => s.match(/.{1,60}/g).join('\n'), whole = Buffer.from(keys[0].value).toString('base64'), said = async text => {
+      up.say = { text }
+      return JSON.stringify(await call('http_request', { key: 'GITHUB_TOKEN', url: 'https://api.github.com/repos/kegolk/say' })).replace(/\\+n/g, '')
+    }
+    check((await said('nothing in lines\nto see')).includes('nothing in linesto see'), 'text without a value did not come back')
+    for (const w of [20, 60]) {
+      const t = await said(JSON.stringify(JSON.stringify({ a: JSON.stringify({ said: whole.match(new RegExp(`.{1,${w}}`, 'g')).join('\n') }) })))
+      check(!t.includes(whole.slice(0, 12)) && !t.includes(whole.slice(-16, -4)), `the value's base64 in lines of ${w}, in JSON three deep, came back`)
+    }
+    for (let before = 0; before < 45; before++) {
+      const b = randomBytes(912).toString('base64'), pem = `-----BEGIN ${'PRIVATE'} KEY-----\n${b.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`
+      const file = wrap(Buffer.from('#'.repeat(before) + '\n' + pem).toString('base64')), t = await said(JSON.stringify({ content: file }))
+      check(!t.includes(file.replaceAll('\n', '').slice(200, 240)), `a new private key ${before} characters into a file came back`)
+    }
   }],
   ['M6', 'deny_paths and withhold_fields hold through http_request (sections 5.3 and 7.5)', async () => {
     need('DENY_KEY')

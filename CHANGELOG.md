@@ -1,10 +1,10 @@
 # Changelog
 
-## 1.0.3 (2026-12-23)
+## 1.0.3 (2026-12-24)
 
 Security release (details in SPEC 16.15, the entries of 2026-12-22 and 2026-12-23). Most of it comes from a review of the text
 against both programs, sentence by sentence, on the day 1.0.2 came out, and from a search for ways past the response scrub the
-night after. The wire format is unchanged, except the text in front of the code in a refusal's `type`.
+night and the day after. The wire format is unchanged, except the text in front of the code in a refusal's `type`.
 
 **Update if an agent can get text it chose back from an upstream** (an issue, a file, a message, an error that repeats the
 request). Until this version such text could give the agent a key, whole or in parts: see the next list but one.
@@ -20,14 +20,16 @@ What can stop working:
 - A client that compares the whole `type` of a refusal must read the code after the last colon, or `STI-Refusal`.
 - A read that the user allowed for a while asks again when the client changes a header the card did not show. Tracing
   headers and retry counters do not count (SPEC 8 has the list).
-- A streamed answer is cut when more than 1 MiB of escaped NULs (`%00`, `&#0;`, `\u0000`) stands after a few characters of other
-  text, whatever that text is. Raw NUL bytes, as in a disk image, pass at any length.
+- A streamed answer is cut when more than 1 MiB of escaped NULs (`%00`, `&#0;`, `\u0000`), escaped line ends (`\n`) or backslashes
+  stands after a few characters of other text, whatever that text is. Raw NUL bytes, as in a disk image, and line ends as such
+  pass at any length.
 - The reference sends a key with a letter past ASCII (`é`) as UTF-8, as `standin-go` always did and SPEC 7.4 now says. It sent
   Latin-1. An upstream that took the key only that way refuses it now.
 
 Fixed in the response scrub. All of these are in every 1.0.x, in both implementations unless it says otherwise. The first and the
-one about time need only an upstream that gives back text the agent chose, and the one about new credentials an upstream that
-hands one out; the others need one that sends the key itself back, such as a page that repeats the headers of the request:
+one about time need only an upstream that gives back text the agent chose. The one about new credentials needs an upstream that
+hands one out, and the one about private keys in files an upstream that has such a file. The others need one that sends the key itself
+back, such as a page that repeats the headers of the request:
 
 - An agent could find out a key a few characters at a time. A stream in which more than 1 MiB of text decodes to nothing was cut
   only when eight characters in a row of a value stood before it, so what became of a stored text said whether a guess was right.
@@ -37,6 +39,13 @@ hands one out; the others need one that sends the key itself back, such as a pag
   letters) was marked `[credential]` together with the first characters of the value after it, and the rest came through: 34 of
   35 characters. Text that ends in the start of an escape (`%4`, `\u00`, `&#x`) did the same where the upstream escaped every
   character: 30 of 32 came through.
+- A private key in a file that the agent reads through GitHub's contents API could come through, in a repository the user's token can
+  read. GitHub sends the file as base64 in lines, and where a line ended inside the words a private key is known by, it was
+  not seen: 48 of 400 made-up files in the reference, whole, and 130 in part in small pieces. `standin-go` stopped all of them.
+- A key in JSON inside JSON came through when it was long enough for its base64 to have lines, when it has several lines itself (a
+  certificate's key, a service account file), or when it holds a quote or a backslash. How deep the JSON had to be differs: two
+  deep for most, three for the last. With `run`, a value of several lines came through whole, one line after the other, when the
+  program ended its lines with CR LF. Now JSON can be as deep as it likes, and either line end is known.
 - A value that itself holds a `%`, an `&` or a `\` came through whole when the upstream escaped every character of it, or every
   character but the `\`.
 - A value escaped twice, in entities with many zeros, came through in part when it arrived in small pieces, and whole when it was
@@ -53,8 +62,9 @@ hands one out; the others need one that sends the key itself back, such as a pag
   open, and so is a `?` in place of the letter (SPEC 4.4). Keys made of ASCII only, as API tokens are, were not affected.
 - In `standin-go`, a text full of guesses took about 70% longer to scrub when the first character of a value was right. Now eight
   characters have to be right at once to change anything. In the reference the first character still makes about 3%.
-- The price: text with escapes takes about twice as long to scrub as before (1 MB of JSON 30 ms in `standin-go`, 39 in the
-  reference), text without them no longer (SPEC 15).
+- The price: text with escapes takes three to four times as long to scrub as before (1 MB of JSON 54 ms in `standin-go`, 63 in the
+  reference, where it took 14 and 24), text without them no longer. A megabyte of nothing but backslashes takes the reference
+  three seconds (SPEC 15).
 
 Fixed by the review of the text, some of it in one implementation only, the most serious first:
 
@@ -97,7 +107,7 @@ Fixed before the review, the same day:
 
 The suites (an implementation that passed before may fail them):
 
-- New cases C50 to C60, C62 to C67, M9, M10 and X11, and rows in C10d, C11, C16, C18, C21, C28, C32, C37, M1 and M5.
+- New cases C50 to C60, C62 to C68, M9, M10 and X11, and rows in C10d, C11, C16, C18, C21, C28, C32, C37, M1, M5 and X1.
 - The suite looks for a value after every step of undoing escapes, not only after the last: one that is whole after a step can be
   gone after the next.
 - What a stream let out before it was cut is judged too, by the cases and by the leak check. The suite's client threw it away.

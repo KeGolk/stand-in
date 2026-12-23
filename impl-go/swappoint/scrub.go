@@ -233,9 +233,11 @@ type Scrubber struct {
 	values      [][]byte
 	vals        *valueIndex
 	encodedVals *valueIndex
-	longestRead int     // characters in the longest value, or in its hex or base64, or in the longest shape
-	inside      inside  // the values and encoded values without a &, a \ or a %
-	spelled     speller // the values with one
+	flatVals    *valueIndex // the values as the flat view has them
+	flatOnly    *valueIndex // those of them that are not values as they stand
+	longestRead int         // characters in the longest value, or in its hex or base64, or in the longest shape
+	inside      inside      // the values, and what is looked for in the flat view, without a &, a \ or a %
+	spelled     speller     // the values with one
 	names       []string
 	lower       *Scrubber // every form and value lowercased, for header names
 	fold        bool      // this is the lowercase set: compare in any case
@@ -404,17 +406,107 @@ func encodedFormsOf(v []byte) []string {
 	return out
 }
 
-func stripCRLF(b []byte) []byte {
-	if bytes.IndexAny(b, "\r\n") < 0 {
+// lineEnd reads the run of backslashes b starts with, and the letters after it
+// that make it a line end or a tab, if any do.
+func lineEnd(b []byte) (run, letters int) {
+	for run < len(b) && b[run] == '\\' {
+		run++
+	}
+	end := func(c byte) bool { return c == '9' || c|0x20 == 'a' || c|0x20 == 'd' }
+	switch r := b[run:]; {
+	case len(r) == 0:
+	case r[0] == 'n' || r[0] == 'r' || r[0] == 't':
+		return run, 1
+	case len(r) >= 5 && string(r[:4]) == "u000" && end(r[4]):
+		return run, 5
+	case len(r) >= 3 && string(r[:2]) == "x0" && end(r[2]):
+		return run, 3
+	}
+	return run, 0
+}
+
+// flatView is the flat view of a decoded one: without line ends and tabs, and
+// without backslashes, each run of them together with what makes it a line end or
+// a tab. JSON adds nothing but backslashes to a line end, a quote or a backslash,
+// so JSON in JSON reads the same here however deep it is, and base64 in lines
+// reads as one line.
+func flatView(b []byte) []byte {
+	i := bytes.IndexAny(b, leftOut)
+	if i < 0 {
+		return b
+	}
+	out := append(make([]byte, 0, len(b)), b[:i]...)
+	for i < len(b) {
+		switch c := b[i]; c {
+		case '\\':
+			run, letters := lineEnd(b[i:])
+			i += run + letters
+		case '\r', '\n', '\t':
+			i++
+		default:
+			out = append(out, c)
+			i++
+		}
+	}
+	return out
+}
+
+// leftOut is what the flat view leaves out wherever it stands.
+const leftOut = "\\\r\n\t"
+
+// without is b without leftOut.
+func without(b []byte) []byte {
+	if bytes.IndexAny(b, leftOut) < 0 {
 		return b
 	}
 	out := make([]byte, 0, len(b))
 	for _, c := range b {
-		if c != '\r' && c != '\n' {
+		if c != '\\' && c != '\r' && c != '\n' && c != '\t' {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// flatFirst is the flat view with the backslashes left out first, for JSON in JSON
+// in HTML: a round reads `\\\&quot;` as a backslash and a `&` that has one of its
+// own, and the quote is never read. Nil where it can show nothing more.
+func flatFirst(b []byte) []byte {
+	if bytes.IndexByte(b, '\\') < 0 {
+		return nil
+	}
+	f := flatView(b)
+	if !bytes.ContainsAny(f, "&%") {
+		return nil
+	}
+	return flatView(decodedView(f))
+}
+
+// flatValues is what v can look like in a flat view. A round undone in the text
+// undoes a `%41` in the value too, so a value that holds one is there after each
+// round as well: with its backslashes read, with them left out, and with only its
+// percent escapes or only its entities undone. The first is v's own flat view.
+func flatValues(v []byte) [][]byte {
+	f := flatView(v)
+	if !bytes.ContainsAny(v, `&\%`) {
+		return [][]byte{f}
+	}
+	once := func(b []byte) []byte { return stripNUL(decodeRound(b)) }
+	a, b := once(v), once(f)
+	return [][]byte{f, flatView(a), flatView(once(a)), flatView(b), flatView(once(b)), flatView(stripNUL(pctDecode(f, false))), flatView(stripNUL(decodeHTML(f)))}
+}
+
+// characters is how many characters t counts for in what a stream holds: those of
+// its flat view, since what is left out there stands between a value's own
+// characters in any number and length. A line end or a tab that stands there as
+// such counts: a server may keep a stream open with bare line ends, and they must
+// go through.
+func characters(t []byte) int {
+	n := utf8.RuneCount(flatView(decodedView(t)))
+	if f := flatFirst(t); f != nil {
+		n = min(n, utf8.RuneCount(f))
+	}
+	return n + bytes.Count(t, []byte{'\n'}) + bytes.Count(t, []byte{'\r'}) + bytes.Count(t, []byte{'\t'})
 }
 
 func newScrubber(keys []*Key) *Scrubber { return scrubberOf(keys, true) }
@@ -429,7 +521,24 @@ var windows1252 = [32]rune{0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 
 // that answers in one of those two writes `é` as the one byte E9. An echo writes
 // that, and the rest of the value as it is, so each such spelling is looked for
 // as v itself is.
-func spellings(v []byte) [][]byte {
+//
+// A value of several lines counts with each of its line ends as LF and as CR LF
+// too: a program that prints it may write either.
+func spellings(v []byte) (out [][]byte) {
+	each := [][]byte{v}
+	if bytes.IndexAny(v, "\r\n") >= 0 {
+		lf := bytes.ReplaceAll(bytes.ReplaceAll(v, []byte("\r\n"), []byte("\n")), []byte("\r"), []byte("\n"))
+		each = append(each, lf, bytes.ReplaceAll(lf, []byte("\n"), []byte("\r\n")))
+	}
+	for i, e := range each {
+		if !slices.ContainsFunc(each[:i], func(o []byte) bool { return bytes.Equal(o, e) }) {
+			out = append(out, pastASCII(e)...)
+		}
+	}
+	return out
+}
+
+func pastASCII(v []byte) [][]byte {
 	out := [][]byte{v}
 	if !slices.ContainsFunc(v, func(c byte) bool { return c >= 0x80 }) {
 		return out
@@ -594,15 +703,36 @@ func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string
 	for _, v := range append(append([][]byte(nil), values...), encoded...) {
 		sc.longestRead = max(sc.longestRead, utf8.RuneCount(v))
 	}
-	sc.inside, sc.spelled = newInside(plain, encoded), newSpeller(odd)
+	var flat, only [][]byte
+	flatInside := encoded[:len(encoded):len(encoded)]
+	had := map[string]bool{}
+	for _, v := range values {
+		for i, f := range flatValues(v) {
+			if len(f) < 8 || had[string(f)] {
+				continue
+			}
+			had[string(f)] = true
+			flat = append(flat, f)
+			if i > 0 || len(f) < len(v) {
+				only = append(only, f)
+			}
+			if !bytes.ContainsAny(f, `&%`) {
+				flatInside = append(flatInside, f)
+			}
+		}
+	}
+	sc.flatVals, sc.flatOnly = newValueIndex(flat), newValueIndex(only)
+	sc.inside, sc.spelled = newInside(plain, flatInside), newSpeller(odd)
 	return sc
 }
 
 // meaning is what a character or an escape at one place stands for, in bytes,
-// and where it ends.
+// and where it ends. letter is the other reading of `\n` and the like, since a
+// program may put a backslash before any character; nil without one.
 type meaning struct {
-	is  []byte
-	end int
+	is     []byte
+	end    int
+	letter []byte
 }
 
 // oneByte holds each byte once, so that a meaning of one needs no memory.
@@ -617,11 +747,11 @@ var oneByte = func() (t [256]byte) {
 func meansRune(r rune, end int) meaning {
 	switch {
 	case r == 0:
-		return meaning{nil, end}
+		return meaning{end: end}
 	case r < utf8.RuneSelf:
-		return meaning{oneByte[r : r+1], end}
+		return meaning{is: oneByte[r : r+1], end: end}
 	}
-	return meaning{utf8.AppendRune(nil, r), end}
+	return meaning{is: utf8.AppendRune(nil, r), end: end}
 }
 
 // escapeAt reads the escape that starts at b[p].
@@ -639,7 +769,7 @@ func escapeAt(b []byte, p int) (m meaning, ok bool) {
 		if len(s) == 1 {
 			return meansRune(rune(s[0]), p+n), true
 		}
-		return meaning{[]byte(s), p + n}, true
+		return meaning{is: []byte(s), end: p + n}, true
 	case '%':
 		if len(b) < 3 {
 			return m, false
@@ -650,14 +780,17 @@ func escapeAt(b []byte, p int) (m meaning, ok bool) {
 			return m, false
 		}
 		if c := h<<4 | l; c != 0 {
-			return meaning{oneByte[c : int(c)+1], p + 3}, true
+			return meaning{is: oneByte[c : int(c)+1], end: p + 3}, true
 		}
-		return meaning{nil, p + 3}, true
+		return meaning{end: p + 3}, true
 	case '\\':
 		c, n := b[1], 0
 		switch c {
 		case '0':
-			return meaning{nil, p + 2}, true
+			return meaning{end: p + 2}, true
+		case 'n', 'r', 't', 'b', 'f':
+			is := backslashChar[c]
+			return meaning{is: oneByte[is : int(is)+1], end: p + 2, letter: oneByte[c : int(c)+1]}, true
 		case 'u':
 			n = 6
 		case 'x':
@@ -668,7 +801,7 @@ func escapeAt(b []byte, p int) (m meaning, ok bool) {
 			for _, d := range b[2:n] {
 				h, ok := unhex(d)
 				if !ok {
-					return meaning{oneByte[c : int(c)+1], p + 2}, true
+					return meaning{is: oneByte[c : int(c)+1], end: p + 2}, true
 				}
 				r = r<<4 | rune(h)
 			}
@@ -681,7 +814,7 @@ func escapeAt(b []byte, p int) (m meaning, ok bool) {
 			}
 			return meansRune(r, p+n), true
 		}
-		return meaning{oneByte[c : int(c)+1], p + 2}, true
+		return meaning{is: oneByte[c : int(c)+1], end: p + 2}, true
 	}
 	return m, false
 }
@@ -771,7 +904,7 @@ func escapesAt(b []byte, p int) (one, two meaning, has1, has2 bool) {
 	for at < len(b) && escapeGoesOn(text) {
 		m, ok := escapeAt(b, at)
 		if !ok {
-			m = meaning{b[at : at+1], at + 1}
+			m = meaning{is: b[at : at+1], end: at + 1}
 		}
 		at = m.end
 		text = append(text, m.is...)
@@ -780,7 +913,7 @@ func escapesAt(b []byte, p int) (one, two meaning, has1, has2 bool) {
 		}
 	}
 	if m, ok := escapeAt(text, 0); ok {
-		two, has2 = meaning{m.is, ends[m.end-1]}, true
+		two, has2 = meaning{m.is, ends[m.end-1], m.letter}, true
 	}
 	return one, two, has1, has2
 }
@@ -899,22 +1032,32 @@ type view struct {
 	l    *lengths
 	d    []byte
 	h    []uint64
-	ends []int32 // the line ends before each place, when they are left out
+	of   []byte  // in a flat view, what it was made of
+	gone []int32 // and how many characters are left out before each place
 }
 
 func (v *view) at(i int) int {
-	if v.ends == nil {
+	if v.gone == nil {
 		return i
 	}
-	return i - int(v.ends[i])
+	return i - int(v.gone[i])
+}
+
+// past is where the letters end that a flat view leaves out at i.
+func (v *view) past(i int) int {
+	for v.gone != nil && i < len(v.of) && v.gone[i+1] > v.gone[i] && strings.IndexByte(leftOut, v.of[i]) < 0 {
+		i++
+	}
+	return i
 }
 
 // in says whether a value is read in text from inside an escape on, or an
-// encoded value when line ends are left out. It also gives the text with its
-// escapes undone from the left, nil without any.
-func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
+// encoded value in its flat view. It also gives the text with its escapes undone
+// from the left, nil without any, and the same with `\n` and the like read as the
+// letter, nil without such an escape.
+func (in *inside) in(text []byte, fold bool) (d, letters []byte, found bool) {
 	if in.most == 0 {
-		return nil, false
+		return nil, nil, false
 	}
 	b := something(text)
 	low := func(m []byte) []byte {
@@ -942,6 +1085,9 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 					c |= 0x20
 				}
 				d = append(append(d, b[at:p]...), c)
+				if letters != nil {
+					letters = append(append(letters, b[at:p]...), c)
+				}
 				at = p + 3
 				escapes = append(escapes, escape{p, at, len(d)})
 				p = at - 1
@@ -949,6 +1095,12 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 			}
 		}
 		if m, ok := lastAt(b, p); ok {
+			if m.letter != nil && letters == nil {
+				letters = append(make([]byte, 0, len(b)), d...)
+			}
+			if letters != nil {
+				letters = append(append(letters, b[at:p]...), low(orElse(m.letter, m.is))...)
+			}
 			d = append(append(d, b[at:p]...), low(m.is)...)
 			at = m.end
 			escapes = append(escapes, escape{p, at, len(d)})
@@ -956,28 +1108,52 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 		}
 	}
 	if len(escapes) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
 	d = append(d, b[at:]...)
+	if letters != nil {
+		letters = append(letters, b[at:]...)
+	}
 	views := [2]view{{l: &in.plain, d: d, h: hashes(d)}}
 	views[1] = view{l: &in.encoded, d: d, h: views[0].h}
-	if bytes.IndexAny(d, "\r\n") >= 0 {
-		ends := make([]int32, len(d)+1)
-		for i, c := range d {
-			ends[i+1] = ends[i]
-			if c == '\r' || c == '\n' {
-				ends[i+1]++
+	if bytes.IndexAny(d, leftOut) >= 0 {
+		gone, starts := make([]int32, len(d)+1), [][2]int(nil)
+		for i, n := 0, int32(0); i < len(d); {
+			to := i
+			switch d[i] {
+			case '\\':
+				run, more := lineEnd(d[i:])
+				if to = i + run + more; more > 0 {
+					starts = append(starts, [2]int{i + run, to})
+				}
+			case '\r', '\n', '\t':
+				to = i + 1
+			default:
+				i++
+				gone[i] = n
+			}
+			for i < to {
+				n++
+				i++
+				gone[i] = n
 			}
 		}
-		flat := stripCRLF(d)
-		views[1] = view{l: &in.encoded, d: flat, h: hashes(flat), ends: ends}
+		flat := flatView(d)
+		views[1] = view{l: &in.encoded, d: flat, h: hashes(flat), of: d, gone: gone}
+		// A value can start with those letters: a backslash right before its base64
+		// makes a line end of an `n`.
+		for _, s := range starts {
+			if in.startsIn(&views[1], d[s[0]:s[1]], s[1]-s[0], views[1].at(s[1])) {
+				return d, letters, true
+			}
+		}
 	}
 	var head []byte
 	for j, e := range escapes {
 		plain := true
 		for p := e.from + 1; plain && p < e.to; p++ {
 			c := b[p]
-			plain = c != '\\' && c != '%' && c != '&' && c != '\r' && c != '\n'
+			plain = c != '\\' && c != '%' && c != '&' && c != '\r' && c != '\n' && c != '\t'
 		}
 		// Mostly the rest of an escape is a few characters that stand for
 		// themselves. It can also be a number with any count of zeros, so the
@@ -986,14 +1162,16 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 		// turns such a number away first; this does not rely on it.
 		if plain {
 			for i := range views {
-				if e.to-e.from > 8 && in.within(views[i].l, b[e.from+1:e.to]) {
-					return d, true
+				v, rest := &views[i], b[e.from+1:e.to]
+				if len(rest) >= 8 && in.within(v.l, rest) || in.startsIn(v, rest, len(rest), v.at(e.then)) {
+					return d, letters, true
 				}
-				hash, on := uint64(0), views[i].at(e.then)
-				for a := e.to - 1; a > e.from && e.to-a <= in.most; a-- {
-					hash += uint64(b[a]) * in.pow[e.to-1-a]
-					if in.goesOn(&views[i], b[a:e.to], hash, on, nil) {
-						return d, true
+				// Where the reading goes on at letters the flat view leaves out, with
+				// them too: `%255` and then `Cn`.
+				if on := v.past(e.then); on > e.then {
+					head = append(append(head[:0], rest[max(0, len(rest)-in.most):]...), d[e.then:on]...)
+					if in.startsIn(v, head, len(head)-(on-e.then), v.at(on)) {
+						return d, letters, true
 					}
 				}
 			}
@@ -1010,7 +1188,7 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 					on = escapes[t-1].then + p - escapes[t-1].to
 					break
 				}
-				m, ok := meaning{b[p : p+1], p + 1}, true
+				m, ok := meaning{is: b[p : p+1], end: p + 1}, true
 				if startsEscape(m.is) {
 					m, ok = lastAt(b, p)
 				}
@@ -1021,18 +1199,38 @@ func (in *inside) in(text []byte, fold bool) (d []byte, found bool) {
 				p = m.end
 			}
 			for i := range views {
-				h := head
-				if views[i].ends != nil {
-					h = stripCRLF(h)
+				v, h := &views[i], head
+				if v.gone != nil {
+					h = without(h)
 				}
 				hs := hashes(h)
-				if in.goesOn(&views[i], h, hs[len(h)], views[i].at(on), hs) {
-					return d, true
+				if in.goesOn(v, h, hs[len(h)], v.at(on), hs) {
+					return d, letters, true
+				}
+				if to := v.past(on); to > on {
+					h = append(h[:len(h):len(h)], d[on:to]...)
+					hs = hashes(h)
+					if in.goesOn(v, h, hs[len(h)], v.at(to), hs) {
+						return d, letters, true
+					}
 				}
 			}
 		}
 	}
-	return d, false
+	return d, letters, false
+}
+
+// startsIn says whether a value starts at one of the first m places of head and
+// goes on at on, where head ends.
+func (in *inside) startsIn(v *view, head []byte, m, on int) bool {
+	hash := uint64(0)
+	for a := len(head) - 1; a >= 0 && len(head)-a <= in.most; a-- {
+		hash += uint64(head[a]) * in.pow[len(head)-1-a]
+		if a < m && in.goesOn(v, head[a:], hash, on, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // within says whether a value is there whole in t, the rest of an escape.
@@ -1171,27 +1369,31 @@ func (sp *speller) in(text []byte, fold bool) bool {
 				if i == 0 && !has1 || i == 1 && !has2 {
 					continue
 				}
-				var o []uint64
-				if n := len(free); n > 0 {
-					o, free = free[n-1], free[:n-1]
-				} else {
-					o = make([]uint64, len(b))
-				}
-				copy(o, b)
-				is := m.is
-				if fold {
-					is = lowerASCII(is)
-				}
-				for _, c := range is {
-					if sp.step(o, c) {
-						return true
+				for r, is := range [2][]byte{m.is, m.letter} {
+					if r == 1 && is == nil {
+						continue
 					}
-				}
-				if l := later[m.end]; l != nil {
-					join(l, o)
-					free = append(free, o)
-				} else {
-					later[m.end] = o
+					var o []uint64
+					if n := len(free); n > 0 {
+						o, free = free[n-1], free[:n-1]
+					} else {
+						o = make([]uint64, len(b))
+					}
+					copy(o, b)
+					if fold {
+						is = lowerASCII(is)
+					}
+					for _, c := range is {
+						if sp.step(o, c) {
+							return true
+						}
+					}
+					if l := later[m.end]; l != nil {
+						join(l, o)
+						free = append(free, o)
+					} else {
+						later[m.end] = o
+					}
 				}
 			}
 		}
@@ -1598,11 +1800,8 @@ func (sc *Scrubber) leaks(text []byte) bool {
 	if !sc.fold && holdsPrivateKey(text) {
 		return true
 	}
-	if bytes.IndexAny(text, "\r\n") >= 0 {
-		flat := stripCRLF(text)
-		if sc.encodedVals.in(flat) || (!sc.fold && holdsPrivateKey(flat)) {
-			return true
-		}
+	if flat := flatView(text); sc.flatHolds(text, flat) || len(flat) < len(text) && !sc.fold && holdsPrivateKey(flat) {
+		return true
 	}
 	if bytes.IndexByte(text, 0) >= 0 || bytes.ContainsAny(text, "&\\%") {
 		r1 := decodeRound(text)
@@ -1613,47 +1812,75 @@ func (sc *Scrubber) leaks(text []byte) bool {
 		if !sc.fold && (holdsPrivateKey(dv) || holdsShape(dv)) {
 			return true
 		}
-		if sc.decodedHolds(text, dv) || !sc.fold && bytes.IndexAny(dv, "\r\n") >= 0 && holdsPrivateKey(stripCRLF(dv)) {
+		flat := flatView(dv)
+		if sc.decodedHolds(text, r1, dv, flat) || !sc.fold && len(flat) < len(dv) && holdsPrivateKey(flat) {
 			return true
 		}
 	}
 	return false
 }
 
+// flatHolds says whether flat, the flat view of b, shows a value or an encoded one.
+// Where nothing was left out, the values themselves are looked for in b already.
+func (sc *Scrubber) flatHolds(b, flat []byte) bool {
+	if len(flat) == len(b) {
+		return sc.flatOnly.in(flat)
+	}
+	return sc.flatVals.in(flat) || sc.encodedVals.in(flat)
+}
+
 // decodedHolds says whether a value is readable in text with its escapes undone;
-// dv is text's decoded view.
-func (sc *Scrubber) decodedHolds(text, dv []byte) bool {
+// once is text after one round, dv its decoded view, flat that one's flat view.
+func (sc *Scrubber) decodedHolds(text, once, dv, flat []byte) bool {
 	if bytes.Equal(text, dv) {
 		return false // nothing was undone
 	}
 	if sc.fold {
-		dv = lowerASCII(dv)
+		dv, flat = lowerASCII(dv), lowerASCII(flat)
 	}
-	plainly := func(b []byte) bool {
-		return sc.vals.in(b) || sc.encodedVals.in(b) || bytes.IndexAny(b, "\r\n") >= 0 && sc.encodedVals.in(stripCRLF(b))
-	}
-	if plainly(dv) {
+	plainly := func(b []byte) bool { return sc.vals.in(b) || sc.encodedVals.in(b) }
+	if plainly(dv) || sc.flatHolds(dv, flat) {
 		return true
 	}
 	if sc.fold {
 		text = lowerASCII(text)
 	}
+	// A value can hold a `%41` itself, which the second round undoes. The text as
+	// it is was looked at before this was asked.
+	if sc.fold {
+		once = decodeRound(text)
+	}
+	if sc.flatVals.in(flatView(stripNUL(once))) {
+		return true
+	}
+	if first := flatFirst(text); sc.flatVals.in(first) || sc.encodedVals.in(first) {
+		return true
+	}
 	// The decoded view undoes one kind of escape after the other. Read from the
 	// left, a text can come out differently: `\u` and then `&#97;`.
-	d, ok := sc.inside.in(text, sc.fold)
-	return ok || d != nil && !bytes.Equal(d, dv) && plainly(d) || sc.spelled.in(text, sc.fold)
+	d, letters, ok := sc.inside.in(text, sc.fold)
+	if ok || d != nil && !bytes.Equal(d, dv) && (plainly(d) || sc.flatHolds(d, flatView(d))) || sc.spelled.in(text, sc.fold) {
+		return true
+	}
+	if letters == nil {
+		return false
+	}
+	flat = without(letters)
+	return plainly(letters) || len(flat) < len(letters) && (sc.encodedVals.in(flat) || !sc.fold && holdsPrivateKey(flat))
 }
 
 // readable says whether a value is readable in text or in its decoded view, as
 // leaks does. It is asked of text whose shapes are not marked (Scrubber.marked).
 func (sc *Scrubber) readable(text []byte) bool {
-	if sc.vals.in(text) || bytes.IndexAny(text, "\r\n") >= 0 && sc.encodedVals.in(stripCRLF(text)) {
+	if sc.vals.in(text) || sc.flatHolds(text, flatView(text)) {
 		return true
 	}
 	if bytes.IndexByte(text, 0) < 0 && !bytes.ContainsAny(text, `&\%`) {
 		return false
 	}
-	return sc.decodedHolds(text, decodedView(text))
+	once := decodeRound(text)
+	dv := stripNUL(decodeRound(once))
+	return sc.decodedHolds(text, once, dv, flatView(dv))
 }
 
 // scrubHeader scrubs one header value. ok is false when it must be withheld.
@@ -1965,7 +2192,7 @@ func orElse(b, other []byte) []byte {
 // When 1 MiB of p holds fewer, the stream is capped.
 func (st *stream) hold(p []byte) int {
 	need := st.sc.longestRead - 1 + escapeMost
-	reads := func(n int) int { return utf8.RuneCount(decodedView(p[len(p)-n:])) }
+	reads := func(n int) int { return characters(p[len(p)-n:]) }
 	n := st.sc.maxLen - 1
 	for n < len(p) && n < maxWindow && reads(n) < need {
 		n = min(2*n, len(p))
@@ -2033,7 +2260,7 @@ func (st *stream) tail(view, buf []byte) []byte {
 		v = append(v, view[:i]...)
 		view = view[i+1:]
 	}
-	enough := func(t []byte) bool { return utf8.RuneCount(decodedView(t)) >= st.need }
+	enough := func(t []byte) bool { return characters(t) >= st.need }
 	w := len(v)
 	if w > 4*st.need {
 		if !enough(v[max(0, len(v)-maxWindow):]) {

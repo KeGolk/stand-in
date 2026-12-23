@@ -4,8 +4,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -513,7 +515,7 @@ func TestLongEscape(t *testing.T) {
 	sc, zeros := newScrubber(ks), strings.Repeat("0", 200000)
 	for _, text := range []string{"&#" + zeros, "&#x" + zeros, "&#" + zeros + "65; and more"} {
 		t0 := time.Now()
-		if _, found := sc.inside.in([]byte(text), false); found {
+		if _, _, found := sc.inside.in([]byte(text), false); found {
 			t.Errorf("%s... holds a value", text[:4])
 		}
 		if el := time.Since(t0); el > time.Second*raceSlowdown {
@@ -530,9 +532,110 @@ func TestLongEscape(t *testing.T) {
 			}
 		}
 		for what, text := range texts {
-			if _, found := sc.inside.in([]byte(text), false); !found || !sc.leaks([]byte(text)) {
+			if _, _, found := sc.inside.in([]byte(text), false); !found || !sc.leaks([]byte(text)) {
 				t.Errorf("%d zeros, then %s: not found", n, what)
 			}
 		}
+	}
+}
+
+// The flat view (7.5): any value in it, however deep and in whatever mixture of
+// escapes, from every place it can start at, and the hold counts what it reads.
+func TestFlatView(t *testing.T) {
+	random := func(n int) string { return string(randBase62(n)) }
+	// As most programs write JSON: Go's own writes `&` as `\u0026`, which is read
+	// in two rounds only (4.4).
+	quote := func(s string) string {
+		var b strings.Builder
+		e := json.NewEncoder(&b)
+		e.SetEscapeHTML(false)
+		e.Encode(s)
+		return strings.TrimSuffix(b.String(), "\n")
+	}
+	nest := func(s string, depth int) string {
+		for range depth {
+			s = `{"said":` + quote(s) + `}`
+		}
+		return s
+	}
+	inHTML := strings.NewReplacer("&", "&amp;", `"`, "&quot;").Replace
+	outer := map[string]func(string) string{
+		"as it is": func(s string) string { return s }, "percent-encoded": url.QueryEscape, "in HTML": inHTML,
+		"in HTML twice":            func(s string) string { return inHTML(inHTML(s)) },
+		"each backslash an entity": strings.NewReplacer(`\`, "&#92;").Replace, "each backslash as %5C": strings.NewReplacer(`\`, "%5C").Replace,
+	}
+	account := `{` + "\n" + `  "id": "` + random(20) + `",` + "\n" + `  "key": "` + random(64) + `\n` + random(64) + `\n",` + "\n" + `  "url": "https://www.example.com/x509/name%40project.example.com"` + "\n}"
+	values := map[string]string{
+		"a quote": random(12) + `"` + random(12), "a backslash": random(12) + `\` + random(12), "a backslash and %41": random(12) + `\x41` + random(6) + "%41" + random(6),
+		"&amp; and lines": random(20) + "\n" + random(9) + "&amp;" + random(9), "a service account": account,
+		"all of it":   random(20) + "\r\n" + random(9) + "%41\t" + random(9) + `&lt;"` + random(4) + "\"\n" + random(5) + `\x41` + random(5),
+		"many quotes": strings.Repeat(`"`+random(4), 8),
+	}
+	word := regexp.MustCompile(`[A-Za-z0-9]{4,}`)
+	for what, v := range values {
+		sc, first := oneKey("K", v), word.FindString(v)
+		if what == "a service account" {
+			first = v[13:33]
+		}
+		for how, w := range outer {
+			for _, depth := range []int{0, 1, 2, 3, 4, 6} {
+				text := w(nest("it is "+v+" now", depth)) + strings.Repeat(" ", 3000)
+				for _, step := range []int{7, len(text)} {
+					if out, _ := flow(sc, text, step); strings.Contains(out, first) {
+						t.Errorf("a value with %s, JSON %d deep, %s, in pieces of %d: its start came out", what, depth, how, step)
+					}
+				}
+			}
+		}
+	}
+	// A value in one line that a program breaks into lines, and one of two lines
+	// in one.
+	plain, a, b := random(40), random(20), random(20)
+	if !oneKey("K", plain).leaks([]byte("x " + plain[:16] + "\r\n" + plain[16:32] + "\r\n" + plain[32:] + " y")) {
+		t.Error("a value broken into lines: not found")
+	}
+	if !oneKey("K", a+"\n"+b).leaks([]byte("x " + a + b + " y")) {
+		t.Error("a value of two lines, written in one: not found")
+	}
+	// The letters after a backslash can be the value's own first ones, also where
+	// that backslash is read from inside an escape.
+	for _, start := range []string{"n", "r", "t", "nn", "u000a", "x0d", "Cn", "Cr", "Cu000a"} {
+		for _, lead := range []string{`\`, `\\\`, `\\\\\\\\`, "%5", "%255", "%25%35", `\\%5`} {
+			v := start + random(24)
+			if start[0] == 'C' && !strings.Contains(lead, "5") {
+				continue
+			}
+			if !oneKey("K", v).leaks([]byte("it is " + lead + v[:12] + `\\n` + v[12:])) {
+				t.Errorf("a value that starts with %s after %s: not found", start, lead)
+			}
+		}
+	}
+	// What a caller learns: nothing, however many line ends stand after a guess.
+	// More than 1 MiB of them is cut, right or wrong.
+	sc := oneKey("K", plain)
+	run := func(text string) (string, bool) {
+		out, cut := flow(sc, text, 65536)
+		if cut {
+			return fmt.Sprintf("cut after %d", len(out)), true
+		}
+		return fmt.Sprintf("the same: %v", out == text), false
+	}
+	for _, end := range []string{`\n`, `\\n`, `\\\\u000a`, "%0A", `\`} {
+		for _, size := range []int{300_000, 2_600_000} {
+			for _, n := range []int{8, 39} {
+				pad, right := strings.Repeat(end, size/len(end)), plain[:n]
+				wrong := right[:n-1] + "A"
+				if wrong == right {
+					wrong = right[:n-1] + "B"
+				}
+				r, cut := run("x " + right + pad + " y")
+				if w, _ := run("x " + wrong + pad + " y"); r != w || cut != (size > 1e6) {
+					t.Errorf("%d characters of a value, then %d bytes of %s: %s, a wrong guess: %s", n, size, end, r, w)
+				}
+			}
+		}
+	}
+	if r, _ := run(strings.Repeat("\n", 3_000_000)); r != "the same: true" {
+		t.Error("3 MB of bare line ends:", r)
 	}
 }

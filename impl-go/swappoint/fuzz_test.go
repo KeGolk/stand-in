@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -159,6 +160,10 @@ func FuzzScrub(f *testing.F) {
 	f.Add(uint64(2), []byte{0x31, 0x00, 0x32, 0x01, 0x33, 0x02, 0x34, 0x03, 0x35, 0x04}, uint8(1))
 	f.Add(uint64(3), []byte{0x41, 0x05, 0x42, 0x06, 0x43, 0x07, 0x44, 0x08, 0x45, 0x09, 0x46, 0x0a}, uint8(50))
 	f.Add(uint64(4), []byte{0x51, 0x10, 0x52, 0x11, 0x53, 0x12, 0xf0, 0x13, 0xf1, 0x14, 0x00}, uint8(0))
+	// Base64 and hex in lines, and values of several lines, in JSON in JSON (case 13), after the start of an escape too.
+	f.Add(uint64(5), []byte{0xd0, 0x00, 0xd1, 0x25, 0xd2, 0x4a, 0xd3, 0x6f}, uint8(9))
+	f.Add(uint64(12), []byte{0x40, 0x09, 0xd4, 0x90, 0xd5, 0xb5, 0x40, 0x1a, 0xd6, 0xda}, uint8(3))
+	f.Add(uint64(13), []byte{0xd7, 0xff, 0x40, 0x16, 0xd8, 0x13, 0xf5, 0x02, 0xd9, 0x38}, uint8(16))
 	f.Fuzz(func(t *testing.T, seed uint64, ops []byte, step uint8) {
 		vals, body, joints, whole := scrubBody(seed, ops)
 		var keys []*Key
@@ -242,7 +247,7 @@ func FuzzScrub(f *testing.F) {
 
 func short(b []byte) string {
 	s := string(b)
-	for _, c := range []string{"\x00", "%00", "&#0;"} {
+	for _, c := range []string{"\x00", "%00", "&#0;", "\\n", "%0A", "\\\\\\u000d", "\n"} {
 		for n := 1 << 21; n > 8; n >>= 1 {
 			s = strings.ReplaceAll(s, strings.Repeat(c, n), fmt.Sprintf("<%d %q>", n, c))
 		}
@@ -283,8 +288,17 @@ func scrubBody(seed uint64, ops []byte) (vals []string, body []byte, joints []in
 			vals[i] = vals[i][:at] + []string{"\u00e9", "\u010d", "\u0416", "\u65e5", "\U0001f600"}[rnd.IntN(5)] + vals[i][at:]
 		}
 	}
+	if seed&12 == 12 { // line ends or a tab, in the first or in both
+		for i := range 1 + rnd.IntN(2) {
+			for range 1 + rnd.IntN(3) {
+				at := rnd.IntN(len(vals[i]) + 1)
+				vals[i] = strings.ToValidUTF8(vals[i][:at], "") + []string{"\n", "\n", "\r\n", "\r", "\t"}[rnd.IntN(5)] + strings.ToValidUTF8(vals[i][at:], "")
+			}
+		}
+	}
 	leads := []string{"AIza", "ghp_", "github_pat_", "sk-ant-", "xoxb-", "eyJ", "AKIA", "glpat-", "sti1_", "hvs."}
-	starts := []string{"%", "%4", "%2", "%25", "&", "&#", "&#x", "&#x4", "&#0", "\\", "\\u", "\\u00", "\\u004", "\\x", "\\x4", "\r\n", "\n", "=", "&amp;", "&a"}
+	starts := []string{"%", "%4", "%2", "%25", "&", "&#", "&#x", "&#x4", "&#0", "\\", "\\u", "\\u00", "\\u004", "\\x", "\\x4", "\r\n", "\n", "=", "&amp;", "&a",
+		"\\\\", "\\n", "\\\\\\r", "\t", "\\\\\\\\", "%5C", "%255", "\\\\\\\\u0", "\\\\x0", "%5C%5C%5C%5C"}
 	whole = true
 	long := 0
 	for i := 0; i+1 < len(ops) && i < 80; i += 2 {
@@ -353,9 +367,38 @@ func scrubBody(seed uint64, ops []byte) (vals []string, body []byte, joints []in
 		case 12:
 			body = append(append(body, leads[int(op&15)%len(leads)]...), pick(word, arg>>1&63)...)
 			body = append(body, v...)
-		case 15: // a long run of nothing, well under or well over 1 MiB
+		case 13: // in lines, its line ends written in one of many ways
+			whole = false
+			in := v
+			switch op & 3 {
+			case 1:
+				in = hex.EncodeToString([]byte(v))
+			case 2, 3:
+				in = b64Aligned([]*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding}[op&1], []byte(v), arg>>1%3)
+			}
+			nl := []string{"\n", "\r\n", "\n", "\t"}[op>>2&3]
+			for w := 5 + arg>>2&31; op&3 > 0 && w < len(in); w += 6 + arg>>2&31 {
+				in = in[:w] + nl + in[w:]
+			}
+			for n := range arg >> 5 & 3 * 2 >> (op >> 1 & 1) {
+				if in = jsEscBody(in); n == 0 && arg&2 > 0 {
+					in = strings.ReplaceAll(in, `\n`, `\u000A`)
+				}
+			}
+			switch arg >> 3 & 7 {
+			case 0:
+				in = strings.ReplaceAll(in, `\`, "%5C")
+			case 1:
+				in = strings.ReplaceAll(in, `\`, "%255C")
+			case 2:
+				in = strings.ReplaceAll(in, `\`, "&#92;")
+			case 3:
+				in = strings.ReplaceAll(in, `\`, `\u005c`)
+			}
+			body = append(body, in...)
+		case 15: // a long run of nothing, or of line ends, well under or well over 1 MiB
 			if long++; long <= 2 {
-				c := []string{"\x00", "%00", "&#0;", "\x00"}[op&3]
+				c := []string{"\x00", "%00", "&#0;", "\x00", "\\n", "%0A", "\\\\\\u000d", "\n"}[op&7]
 				body = append(body, strings.Repeat(c, []int{300 << 10, 1536 << 10}[arg>>1&1]/len(c))...)
 			}
 		default:

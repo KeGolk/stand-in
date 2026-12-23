@@ -2045,6 +2045,9 @@ export function cases(ctx) {
               const r = await alone.call('GET', `/long.example.com/lead?text=&form=${every}-of-${of}&step=${step}${events}`, { headers: bearer(await alone.handle('LONG_KEY')) }), out = longestRun(r.text, Buffer.from(value).toString(of))
               check(out < 8, `the ${of} of a value of ${n} characters, ${every}, ${events ? 'in an event stream, ' : ''}in pieces of ${step}: ${out} characters of it came back`)
             }
+            // `\n` is the letter where a program puts a backslash before every letter.
+            const each = await alone.call('GET', '/long.example.com/lead?text=&form=every-backslash&step=0', { headers: bearer(await alone.handle('LONG_KEY')) }), back = longestRun(each.text.replaceAll('\\', ''), value)
+            check(back < 8, `a value of ${n} characters with a backslash before every letter: ${back} characters of it came back`)
           } finally { alone.stop() }
         }
         // Enough text before it that some of it goes out, and is looked at, at every character.
@@ -2115,6 +2118,90 @@ export function cases(ctx) {
             check(seen < 8, `${what}: ${seen} of the ${after.length} characters after the letter came back`)
             check(/^(?:bytes|right-upper|named|named-right)$/.test(form) || (!r.cut && r.text.includes(`[secret ${name}]`) && r.text.includes(' and that was all.')), `${what}: the value is not marked, or the text after it did not come back`)
           }
+        }
+      } finally { f.stop() }
+    }],
+    ['C68', 'a line end is one however it is written: base64 or hex in lines, and a value of several lines, leave nothing readable in JSON inside JSON to any depth, with `\\u000a`, percent-encoded or by entity, with CR LF for LF, in pieces, or after text that ends in the start of an escape, nor does a value with quotes or backslashes, or one that holds an escape itself; nor does a new private key in a file as GitHub gives it, of any kind and wherever in a line it starts; text in lines without a value comes back as it was', async () => {
+      const word = n => randomBytes(2 * n).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n)
+      // The base64 of the first, two characters into a group, starts with an n; that of the last, one into it, with Cn.
+      const one = 'g' + word(59), many = Array.from({ length: 5 }, () => word(37)).join('\n'), letter = '\u0427' + word(29), odd = [word(20), word(20) + '%41', word(20) + '&amp;' + word(9)].join('\n'), tab = word(20) + '\t' + word(20), end = word(20) + '\n' + word(9) + '%4'
+      const quotes = Array.from({ length: 30 }, () => '"""' + word(5)).join(''), slash = word(20) + '\\' + word(9)
+      const f = await ctx.fresh('E', { keys: [{ name: 'LINE_KEY', value: one, locations: ['https://line.example.com'] }, { name: 'LINES_KEY', value: many, locations: ['https://lines.example.com'], site: { query: 'key' } }, { name: 'LETTER_KEY', value: letter, locations: ['https://letter.example.com'] },
+        ...[['ODD_KEY', odd], ['TAB_KEY', tab], ['END_KEY', end], ['QUOTE_KEY', quotes], ['SLASH_KEY', slash]].map(([name, value]) => ({ name, value, locations: [`https://${name.slice(0, 3).toLowerCase()}.example.com`], site: { query: 'key' } }))] })
+      try {
+        const h = { headers: bearer(await f.handle('LINE_KEY')) }, get = (text, step, type) => { ctx.up.say = { text, step, type }; return f.call('GET', '/line.example.com/say', h) }
+        const wrap = (s, w, nl) => s.match(new RegExp(`.{1,${w}}`, 'g')).join(nl), b64 = (lead, v) => Buffer.from(lead + v).toString('base64')
+        const nest = (s, depth, code) => { for (let i = 0; i < depth; i++) { s = JSON.stringify({ said: s }); if (code && !i) s = s.replaceAll('\\n', code + 'a').replaceAll('\\r', code + 'D') } return s }
+        const outer = { '': s => s, ', percent-encoded': encodeURIComponent, ', percent-encoded twice': s => encodeURIComponent(encodeURIComponent(s)), ', each backslash an entity': s => s.replaceAll('\\', '&#92;') }
+        // `t` as an agent would read it: every step undone, and the line ends out.
+        const read = t => { for (let i = 0; i < 2; i++) t = t.replace(/%([0-9a-f]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))); return t.replaceAll('&#92;', '\\').replace(/\\+(?:u000[ad]|x0[ad]|[nrt])|\s+/gi, '') }
+        const run = (t, v) => { let best = 0; for (let i = 0; i + best < v.length; i++) while (i + best < v.length && t.includes(v.slice(i, i + best + 1))) best++; return best }
+        const gone = async (what, text, value, step, most = 12) => {
+          check(run(read(text), value) === value.length, `${what}: the case cannot see the value in its own text`)
+          const r = await get(text, step), back = run(read(r.text), value)
+          check(back < most, `${what}${step ? `, in pieces of ${step}` : ''}: ${back} of ${value.length} characters came back`)
+          return r
+        }
+        for (const [nl, end] of [['\n', 'LF'], ['\r\n', 'CR LF']]) for (let depth = 0; depth < 5; depth++) for (const code of depth ? ['', '\\u000', '\\x0'] : ['']) for (const [how, enc] of Object.entries(outer)) {
+          const what = `${end}, JSON ${depth} deep${code ? ` with ${code}a` : ''}${how}`, lead = 'me'.slice(0, depth % 3), whole = b64(lead, one), hex = Buffer.from(one).toString('hex')
+          for (const step of !how && depth % 2 ? [undefined, 40] : [undefined]) {
+            await gone(`base64 in lines, ${what}`, enc(nest(`it is ${wrap(whole, 60, nl)} now`, depth, code)), whole.slice(4, -4), step)
+            await gone(`hex in lines, ${what}`, enc(nest(`it is ${wrap(hex, 60, nl)} now`, depth, code)), hex, step, 16)
+            const r = await gone(`a value of several lines, ${what}`, enc(nest(`it is ${many.replaceAll('\n', nl)} now`, depth, code)), many.replaceAll('\n', ''), step)
+            if (depth < 2 && !code && !how) check(!r.cut && r.text.includes('[secret LINES_KEY]') && r.text.includes(' now'), `a value of several lines, ${what}: not marked where it stands`)
+          }
+        }
+        // Values that JSON writes with backslashes, in JSON in JSON: one of several lines that holds what looks like an escape
+        // too, one with a tab, one whose last characters make an escape with what follows, one with a backslash. What is judged
+        // is what stands before the first of those.
+        const html = s => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+        const more = { ...outer, ', in HTML': html, ', in HTML twice': s => html(html(s)), ', as encodeURI has it twice': s => encodeURI(encodeURI(s)) }
+        for (let depth = 0; depth < 5; depth++) for (const [how, enc] of Object.entries(more)) for (const [name, value, after] of [['ODD_KEY', odd, ' '], ['TAB_KEY', tab, ' '], ...(how === '' || how.startsWith(', percent') ? [['END_KEY', end, '1 ']] : []), ['SLASH_KEY', slash, ' ']]) {
+          await gone(`${name}, JSON ${depth} deep${how}`, enc(nest(`it is ${value}${after}now`, depth)), value.slice(0, 20))
+        }
+        // One with many quotes, whole and in pieces: a part of it is not out before the end of it is there. JSON in HTML leaves
+        // `quot;` of each when it is undone, which is more than the quote and must not count as more of the value.
+        for (const depth of [1, 3, 6]) for (const how of ['', ', in HTML']) for (const step of [undefined, 40]) {
+          const text = more[how](nest(`it is ${quotes} now`, depth)) + ' '.repeat(2000), words = quotes.match(/\w+/g), back = (await get(text, step)).text
+          check(words.every(w => text.includes(w)) && !words.some(w => back.includes(w)), `a value with quotes, JSON ${depth} deep${how}${step ? `, in pieces of ${step}` : ''}: a part of it came back`)
+        }
+        // A program that puts a backslash before every letter: `\\n` is the letter there, and the line ends are bare.
+        const each = s => s.replace(/[a-tvwyz]/gi, '\\$&')
+        check(run(each(wrap(b64('', one), 60, '\n')).replace(/[\\\n]/g, ''), b64('', one)) === 80, 'the case cannot see the value in its own text')
+        for (const [what, text, value] of [['base64 in lines', wrap(b64('', one), 60, '\n'), b64('', one)], ['a value', one, one], ['a value of several lines', odd.replaceAll('\n', '\r\n'), odd.slice(0, 20)]]) {
+          const r = await get(`it is ${each(text)} now`), back = run(r.text.replace(/[\\\r\n]/g, ''), value)
+          check(back < 12, `${what} with a backslash before every letter: ${back} of ${value.length} characters came back`)
+        }
+        // Many line ends between the lines: they are no part of what is held back for a value.
+        for (const depth of [1, 3]) await gone(`base64 in lines far apart, JSON ${depth} deep`, nest(`it is ${wrap(b64('', one), 40, '\n'.repeat(3000))} now`, depth), b64('', one).slice(4, -4), 2000)
+        // What the end of the text before a value and its first characters make together is no line end that takes them away.
+        const n = b64('xx', one).slice(3), cn = b64('x', letter).slice(2)
+        check(n[0] === 'n' && cn.startsWith('Cn'), 'the case made the wrong values')
+        for (const nl of ['\n', '\\n', '\\\\\\n']) {
+          for (const lead of ['\\', '\\\\\\', '\\'.repeat(4), '\\'.repeat(8), '%5C%5C%5C%5C']) await gone(`base64 in lines that starts with an n, after ${lead}`, `it is ${lead}${wrap(n, 20, nl)} now`, n.slice(1, -4))
+          for (const lead of ['%5', '%255', '%25%35', '\\\\\\\\%5']) await gone(`base64 in lines that starts with Cn, after ${lead}`, `it is ${lead}${wrap(cn, 20, nl)} now`, cn.slice(2, -4))
+        }
+        // A private key that is in no vault. Its BEGIN and END lines start at the same place in a line, so where a line end
+        // stands inside one, it does so in both.
+        const file = (kind, before) => {
+          const key = Array.from({ length: kind.startsWith('EC') ? 3 : 8 }, () => word(64))
+          key.push(word(1 + (45 * 99 - 18 - 9 - kind.length + 11 - 65 * key.length - 1) % 45))
+          const pem = `-----BEGIN ${kind}-----\n${key.join('\n')}\n-----END ${kind}-----\n`
+          return { key, json: JSON.stringify({ name: '.env', type: 'file', content: wrap(Buffer.from('#'.repeat(before) + '\n' + pem).toString('base64'), 60, '\n') + '\n', encoding: 'base64' }) }
+        }
+        const lines = (text, key) => { const t = Buffer.from((/"content":"([^"]*)/.exec(text)?.[1] ?? '').replace(/\\+n/g, ''), 'base64').toString('latin1'); return key.filter(l => t.includes(l)).length }
+        for (const kind of ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'ENCRYPTED PRIVATE KEY']) for (let before = 0; before < 45; before++) for (const [how, enc, step] of [['', s => s], ...(kind === 'PRIVATE KEY' ? [[' in pieces of 64', s => s, 64], [' in JSON once more', s => JSON.stringify(s)]] : [])]) {
+          const { key, json } = file(kind, before), text = enc(json), plainly = t => lines(how.includes('once more') ? t.replaceAll('\\"', '"') : t, key)
+          check(plainly(text) === key.length, 'the case cannot see the key in its own file')
+          const r = await get(text, step, 'application/json'), back = plainly(r.text)
+          check(back === 0, `a new ${kind} in a file as GitHub gives it, ${before} characters before it,${how}: ${back} of its ${key.length} lines came back`)
+        }
+        // Text with nothing of a value in it: a log in JSON in JSON, a certificate in lines, Windows paths and line ends, and a
+        // stream that is kept open with bare line ends.
+        const cert = wrap(randomBytes(900).toString('base64'), 60, '\n')
+        for (const [what, text] of Object.entries({ 'JSON in JSON in JSON': nest(`first line\nsecond "line"\n\tC:\\new\\table\\readme\n${cert}`, 3), 'percent-encoded JSON': encodeURIComponent(nest(`first\r\nsecond\n${cert}`, 2)), 'lines ended with CR LF': `first line\r\nC:\\new\\r\\n\r\n${cert.replaceAll('\n', '\r\n')}`, '3 MiB of line ends': 'open' + '\n'.repeat(3 << 20) + 'closed' })) for (const step of [undefined, 50000]) {
+          const r = await get(text, step)
+          check(!r.cut && r.text === text, `${what} without a value in it did not come back as it was: ${r.cut ? 'cut' : r.headers.get('sti-notice') ?? 'changed'}`)
         }
       } finally { f.stop() }
     }],

@@ -7,7 +7,7 @@ import { connect } from 'node:net'
 import { randomBytes, randomInt } from 'node:crypto'
 import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
-import { Scrubber, StreamScrub, WITHHELD, decodedView } from '../scrub.mjs'
+import { Scrubber, StreamScrub, WITHHELD, WITHHELD_KEY, decodedView } from '../scrub.mjs'
 import { Gate } from '../gate.mjs'
 import { ProofChecker, prove } from '../dpop.mjs'
 import { issue, derive } from '../grant.mjs'
@@ -717,4 +717,66 @@ test('D30 an escape can be any length, and is read once, not again from every pl
     for (const v of [long, short]) for (const k of [1, 2, 4]) assert.equal(s.scrub(`"&#x${zeros.slice(0, n)}${v.slice(0, k)}${pct(v.slice(k))}"`), WITHHELD, `${n} zeros, then ${k} characters of a value of ${v.length}`)
     assert.equal(s.scrub(`"&#${zeros.slice(0, n)}${[...digits].join('\0\0')};"`), WITHHELD, `${n} zeros, then a value with NULs in it`)
   }
+})
+
+test('D31 a line end in an escaped string is a line end, not the letter n: long base64 and hex in lines, and values of several lines (2026-12-23)', () => {
+  const J = JSON.stringify, random = n => randomBytes(n).toString('base64url').slice(0, n), inLines = (s, w, nl = '\n') => s.match(new RegExp(`.{1,${w}}`, 'g')).join(nl)
+  const written = { 'JSON in JSON': t => J(J({ t })), 'JSON, percent-encoded': t => encodeURIComponent(J({ t })), 'JSON in HTML': t => J({ t }).replaceAll('\\', '&#92;'), 'JSON with its backslashes as \\u005c': t => J({ t }).replaceAll('\\', '\\u005c') }
+  for (const n of [40, 90, 400]) {
+    const value = random(n), of = Buffer.from(value), s = new Scrubber([{ name: 'K', value }]).forBytes()
+    for (const [how, w] of Object.entries(written)) for (const [what, said] of [['base64 in lines of 16', inLines(of.toString('base64'), 16)], ['base64 in lines of 50, CR LF', inLines(of.toString('base64'), 50, '\r\n')], ['hex in lines of 60', inLines(of.toString('hex'), 60)]]) {
+      const text = w(`it is ${said} `) + ' '.repeat(3000)
+      truthy(s.scrub(text) === WITHHELD, `${what} of a value of ${n}, ${how}`)
+      for (const step of [1, 50]) { const r = flow(s, text, step); truthy(r.cut && !r.out.includes(said.slice(0, 8)), `${what} of a value of ${n}, ${how}, in pieces of ${step}`) }
+    }
+  }
+  for (const [what, value] of [['three lines', [1, 2, 3].map(() => random(20)).join('\n')], ['a tab', `${random(12)}\t${random(12)}`]]) {
+    for (const [how, w] of Object.entries(written)) truthy(new Scrubber([{ name: 'K', value }]).scrub(w(value)) !== w(value), `a value with ${what}, ${how}`)
+  }
+  // GitHub gives a file as base64 in lines of 60 in JSON: what a private key is known by can stand in two of them, at its
+  // start and, with a key of this length, at its end too.
+  const pem = `-----BEGIN ${'PRIVATE'} KEY-----\n${inLines(randomBytes(912).toString('base64'), 64)}\n-----END PRIVATE KEY-----\n`
+  for (let before = 0; before < 60; before++) {
+    const text = J({ content: inLines(Buffer.from('#'.repeat(before) + '\n' + pem).toString('base64'), 60) })
+    truthy(new Scrubber([{ name: 'K', value: random(30) }]).scrub(text) === WITHHELD_KEY, `a private key ${before} characters into a file`)
+  }
+  // Read as the letter too: a program may put a backslash before any character.
+  const value = 'nrtbf' + random(30), text = [...value].map(c => (/[a-z]/i.test(c) && !/[ux]/i.test(c) ? '\\' + c : c)).join('')
+  truthy(new Scrubber([{ name: 'K', value }]).scrub(text) === WITHHELD, 'a backslash before every letter')
+})
+
+test('D32 the flat view: any value in it, however deep and in whatever mixture of escapes, from every place it can start at, and the hold counts what it reads (2026-12-23)', () => {
+  const J = JSON.stringify, random = n => randomBytes(2 * n).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n)
+  const nest = (s, depth) => { for (let i = 0; i < depth; i++) s = J({ said: s }); return s }, html = s => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+  const outer = { 'as it is': s => s, 'percent-encoded': encodeURIComponent, 'in HTML': html, 'in HTML twice': s => html(html(s)), 'each backslash an entity': s => s.replaceAll('\\', '&#92;'), 'each backslash as %5C': s => s.replaceAll('\\', '%5C') }
+  const values = {
+    'a quote': `${random(12)}"${random(12)}`, 'a backslash': `${random(12)}\\${random(12)}`, 'a backslash and %41': `${random(12)}\\x41${random(6)}%41${random(6)}`, '&amp; and lines': `${random(20)}\n${random(9)}&amp;${random(9)}`,
+    'all of it': `${random(20)}\r\n${random(9)}%41\t${random(9)}&lt;"${random(4)}"\n${random(5)}\\x41${random(5)}`, 'many quotes': Array.from({ length: 8 }, () => `"${random(4)}`).join(''),
+    'a service account': J({ type: 'service_account', id: random(20), key: `${random(64)}\n${random(64)}\n`, url: 'https://www.example.com/x509/name%40project.example.com' }, null, 2),
+  }
+  for (const [what, value] of Object.entries(values)) {
+    const s = new Scrubber([{ name: 'K', value }]).forBytes(), first = value.match(/[A-Za-z0-9]{4,}/)[0]
+    for (const [how, w] of Object.entries(outer)) for (const depth of [0, 1, 2, 3, 4, 6]) {
+      const text = w(nest(`it is ${value} now`, depth)) + ' '.repeat(3000)
+      truthy(!s.scrub(text).includes(first), `a value with ${what}, JSON ${depth} deep, ${how}`)
+      if (depth % 3 === 0) truthy(!flow(s, text, 50).out.includes(first), `a value with ${what}, JSON ${depth} deep, ${how}, in pieces`)
+    }
+  }
+  // A value in one line that a program breaks into lines, and one of two lines in one.
+  const plain = random(40), two = `${random(20)}\n${random(20)}`
+  for (const [what, value, text] of [['broken into lines', plain, plain.match(/.{1,16}/g).join('\r\n')], ['written in one line', two, two.replace('\n', '')]]) truthy(new Scrubber([{ name: 'K', value }]).scrub(`x ${text} y`) === WITHHELD, `a value ${what}`)
+  // The letters after a backslash can be the value's own first ones, also where that backslash is read from inside an escape.
+  for (const start of ['n', 'r', 't', 'nn', 'u000a', 'x0d', 'Cn', 'Cr', 'Cu000a']) for (const lead of ['\\', '\\\\\\', '\\'.repeat(8), '%5', '%255', '%25%35', '\\\\%5']) {
+    const value = start + random(24), text = `it is ${lead}${value.slice(0, 12)}\\\\n${value.slice(12)}`, s = new Scrubber([{ name: 'K', value }])
+    if (start[0] !== 'C' || lead.includes('5')) truthy(s.scrub(text) !== text, `a value that starts with ${start} after ${lead}`)
+  }
+  // What a caller learns: nothing, however many line ends stand after a guess. More than 1 MiB of them is cut, right or wrong.
+  const s = new Scrubber([{ name: 'K', value: plain }]), run = text => { const r = flow(s, text, 65536); return r.cut ? `cut after ${r.out.length}` : r.out === text ? 'as it was' : 'changed' }
+  for (const end of ['\\n', '\\\\n', '\\\\\\\\u000a', '%0A', '\\']) for (const [size, n] of [[200e3, 8], [200e3, 39], ...(['\\\\n', '%0A'].includes(end) ? [[2.2e6, 39]] : [])]) {
+    const pad = end.repeat(size / end.length), right = plain.slice(0, n), wrong = right.slice(0, -1) + (right.at(-1) === 'A' ? 'B' : 'A')
+    const got = [right, wrong].map(g => run(`x ${g}${pad} y`))
+    truthy(got[0] === got[1] && (size > 1e6) === got[0].startsWith('cut'), `${n} characters of a value, then ${size} bytes of ${end}: ${got.join(' / ')}`)
+  }
+  // A stream kept open with bare line ends goes through.
+  truthy(run('\n'.repeat(3e6)) === 'as it was', '3 MB of bare line ends')
 })
