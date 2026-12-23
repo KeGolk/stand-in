@@ -1624,18 +1624,18 @@ Scrubbing 4 MB took about the same time after the port as before (JSON 35.6 ms a
 of 8, run binding 10 of 10 on the suite as it stood before PR 65. The JWT assertion claims of PR 65 (C38, C40) came
 with 1.0.0; section 0 has its result and those after it.
 
-The suite of 1.0.3, C62 to C67 with it, ran against the three gates of Hushporter 1.0.3 on 2026-12-23. The leak check had 0
+The suite of 1.0.3, C62 to C68 with it, ran against the three gates of Hushporter 1.0.3 on 2026-12-23. The leak check had 0
 hits and its positive control found in every run:
 
 | Gate | HTTP | MCP | Run binding |
 | --- | --- | --- | --- |
-| macOS (GateCore) | 70 of 79 | 10 of 10 | 11 of 11 |
-| Linux, ARM (built on `impl-go`) | 79 of 79 | it has none | it has none |
-| Windows, x64 (built on `impl-go`) | 78 of 79 | it has none | it has none |
+| macOS (GateCore) | 71 of 80 | 10 of 10 | 11 of 11 |
+| Linux, ARM (built on `impl-go`) | 80 of 80 | it has none | it has none |
+| Windows, x64 (built on `impl-go`) | 79 of 80 | it has none | it has none |
 
 On macOS the HTTP suite ran on an optimized build, the way it ships; MCP and the run binding ran on debug builds. It was macOS
 27.2.1 with Node 22.23.4, Kali Linux Rolling with Node 24.22.2 and Windows 11 Pro with Node 24.15.0. Both gates on `impl-go` were
-built with Go 1.27.5.
+built with Go 1.27.5. One row of C68 changed after the run on Linux; C68 then ran there again, alone, and passed.
 
 On Windows C32 fails because the suite's client gives up after 5 seconds. With 60 it passed, in one run of a copy of the suite.
 30 unit tests of `impl-go` fail on Windows too, as many as before; the messages looked at come from what the tests set up.
