@@ -466,19 +466,25 @@ const BASE = crypto.getRandomValues(new Int32Array(1))[0] | 1
 // each character of each value says whether the value was read that far, and every step moves all of them.
 // `flat`: the values are as the flat view has them, and what is left out there is passed over in the text too. The letter of
 // a line end is read both ways, so a second half of the bits says how far each value was read before a backslash.
+// The letter an escape starts with ends no value (`own`) unless a backslash stands before it in the value too: what comes
+// before `\x71` would be a guess at all but the last letter of a value that ends in x, and get an answer.
 class Spelled {
   constructor(values, bytes, flat = false) {
     this.flat = flat
     this.c = meant(bytes ? cpBytes : cp)
-    const all = values.join(''), words = this.words = Math.ceil(all.length / 32), bits = () => new Uint32Array(words)
+    const as = flat ? values.map(flatView) : values
+    const all = as.join(''), words = this.words = Math.ceil(all.length / 32), bits = () => new Uint32Array(words)
     const set = (b, i) => { b[i >>> 5] |= 1 << (i & 31) }
-    this.first = bits(); this.last = bits(); this.none = bits(); this.by = new Map()
+    this.first = bits(); this.last = bits(); this.own = bits(); this.none = bits(); this.by = new Map()
     let at = 0
-    for (const v of values) { set(this.first, at); at += v.length; set(this.last, at - 1) }
+    for (const [i, v] of as.entries()) {
+      set(this.first, at); at += v.length; set(this.last, at - 1)
+      if (!/[a-z]$/i.test(v) || values[i].includes('\\' + v.at(-1))) set(this.own, at - 1)
+    }
     for (let i = 0; i < all.length; i++) { if (!this.by.has(all[i])) this.by.set(all[i], bits()); set(this.by.get(all[i]), i) }
   }
-  // Reads one more character. Says whether a value ended with it.
-  #step(b, c) {
+  // Reads one more character. Says whether a value ended with it: one of `ends`, which is `last` or `own`.
+  #step(b, c, ends) {
     const by = this.by.get(c) ?? this.none, words = this.words
     if (this.flat && c === '\\') { b.copyWithin(words, 0, words); return false }
     if (this.flat && (c === '\r' || c === '\n' || c === '\t')) { b.fill(0, words); return false }
@@ -486,7 +492,7 @@ class Spelled {
     for (let i = 0; i < words; i++) {
       const w = b[i]
       b[i] = (w << 1 | carry | this.first[i]) & by[i]
-      carry = w >>> 31; end |= b[i] & this.last[i]
+      carry = w >>> 31; end |= b[i] & ends[i]
     }
     if (this.flat) {
       if (c === 'n' || c === 'r' || c === 't') for (let i = 0; i < words; i++) b[i] |= b[words + i]
@@ -498,18 +504,21 @@ class Spelled {
     if (!this.words) return false
     const s = something(text), b = new Uint32Array(this.flat ? 2 * this.words : this.words), later = new Map()
     const join = (a, o) => { for (let i = 0; i < a.length; i++) a[i] |= o[i] }
+    let ends = this.last
     for (let p = 0; p < s.length; p++) {
-      const got = later.size && later.get(p)
+      const got = later.size && later.get(p), here = ends
+      ends = this.last
       if (got) { join(b, got); later.delete(p) }
       if (STARTS.includes(s[p])) for (const e of escapesAt(s, p, this.c)) {
+        if (this.flat && s[p] === '\\') ends = this.own
         for (const is of e.letter ? [e.is, e.letter] : [e.is]) {
           const o = b.slice()
-          for (const c of low(is).split('')) if (this.#step(o, c)) return true
+          for (const c of low(is).split('')) if (this.#step(o, c, this.last)) return true
           if (later.has(e.end)) join(later.get(e.end), o)
           else later.set(e.end, o)
         }
       }
-      if (this.#step(b, s[p])) return true
+      if (this.#step(b, s[p], here)) return true
     }
     return false
   }
@@ -561,7 +570,7 @@ export class Scrubber {
     this.flatValues = [...new Set(raw.flatMap(undone).map(flatView))].filter(v => v.length >= 8)
     this.inside = new Inside([plain(raw), [...encList, ...plain(this.flatValues)]], bytes)
     this.spelled = new Spelled(raw.filter(odd), bytes)
-    this.spelledFlat = new Spelled([...new Set(raw.map(flatView))].filter(v => v.length >= 8 && odd(v)), bytes, true)
+    this.spelledFlat = new Spelled(raw.filter(v => flatView(v).length >= 8 && odd(flatView(v))), bytes, true)
     // For text whose case is not kept, such as header names: any form or value, in any case.
     // Plain lowercased literal array avoids V8's multi-second JIT compile of giant case-insensitive regexes over RSA PEM keys.
     this.anyCaseList = [...new Set([...list, ...raw].map(s => s.toLowerCase()))]

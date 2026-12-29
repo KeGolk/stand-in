@@ -497,15 +497,15 @@ func flatValues(v []byte) [][]byte {
 	return [][]byte{f, flatView(a), flatView(once(a)), flatView(b), flatView(once(b)), flatView(stripNUL(pctDecode(f, false))), flatView(stripNUL(decodeHTML(f)))}
 }
 
-// characters is how many characters t counts for in what a stream holds: those of
-// its flat view, since what is left out there stands between a value's own
+// characters is how many characters t counts for in what a stream holds, a byte
+// each as in the reference: those of its flat view, since what is left out there stands between a value's own
 // characters in any number and length. A line end or a tab that stands there as
 // such counts: a server may keep a stream open with bare line ends, and they must
 // go through.
 func characters(t []byte) int {
-	n := utf8.RuneCount(flatView(decodedView(t)))
+	n := len(flatView(decodedView(t)))
 	if f := flatFirst(t); f != nil {
-		n = min(n, utf8.RuneCount(f))
+		n = min(n, len(f))
 	}
 	return n + bytes.Count(t, []byte{'\n'}) + bytes.Count(t, []byte{'\r'}) + bytes.Count(t, []byte{'\t'})
 }
@@ -702,7 +702,7 @@ func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string
 		}
 	}
 	for _, v := range append(append([][]byte(nil), values...), encoded...) {
-		sc.longestRead = max(sc.longestRead, utf8.RuneCount(v))
+		sc.longestRead = max(sc.longestRead, len(v))
 	}
 	var flat, only, flatOdd [][]byte
 	flatInside := encoded[:len(encoded):len(encoded)]
@@ -710,7 +710,7 @@ func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string
 	for _, v := range values {
 		for i, f := range flatValues(v) {
 			if i == 0 && len(f) >= 8 && bytes.ContainsAny(f, `&%`) {
-				flatOdd = append(flatOdd, f)
+				flatOdd = append(flatOdd, v)
 			}
 			if len(f) < 8 || had[string(f)] {
 				continue
@@ -726,9 +726,8 @@ func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string
 		}
 	}
 	sc.flatVals, sc.flatOnly = newValueIndex(flat), newValueIndex(only)
-	sc.inside, sc.spelled = newInside(plain, flatInside), newSpeller(odd)
-	sc.spelledFlat = newSpeller(flatOdd)
-	sc.spelledFlat.flat = true
+	sc.inside, sc.spelled = newInside(plain, flatInside), newSpeller(odd, false)
+	sc.spelledFlat = newSpeller(flatOdd, true)
 	return sc
 }
 
@@ -1316,18 +1315,28 @@ func (in *inside) goesOn(v *view, head []byte, hash uint64, on int, hs []uint64)
 // flat: the values are as the flat view has them, and what is left out there is
 // passed over in the text too. The letter of a line end is read both ways, so a
 // second half of the bits says how far each value was read before a backslash.
+// The letter an escape starts with ends no value (own) unless a backslash stands
+// before it in the value too: what comes before `\x71` would be a guess at all
+// but the last letter of a value that ends in x, and get an answer.
 type speller struct {
-	flat        bool
-	first, last []uint64
-	by          [256][]uint64
+	flat             bool
+	first, last, own []uint64
+	by               [256][]uint64
 }
 
-func newSpeller(values [][]byte) speller {
-	var sp speller
-	all := bytes.Join(values, nil)
+func newSpeller(values [][]byte, flat bool) speller {
+	sp := speller{flat: flat}
+	as := values
+	if flat {
+		as = make([][]byte, len(values))
+		for i, v := range values {
+			as[i] = flatView(v)
+		}
+	}
+	all := bytes.Join(as, nil)
 	bits := func() []uint64 { return make([]uint64, (len(all)+63)/64) }
 	set := func(b []uint64, i int) { b[i/64] |= 1 << (i % 64) }
-	sp.first, sp.last = bits(), bits()
+	sp.first, sp.last, sp.own = bits(), bits(), bits()
 	for i := range sp.by {
 		sp.by[i] = bits()
 	}
@@ -1335,16 +1344,22 @@ func newSpeller(values [][]byte) speller {
 		set(sp.by[c], i)
 	}
 	at := 0
-	for _, v := range values {
+	for i, v := range as {
 		set(sp.first, at)
 		at += len(v)
 		set(sp.last, at-1)
+		if c := v[len(v)-1]; !letter(c) || bytes.Contains(values[i], []byte{'\\', c}) {
+			set(sp.own, at-1)
+		}
 	}
 	return sp
 }
 
-// step reads one more character, and says whether a value ended with it.
-func (sp *speller) step(b []uint64, c byte) bool {
+func letter(c byte) bool { return 'a' <= c|0x20 && c|0x20 <= 'z' }
+
+// step reads one more character, and says whether a value ended with it: one of
+// ends, which is last or own.
+func (sp *speller) step(b []uint64, c byte, ends []uint64) bool {
 	by := sp.by[c]
 	b, before := b[:len(sp.first)], b[len(sp.first):]
 	if sp.flat {
@@ -1361,7 +1376,7 @@ func (sp *speller) step(b []uint64, c byte) bool {
 	for i, w := range b {
 		b[i] = (w<<1 | carry | sp.first[i]) & by[i]
 		carry = w >> 63
-		end |= b[i] & sp.last[i]
+		end |= b[i] & ends[i]
 	}
 	if sp.flat {
 		if c == 'n' || c == 'r' || c == 't' {
@@ -1389,7 +1404,10 @@ func (sp *speller) in(text []byte, fold bool) bool {
 			a[i] |= o[i]
 		}
 	}
+	ends := sp.last
 	for p := range t {
+		here := ends
+		ends = sp.last
 		if len(later) > 0 {
 			if got := later[p]; got != nil {
 				join(b, got)
@@ -1399,6 +1417,9 @@ func (sp *speller) in(text []byte, fold bool) bool {
 		}
 		if startsEscape(t[p : p+1]) {
 			one, two, has1, has2 := escapesAt(t, p)
+			if sp.flat && (has1 || has2) && t[p] == '\\' {
+				ends = sp.own
+			}
 			for i, m := range [2]meaning{one, two} {
 				if i == 0 && !has1 || i == 1 && !has2 {
 					continue
@@ -1418,7 +1439,7 @@ func (sp *speller) in(text []byte, fold bool) bool {
 						is = lowerASCII(is)
 					}
 					for _, c := range is {
-						if sp.step(o, c) {
+						if sp.step(o, c, sp.last) {
 							return true
 						}
 					}
@@ -1431,7 +1452,7 @@ func (sp *speller) in(text []byte, fold bool) bool {
 				}
 			}
 		}
-		if sp.step(b, t[p]) {
+		if sp.step(b, t[p], here) {
 			return true
 		}
 	}

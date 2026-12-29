@@ -247,10 +247,10 @@ export class Upstream {
       // The credential right after text the caller chose (`text`), in the body (`form`: plain, or one of EVERY or
       // REFLECT_FORMS) and in a header, whole or in pieces of `step` that arrive apart.
       // `part`: not the credential but text an agent could have stored here as a guess at part of it: all but its first
-      // eight characters, its first or its last, or all of it with the first eight wrong; `wrong`: a guess of that length
+      // eight characters, its first or its last, or all of it with the first eight wrong or the last one; `wrong`: a guess of that length
       // with every letter and digit another one.
       const q2 = new URLSearchParams(rec.target.split('?')[1]), whole = cred.split(' ').at(-1), step = Number(q2.get('step')) || Infinity
-      const right = { first8: whole.slice(8), first: whole.slice(1), last: whole.slice(0, -1), start: 'q'.repeat(8) + whole.slice(8) }[q2.get('part')] ?? whole
+      const right = { first8: whole.slice(8), first: whole.slice(1), last: whole.slice(0, -1), start: 'q'.repeat(8) + whole.slice(8), end: whole.slice(0, -1) + String.fromCharCode(whole.charCodeAt(whole.length - 1) ^ 16) }[q2.get('part')] ?? whole
       const v = q2.has('wrong') ? right.replace(/[a-z]/gi, c => (/[z]/i.test(c) ? 'a' : String.fromCharCode(c.charCodeAt(0) + 1))).replace(/[0-9]/g, c => (Number(c) + 1) % 10) : right
       // `X-of-hex`, `X-of-base64`: the credential's hex or base64, with the escapes of X. `events`: as an event stream, in
       // the second event.

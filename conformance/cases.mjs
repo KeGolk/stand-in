@@ -2055,17 +2055,18 @@ export function cases(ctx) {
         check(form.text.includes('~~[secret TWELVE_KEY] and that was all.'), `TWELVE_KEY as entities, a character at a time: ${form.cut ? 'cut' : 'not marked'}`)
       } finally { f.stop(); one.stop() }
     }],
-    ['C65', 'a guess at part of a value gets no answer: a value without its first characters or its last, or with its first ones wrong, in every encoding and after the start of an escape, comes back unchanged, as a wrong guess does, in the body, in a header, at once or in pieces', async () => {
+    ['C65', 'a guess at part of a value gets no answer: a value without its first characters or its last, or with its first ones or its last one wrong, in every encoding and after the start of an escape, comes back unchanged, as a wrong guess does, in the body, in a header, at once or in pieces', async () => {
       // An answer to part of a guess makes a long secret two short ones. No value here can be made whole by what stands
-      // before or after a guess: each starts with a character that those texts don't make.
+      // before or after a guess: each starts with a character that those texts don't make. The odd one ends in the letter
+      // that a wrong last one written as an escape (`\u0065`) starts with.
       const keys = [{ name: 'PART_KEY', value: 'kq' + randomBytes(24).toString('base64url') + 'kq', locations: ['https://part.example.com'] },
         { name: 'PART_HEX_KEY', value: 'ba' + randomBytes(15).toString('hex') + 'ab', locations: ['https://hexpart.example.com'] },
-        { name: 'PART_ODD_KEY', value: 'kq%7e\\"&/' + randomBytes(18).toString('base64url') + '+kq', locations: ['https://oddpart.example.com'] }]
+        { name: 'PART_ODD_KEY', value: 'kq%7e\\"&/' + randomBytes(18).toString('base64url') + '+ku', locations: ['https://oddpart.example.com'] }]
       const f = await ctx.fresh('E', { keys })
       try {
         for (const { name, locations: [origin] } of keys) {
           const h = { headers: bearer(await f.handle(name)), quiet: true }
-          for (const part of ['first8', 'first', 'last', 'start']) for (const lead of ['', '%', '\\u00', '&#x']) for (const form of ['plain', 'base64-0', 'base64-1', 'hex', 'json', 'html-entities', 'half-percent', 'padded-entities', 'every-percent', 'every-unicode', 'every-but-backslash', 'twice-escaped']) for (const step of lead && lead !== '%' ? [0] : [0, 50]) {
+          for (const part of ['first8', 'first', 'last', 'start', 'end']) for (const lead of ['', '%', '\\u00', '&#x']) for (const form of ['plain', 'base64-0', 'base64-1', 'hex', 'json', 'html-entities', 'half-percent', 'padded-entities', 'every-percent', 'every-unicode', 'every-but-backslash', 'twice-escaped']) for (const step of lead && lead !== '%' ? [0] : [0, 50]) {
             const said = []
             for (const wrong of ['', '&wrong']) {
               const r = await f.call('GET', `/${new URL(origin).host}/lead?text=${encodeURIComponent(lead)}&form=${form}&step=${step}&part=${part}${wrong}`, h)

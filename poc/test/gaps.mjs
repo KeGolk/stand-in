@@ -610,6 +610,16 @@ test('D24 a guess at a part of a value gets no answer: no mark, no cut, the text
       }
     assert.equal(s.scrub(`x %4${ways['%xx'](v)} y`), WITHHELD)
   }
+  // One with a `&` or a `%` that ends in a letter an escape can start with, and the wrong last one written as an escape: the
+  // letter is not read as the value's own. Where the rest stands as it is, that is a guess at the whole value, and marked.
+  for (const head of ['p%41' + plant(), 'p%41\\n&lt;' + plant(), 'a&b' + plant()]) for (const last of 'xuXU') {
+    const s = new Scrubber([{ name: 'K', value: head + last }]).forBytes()
+    for (const way of ['\\uxxxx', '\\xxx']) for (const esc of ['\\x71', '\\u0071', '\\X71', '\\U0071']) {
+      const text = `x ${ways[way](head)}${esc} y${'-'.repeat(700)}`, o = flow(s, text, 9)
+      assert.ok(s.scrub(text) === text && !o.cut && o.out === text, `a value that ends in ${last} without it, as ${way}, before ${esc}`)
+    }
+    assert.equal(s.scrub(`x ${ways['\\xxx'](head + last)} y`), WITHHELD)
+  }
 })
 
 test('D25 long text with nothing in it that is an escape is not cut, whatever its characters', () => {

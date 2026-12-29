@@ -14,7 +14,7 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18), 
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 80/80, MCP 10/10, run binding 11/11 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 80/80, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 306 of 306 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 307 of 307 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then. The gates of Hushporter 1.0.3 pass most of today's suite, not all of it: section 12 names what is open |
@@ -839,7 +839,9 @@ decision and may still be served.
   `&`, `\` and `%` it is enough to start at the places inside an escape and to undo every escape from there on. A value
   that holds one of the three is read in every one of these ways at every character. One that still holds a `&` or a `%` when
   it is made flat is read so in its flat form as well, and what the flat view leaves out is passed over in the text: a letter
-  `n`, `r` or `t` after a backslash is read both as itself and as left out. The `u` and the `x` of an escape can be capital letters
+  `n`, `r` or `t` after a backslash is read both as itself and as left out, and a letter that starts an escape there ends no
+  value that has no backslash before it (else what is before `\x71` is a guess at all but the last letter of a value that ends in
+  `x`, and gets an answer). The `u` and the `x` of an escape can be capital letters
   (PHP reads `\X41` as `A`). A numeric entity takes any number of
   zeros, so an escape has no greatest length: a swap point SHOULD NOT read on anew from each place in one, which takes
   seconds for 200 KB of zeros when a value is long.
@@ -2522,8 +2524,11 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
   - On 2026-12-29 `FuzzScrub` found two more, both rare. A value with a `&` or a `%` in it and also a quote, a backslash or a line
     end came out of both programs, all but its first characters, where the start of an escape stood right before it and it was in
     JSON whose backslashes were themselves written as escapes (`\u005c`, `%5C`, `&#92;`), two deep or more. And the Go swap point did
-    not read `\X41` and `\U0041`, which the reference did: a value written that way came through whole. C68 has rows for both, and
-    there are three more mutants (306 in all).
+    not read `\X41` and `\U0041`, which the reference did: a value written that way came through whole. C68 has rows for both. The
+    first repair gave an answer to a guess at all but the last letter of a value that ends in `x` or `u`; the test for guesses found
+    it, and C65 now has a wrong last character too. There are four more mutants (307 in all). The Go swap point
+    also counted what a stream holds in letters and the reference in bytes, so with a letter past ASCII one could cut a stream
+    where the other marked it; both count bytes now.
   - What it costs a guess: P5 in `poc/test/fuzz.mjs` asks that nothing happens to a part of a value. A value that begins or ends in a backslash is now found
     without that one. It takes all the rest of the value to be found, so nothing can be tried in parts. P5 allows that and nothing else.
   - What stays open is in 4.4.

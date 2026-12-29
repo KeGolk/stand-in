@@ -226,6 +226,45 @@ func TestPartOfValueGetsNoAnswer(t *testing.T) {
 	}
 }
 
+// A value with a & or a % that ends in a letter an escape can start with: all but
+// the last character right, and the wrong last one written as an escape, is a
+// guess at a part of it too. The letter is not read as the value's own (16.15).
+// Where the rest stands as it is, `\x71` after it holds the letter too, with a
+// backslash before it: that is a guess at the whole value, and it is marked.
+func TestPartBeforeAnEscape(t *testing.T) {
+	for _, head := range []string{"p%41" + randBase62(24), `p%41\n&lt;` + randBase62(24), "a&b" + randBase62(24)} {
+		for _, last := range "xuXU" {
+			v := head + string(last)
+			sc := oneKey("K", v)
+			for _, esc := range []string{`\x71`, `\u0071`, `\X71`, `\U0071`} {
+				for what, part := range map[string]string{`as \xxx`: each(head, `\x%02x`), `as \uxxxx`: each(head, `\u%04x`)} {
+					text := "x " + part + esc + " y" + strings.Repeat("-", 700)
+					if out, ok := sc.scrubHeader(text); !ok || out != text {
+						t.Errorf("a value that ends in %c without it, %s, before %s: a header with it was changed", last, what, esc)
+					}
+					if out, cut := flow(sc, text, 9); cut || out != text {
+						t.Errorf("a value that ends in %c without it, %s, before %s: a stream was changed or cut", last, what, esc)
+					}
+				}
+			}
+			// The whole one is found however deep it is in JSON.
+			deep := v
+			for range 4 {
+				deep = jsEscBody(deep)
+				if out, ok := sc.scrubHeader("x " + deep + ` \"y`); ok && strings.Contains(out, v[8:]) {
+					t.Errorf("a value that ends in %c went out", last)
+				}
+			}
+		}
+		// One that ends in an escape's start of its own keeps it, and more
+		// backslashes before it.
+		v := head + `\x`
+		if out, ok := oneKey("K", v).scrubHeader("x " + jsEscBody(jsEscBody(v)) + "71 y"); ok && strings.Contains(out, v[8:len(v)-2]) {
+			t.Error(`a value that ends in \x went out`)
+		}
+	}
+}
+
 // Long text with nothing in it that is an escape is not cut, whatever its
 // characters.
 func TestLongTextNotCut(t *testing.T) {
