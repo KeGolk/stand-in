@@ -49,7 +49,8 @@ back, such as a page that repeats the headers of the request:
 - A value that itself holds a `%`, an `&` or a `\` came through whole when the upstream escaped every character of it, or every
   character but the `\`. One with an `&` or a `%` and a quote or a line end also came through, all but its first characters, when text
   that ends in the start of an escape stood right before it and it was in JSON inside JSON whose backslashes were escaped too.
-- `standin-go` did not know escapes with a capital letter (`\X41`, `\U0041`): a value written in them came through whole.
+- `standin-go` did not know escapes with a capital letter (`\X41`, `\U0041`): a value written in them came through whole. Nor did it see a
+  short value that holds escapes itself when a text gave it back with some of them undone, in JSON.
 - A value escaped twice, in entities with many zeros, came through in part when it arrived in small pieces, and whole when it was
   short. So did the hex or base64 of a value in escapes: up to half of it.
 - A new credential that an upstream hands out, written in escapes and sent in small pieces, came through in part before the

@@ -678,3 +678,27 @@ func TestFlatView(t *testing.T) {
 		t.Error("3 MB of bare line ends:", r)
 	}
 }
+
+// A short value that holds escapes itself, given back with those of one kind
+// undone. Once all of them are, less than eight characters are left, which are
+// not looked for. So each round is also read from the left: `\u0025` and then
+// `6e` is `%6e`, and not yet an n.
+func TestShortValueHalfUndone(t *testing.T) {
+	for _, c := range [][3]string{
+		{"percent undone", `%6e&#65;1xY2`, `n&#65;1xY2`},
+		{"entity undone", `%6e&#65;1xY2`, `%6eA1xY2`},
+		{"entity undone, in JSON", `%6e&#65;1xY2`, `\u00256eA1xY2`},
+		{"the backslash in percent", `4t/\8xYz`, `4t/%5C8xYz`},
+		{"an escape in JSON, a backslash as an entity", `4t8\u0041/t`, `4t8\u005c\\&#92;u0041/t`},
+	} {
+		if line, ok := oneKey("K", c[1]).scrubHeader("it is " + c[2] + " now"); ok {
+			t.Errorf("%s: %q came through", c[0], line)
+		}
+	}
+	// Half of such a value is no value.
+	for _, s := range []string{`n&#65;1xY`, `%6eA1xY`, `\u00256eA1xY`} {
+		if line, ok := oneKey("K", `%6e&#65;1xY2`).scrubHeader("it is " + s + " now"); !ok || line != "it is "+s+" now" {
+			t.Errorf("%q: %q, %v", s, line, ok)
+		}
+	}
+}

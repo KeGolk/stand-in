@@ -234,6 +234,7 @@ type Scrubber struct {
 	vals        *valueIndex
 	encodedVals *valueIndex
 	flatVals    *valueIndex // the values as the flat view has them
+	halfUndone  bool        // a value can hold an escape of its own, which a text can show half undone
 	flatOnly    *valueIndex // those of them that are not values as they stand
 	longestRead int         // characters in the longest value, or in its hex or base64, or in the longest shape
 	inside      inside      // the values, and what is looked for in the flat view, without a &, a \ or a %
@@ -486,7 +487,8 @@ func flatFirst(b []byte) []byte {
 // flatValues is what v can look like in a flat view. A round undone in the text
 // undoes a `%41` in the value too, so a value that holds one is there after each
 // round as well: with its backslashes read, with them left out, and with only its
-// percent escapes or only its entities undone. The first is v's own flat view.
+// percent escapes or only its entities undone. A round is undone both ways, one kind
+// of escape after the other and from the left. The first is v's own flat view.
 func flatValues(v []byte) [][]byte {
 	f := flatView(v)
 	if !bytes.ContainsAny(v, `&\%`) {
@@ -494,7 +496,9 @@ func flatValues(v []byte) [][]byte {
 	}
 	once := func(b []byte) []byte { return stripNUL(decodeRound(b)) }
 	a, b := once(v), once(f)
-	return [][]byte{f, flatView(a), flatView(once(a)), flatView(b), flatView(once(b)), flatView(stripNUL(pctDecode(f, false))), flatView(stripNUL(decodeHTML(f)))}
+	l, m := fromLeft(v), fromLeft(f)
+	return [][]byte{f, flatView(a), flatView(once(a)), flatView(b), flatView(once(b)), flatView(stripNUL(pctDecode(f, false))), flatView(stripNUL(decodeHTML(f))),
+		flatView(l), flatView(fromLeft(l)), flatView(m), flatView(fromLeft(m))}
 }
 
 // characters is how many characters t counts for in what a stream holds, a byte
@@ -708,6 +712,7 @@ func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string
 	flatInside := encoded[:len(encoded):len(encoded)]
 	had := map[string]bool{}
 	for _, v := range values {
+		sc.halfUndone = sc.halfUndone || bytes.ContainsAny(v, `&\%`)
 		for i, f := range flatValues(v) {
 			if i == 0 && len(f) >= 8 && bytes.ContainsAny(f, `&%`) {
 				flatOdd = append(flatOdd, v)
@@ -1819,6 +1824,22 @@ var backslashChar = map[byte]byte{'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f
 // backslash escapes and percent escapes undone.
 func decodeRound(b []byte) []byte { return pctDecode(decodeBackslash(decodeHTML(stripNUL(b))), false) }
 
+// fromLeft undoes one round of escapes read from the left, whatever their kinds:
+// `\u0025` and then `6e` is `%6e`, where decodeRound goes on and makes an n of it.
+func fromLeft(b []byte) []byte {
+	b = stripNUL(b)
+	out := make([]byte, 0, len(b))
+	for p := 0; p < len(b); {
+		if m, ok := escapeAt(b, p); ok {
+			out, p = append(out, m.is...), m.end
+			continue
+		}
+		out = append(out, b[p])
+		p++
+	}
+	return out
+}
+
 func decodedView(b []byte) []byte { return stripNUL(decodeRound(decodeRound(b))) }
 
 // paddedEntity finds a numeric entity padded with 32 or more zeros
@@ -1905,7 +1926,7 @@ func (sc *Scrubber) decodedHolds(text, once, dv, flat []byte) bool {
 	if sc.fold {
 		once = decodeRound(text)
 	}
-	if sc.flatVals.in(flatView(stripNUL(once))) {
+	if sc.flatVals.in(flatView(stripNUL(once))) || sc.halfUndone && sc.flatVals.in(flatView(fromLeft(text))) {
 		return true
 	}
 	if first := flatFirst(text); sc.flatVals.in(first) || sc.encodedVals.in(first) {

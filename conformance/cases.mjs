@@ -2126,9 +2126,9 @@ export function cases(ctx) {
       const word = n => randomBytes(2 * n).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n)
       // The base64 of the first, two characters into a group, starts with an n; that of the last, one into it, with Cn.
       const one = 'g' + word(59), many = Array.from({ length: 5 }, () => word(37)).join('\n'), letter = '\u0427' + word(29), odd = [word(20), word(20) + '%41', word(20) + '&amp;' + word(9)].join('\n'), tab = word(20) + '\t' + word(20), end = word(20) + '\n' + word(9) + '%4'
-      const quotes = Array.from({ length: 24 }, () => '"'.repeat(10) + word(5)).join(''), slash = word(20) + '\\' + word(9), and = '8d' + word(20) + '&' + word(9) + '"' + word(5) + '\n' + word(5)
+      const quotes = Array.from({ length: 24 }, () => '"'.repeat(10) + word(5)).join(''), slash = word(20) + '\\' + word(9), and = '8d' + word(20) + '&' + word(9) + '"' + word(5) + '\n' + word(5), half = '%6e&#65;' + word(4), few = word(2) + '/\\8' + word(3)
       const f = await ctx.fresh('E', { keys: [{ name: 'LINE_KEY', value: one, locations: ['https://line.example.com'] }, { name: 'LINES_KEY', value: many, locations: ['https://lines.example.com'], site: { query: 'key' } }, { name: 'LETTER_KEY', value: letter, locations: ['https://letter.example.com'] },
-        ...[['ODD_KEY', odd], ['TAB_KEY', tab], ['END_KEY', end], ['QUOTE_KEY', quotes], ['SLASH_KEY', slash], ['AND_KEY', and]].map(([name, value]) => ({ name, value, locations: [`https://${name.slice(0, 3).toLowerCase()}.example.com`], site: { query: 'key' } }))] })
+        ...[['ODD_KEY', odd], ['TAB_KEY', tab], ['END_KEY', end], ['QUOTE_KEY', quotes], ['SLASH_KEY', slash], ['AND_KEY', and], ['HALF_KEY', half], ['FEW_KEY', few]].map(([name, value]) => ({ name, value, locations: [`https://${name.slice(0, 3).toLowerCase()}.example.com`], site: { query: 'key' } }))] })
       try {
         const h = { headers: bearer(await f.handle('LINE_KEY')) }, get = (text, step, type) => { ctx.up.say = { text, step, type }; return f.call('GET', '/line.example.com/say', h) }
         const wrap = (s, w, nl) => s.match(new RegExp(`.{1,${w}}`, 'g')).join(nl), b64 = (lead, v) => Buffer.from(lead + v).toString('base64')
@@ -2164,6 +2164,13 @@ export function cases(ctx) {
         // escape takes the first characters of the value, and what is left has more backslashes than two rounds undo.
         for (const depth of [1, 2, 3, 5]) for (const slash of ['\\u005c', '%5C', '&#92;', '%255C']) for (const lead of ['', '%', '&#x', '\\x', '\\X', '\\u00', '\\U00']) for (const step of [undefined, 40]) {
           await gone(`AND_KEY after ${lead || 'nothing'}, JSON ${depth} deep, each backslash ${slash}`, nest(`it is @${and} now`, depth).replaceAll('\\', slash).replace('@', lead), and.slice(2, 22), step)
+        }
+        // A short value that holds escapes itself, given back with those of one kind undone: once the others are undone too, too
+        // little of it is left to look for. And one with a backslash that is as short.
+        const four = half.slice(8), halves = [['its percent escape undone', 'n&#65;' + four], ['its entity undone', '%6eA' + four], ['its entity undone, in JSON', `\\u00256eA${four}`], ['only its backslash in percent', few.replace('\\', '%5C')]]
+        for (const [how, short] of halves) for (const step of [undefined, 5]) {
+          const r = await get(`it is ${short} now`, step)
+          check(r.cut || !r.text.includes(short), `a short value, ${how}${step ? `, in pieces of ${step}` : ''}: it came back`)
         }
         // PHP and others read `\X41` as `\x41`.
         for (const [how, code] of [['\\x', 2], ['\\X', 2], ['\\u', 4], ['\\U', 4]]) for (const step of [undefined, 40]) {
