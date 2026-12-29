@@ -1642,6 +1642,10 @@ On macOS the HTTP suite ran on an optimized build, the way it ships; MCP and the
 27.2.1 with Node 22.23.4, Kali Linux Rolling with Node 24.22.2 and Windows 11 Pro with Node 24.15.0. Both gates on `impl-go` were
 built with Go 1.27.5. One row of C68 changed after the run on Linux; C68 then ran there again, alone, and passed.
 
+On 2026-12-29 and 30 C65 and C68 got more rows and the scrubs were repaired once more (16.15). The macOS gate then ran the suite again,
+with the results in the table. The other two were not run again on Linux and Windows for this text: the cases that look at the
+scrub ran against the same `impl-go` on macOS only.
+
 On Windows C32 fails because the suite's client gives up after 5 seconds. With 60 it passed, in one run of a copy of the suite.
 30 unit tests of `impl-go` fail on Windows too, as many as before; the messages looked at come from what the tests set up.
 
@@ -2529,6 +2533,10 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
     it, and C65 now has a wrong last character too. There are four more mutants (307 in all). The Go swap point
     also counted what a stream holds in letters and the reference in bytes, so with a letter past ASCII one could cut a stream
     where the other marked it; both count bytes now.
+  - The full run of the mutants then missed six older ones, since the flat view now found what each of them let out. A search for texts that
+    still need each of the six checks gave four rows for C68, on short values that hold escapes themselves (`%6e&#65;`), and all six
+    are caught by them. One of the rows failed on the Go swap point: such a value came through when a text gave it back with some of its
+    escapes undone, in JSON. `TestShortValueHalfUndone` failed first.
   - What it costs a guess: P5 in `poc/test/fuzz.mjs` asks that nothing happens to a part of a value. A value that begins or ends in a backslash is now found
     without that one. It takes all the rest of the value to be found, so nothing can be tried in parts. P5 allows that and nothing else.
   - What stays open is in 4.4.
