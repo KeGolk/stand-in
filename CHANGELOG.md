@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.3 (2026-12-24)
+## 1.0.3 (2026-12-30)
 
 Security release (details in SPEC 16.15, the entries of 2026-12-22 and 2026-12-23). Most of it comes from a review of the text
 against both programs, sentence by sentence, on the day 1.0.2 came out, and from a search for ways past the response scrub the
