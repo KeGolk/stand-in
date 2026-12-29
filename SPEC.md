@@ -14,7 +14,7 @@ The 1.0 wire format was frozen with 1.0.0 (2026-12-11), and 1.0.1 (2026-12-18), 
 | The reference judged `CONFORMS` by the black-box suite (section 11) | Met: HTTP 80/80, MCP 10/10, run binding 11/11 |
 | A second implementation, written from this text alone, judged `CONFORMS` | Met: `impl-go`, HTTP 80/80, MCP 10/10, run binding 11/11 (16.3, and its later fixes in `impl-go/REPORT.md`) |
 | The two implementations agree under differential fuzzing (`conformance/diff.mjs`) | Met: 40,000 generated requests over eight seeds, the same decision, upstream bytes, SigV4 signature, response and receipts (16.5; again after 16.8); 6,000-request `./check.sh` run on 1.0.0 |
-| `selftest.sh` shows every broken copy of the reference failing | Met: 303 of 303 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
+| `selftest.sh` shows every broken copy of the reference failing | Met: 306 of 306 (133 on 1.0.0, 148 on 1.0.1, 185 on 1.0.2) |
 | A second independent security review with nothing left open | Met: every finding fixed with a failing-first test (16.2) |
 | The planted-value leak check passes with its positive control | Met |
 | Hushporter's gate runs the suite | Met for Hushporter 1.0.0 (HTTP 60/60, MCP 8/8, run binding 10/10, zero leaks with positive controls), with the suite as it stood then. The gates of Hushporter 1.0.3 pass most of today's suite, not all of it: section 12 names what is open |
@@ -837,7 +837,10 @@ decision and may still be served.
   text, inside an escape too: each character as it stands, as the escape that starts there, or as the escape that is
   there once those inside it are undone (`%5Cu0061`, `%%36%31`), and what decodes to NUL left out. For a value without
   `&`, `\` and `%` it is enough to start at the places inside an escape and to undo every escape from there on. A value
-  that holds one of the three is read in every one of these ways at every character. A numeric entity takes any number of
+  that holds one of the three is read in every one of these ways at every character. One that still holds a `&` or a `%` when
+  it is made flat is read so in its flat form as well, and what the flat view leaves out is passed over in the text: a letter
+  `n`, `r` or `t` after a backslash is read both as itself and as left out. The `u` and the `x` of an escape can be capital letters
+  (PHP reads `\X41` as `A`). A numeric entity takes any number of
   zeros, so an escape has no greatest length: a swap point SHOULD NOT read on anew from each place in one, which takes
   seconds for 200 KB of zeros when a value is long.
 - A value can hold another key's value (`id:secret`, where `id` is a key too). Where the outer one is in an encoding no form
@@ -2516,6 +2519,11 @@ A scheduled review runs `check.sh` each day and probes both implementations; a d
     in part before a cut. The suite's own new case found these on the day, in the first version of the fix.
   - The fix is the flat view, and one rule for it: what JSON adds is left out of the text and of the value alike, so depth
     makes no difference. C68, M5, X1, D31, D32, `TestFlatView`, and 24 new mutants (303 in all). `FuzzScrub` has values in lines too.
+  - On 2026-12-29 `FuzzScrub` found two more, both rare. A value with a `&` or a `%` in it and also a quote, a backslash or a line
+    end came out of both programs, all but its first characters, where the start of an escape stood right before it and it was in
+    JSON whose backslashes were themselves written as escapes (`\u005c`, `%5C`, `&#92;`), two deep or more. And the Go swap point did
+    not read `\X41` and `\U0041`, which the reference did: a value written that way came through whole. C68 has rows for both, and
+    there are three more mutants (306 in all).
   - What it costs a guess: P5 in `poc/test/fuzz.mjs` asks that nothing happens to a part of a value. A value that begins or ends in a backslash is now found
     without that one. It takes all the rest of the value to be found, so nothing can be tried in parts. P5 allows that and nothing else.
   - What stays open is in 4.4.

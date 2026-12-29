@@ -464,8 +464,11 @@ const BASE = crypto.getRandomValues(new Int32Array(1))[0] | 1
 // itself read as part of an escape (`\` and then the `%6d` that stands for an `m`). They are read from every place on, each
 // character as it is, as an escape or as an escape of one, and what decodes to nothing between them left out: a bit for
 // each character of each value says whether the value was read that far, and every step moves all of them.
+// `flat`: the values are as the flat view has them, and what is left out there is passed over in the text too. The letter of
+// a line end is read both ways, so a second half of the bits says how far each value was read before a backslash.
 class Spelled {
-  constructor(values, bytes) {
+  constructor(values, bytes, flat = false) {
+    this.flat = flat
     this.c = meant(bytes ? cpBytes : cp)
     const all = values.join(''), words = this.words = Math.ceil(all.length / 32), bits = () => new Uint32Array(words)
     const set = (b, i) => { b[i >>> 5] |= 1 << (i & 31) }
@@ -476,18 +479,24 @@ class Spelled {
   }
   // Reads one more character. Says whether a value ended with it.
   #step(b, c) {
-    const by = this.by.get(c) ?? this.none
+    const by = this.by.get(c) ?? this.none, words = this.words
+    if (this.flat && c === '\\') { b.copyWithin(words, 0, words); return false }
+    if (this.flat && (c === '\r' || c === '\n' || c === '\t')) { b.fill(0, words); return false }
     let carry = 0, end = 0
-    for (let i = 0; i < b.length; i++) {
+    for (let i = 0; i < words; i++) {
       const w = b[i]
       b[i] = (w << 1 | carry | this.first[i]) & by[i]
       carry = w >>> 31; end |= b[i] & this.last[i]
+    }
+    if (this.flat) {
+      if (c === 'n' || c === 'r' || c === 't') for (let i = 0; i < words; i++) b[i] |= b[words + i]
+      b.fill(0, words)
     }
     return end !== 0
   }
   in(text, low = t => t) {
     if (!this.words) return false
-    const s = something(text), b = new Uint32Array(this.words), later = new Map()
+    const s = something(text), b = new Uint32Array(this.flat ? 2 * this.words : this.words), later = new Map()
     const join = (a, o) => { for (let i = 0; i < a.length; i++) a[i] |= o[i] }
     for (let p = 0; p < s.length; p++) {
       const got = later.size && later.get(p)
@@ -552,6 +561,7 @@ export class Scrubber {
     this.flatValues = [...new Set(raw.flatMap(undone).map(flatView))].filter(v => v.length >= 8)
     this.inside = new Inside([plain(raw), [...encList, ...plain(this.flatValues)]], bytes)
     this.spelled = new Spelled(raw.filter(odd), bytes)
+    this.spelledFlat = new Spelled([...new Set(raw.map(flatView))].filter(v => v.length >= 8 && odd(v)), bytes, true)
     // For text whose case is not kept, such as header names: any form or value, in any case.
     // Plain lowercased literal array avoids V8's multi-second JIT compile of giant case-insensitive regexes over RSA PEM keys.
     this.anyCaseList = [...new Set([...list, ...raw].map(s => s.toLowerCase()))]
@@ -641,7 +651,7 @@ export class Scrubber {
   readable(text, d = decodedView(text, this.bytes), flat = flatView(d)) {
     const has = t => this.encodedList.some(e => t.includes(e)), shows = t => has(t) || PRIVATE_KEY.test(t)
     const also = t => this.raw.test(t) || has(t) || (FLAT_ANY.test(t) && shows(t.replace(/[\\\r\n\t]+/g, '')))
-    return this.raw.test(d) || this.holdsEncodedIn(text, d, flat) || (d !== text && (this.inside.in(text, undefined, also) || this.spelled.in(text)))
+    return this.raw.test(d) || this.holdsEncodedIn(text, d, flat) || (d !== text && (this.inside.in(text, undefined, also) || this.spelled.in(text) || this.spelledFlat.in(text)))
   }
 
   // `seen`, when given, collects what was found: `value` (a form was marked), `credential` (a shape was).

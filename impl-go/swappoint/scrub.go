@@ -238,6 +238,7 @@ type Scrubber struct {
 	longestRead int         // characters in the longest value, or in its hex or base64, or in the longest shape
 	inside      inside      // the values, and what is looked for in the flat view, without a &, a \ or a %
 	spelled     speller     // the values with one
+	spelledFlat speller     // those, as the flat view has them
 	names       []string
 	lower       *Scrubber // every form and value lowercased, for header names
 	fold        bool      // this is the lowercase set: compare in any case
@@ -703,11 +704,14 @@ func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string
 	for _, v := range append(append([][]byte(nil), values...), encoded...) {
 		sc.longestRead = max(sc.longestRead, utf8.RuneCount(v))
 	}
-	var flat, only [][]byte
+	var flat, only, flatOdd [][]byte
 	flatInside := encoded[:len(encoded):len(encoded)]
 	had := map[string]bool{}
 	for _, v := range values {
 		for i, f := range flatValues(v) {
+			if i == 0 && len(f) >= 8 && bytes.ContainsAny(f, `&%`) {
+				flatOdd = append(flatOdd, f)
+			}
 			if len(f) < 8 || had[string(f)] {
 				continue
 			}
@@ -723,6 +727,8 @@ func buildScrubber(all []form, values [][]byte, encoded [][]byte, names []string
 	}
 	sc.flatVals, sc.flatOnly = newValueIndex(flat), newValueIndex(only)
 	sc.inside, sc.spelled = newInside(plain, flatInside), newSpeller(odd)
+	sc.spelledFlat = newSpeller(flatOdd)
+	sc.spelledFlat.flat = true
 	return sc
 }
 
@@ -791,9 +797,9 @@ func escapeAt(b []byte, p int) (m meaning, ok bool) {
 		case 'n', 'r', 't', 'b', 'f':
 			is := backslashChar[c]
 			return meaning{is: oneByte[is : int(is)+1], end: p + 2, letter: oneByte[c : int(c)+1]}, true
-		case 'u':
+		case 'u', 'U':
 			n = 6
-		case 'x':
+		case 'x', 'X':
 			n = 4
 		}
 		if n > 0 && len(b) >= n {
@@ -806,7 +812,7 @@ func escapeAt(b []byte, p int) (m meaning, ok bool) {
 				r = r<<4 | rune(h)
 			}
 			// A character past U+FFFF is two of them in JSON.
-			if c == 'u' && utf16.IsSurrogate(r) && len(b) >= 12 && b[6] == '\\' && b[7] == 'u' && allHex(b[8:12]) {
+			if n == 6 && utf16.IsSurrogate(r) && len(b) >= 12 && b[6] == '\\' && b[7]|0x20 == 'u' && allHex(b[8:12]) {
 				low, _ := strconv.ParseUint(string(b[8:12]), 16, 16)
 				if two := utf16.DecodeRune(r, rune(low)); two != utf8.RuneError {
 					return meansRune(two, p+12), true
@@ -884,7 +890,7 @@ func escapeGoesOn(t []byte) bool {
 	case len(t) < 2:
 		return true
 	}
-	return t[1] == 'u' && len(t) < 6 || t[1] == 'x' && len(t) < 4
+	return t[1]|0x20 == 'u' && len(t) < 6 || t[1]|0x20 == 'x' && len(t) < 4
 }
 
 // escapesAt is escapeAt, and the escape that starts there once those in it are
@@ -1306,7 +1312,12 @@ func (in *inside) goesOn(v *view, head []byte, hash uint64, on int, hs []uint64)
 // decodes to nothing between them left out: a bit for each character of each
 // value says whether the value was read that far, and every step moves all of
 // them.
+//
+// flat: the values are as the flat view has them, and what is left out there is
+// passed over in the text too. The letter of a line end is read both ways, so a
+// second half of the bits says how far each value was read before a backslash.
 type speller struct {
+	flat        bool
 	first, last []uint64
 	by          [256][]uint64
 }
@@ -1335,11 +1346,30 @@ func newSpeller(values [][]byte) speller {
 // step reads one more character, and says whether a value ended with it.
 func (sp *speller) step(b []uint64, c byte) bool {
 	by := sp.by[c]
+	b, before := b[:len(sp.first)], b[len(sp.first):]
+	if sp.flat {
+		switch c {
+		case '\\':
+			copy(before, b)
+			return false
+		case '\r', '\n', '\t':
+			clear(before)
+			return false
+		}
+	}
 	var carry, end uint64
 	for i, w := range b {
 		b[i] = (w<<1 | carry | sp.first[i]) & by[i]
 		carry = w >> 63
 		end |= b[i] & sp.last[i]
+	}
+	if sp.flat {
+		if c == 'n' || c == 'r' || c == 't' {
+			for i, w := range before {
+				b[i] |= w
+			}
+		}
+		clear(before)
 	}
 	return end != 0
 }
@@ -1348,7 +1378,11 @@ func (sp *speller) in(text []byte, fold bool) bool {
 	if len(sp.first) == 0 {
 		return false
 	}
-	t, b, later := something(text), make([]uint64, len(sp.first)), map[int][]uint64{}
+	size := len(sp.first)
+	if sp.flat {
+		size *= 2
+	}
+	t, b, later := something(text), make([]uint64, size), map[int][]uint64{}
 	var free [][]uint64
 	join := func(a, o []uint64) {
 		for i := range a {
@@ -1723,12 +1757,12 @@ func decodeBackslash(b []byte) []byte {
 		b = b[i:]
 		c := b[1]
 		switch c {
-		case 'u':
+		case 'u', 'U':
 			if len(b) >= 6 {
 				if n, err := strconv.ParseUint(string(b[2:6]), 16, 16); err == nil {
 					r := rune(n)
 					adv := 6
-					if utf16.IsSurrogate(r) && len(b) >= 12 && b[6] == '\\' && b[7] == 'u' {
+					if utf16.IsSurrogate(r) && len(b) >= 12 && b[6] == '\\' && b[7]|0x20 == 'u' {
 						if n2, err := strconv.ParseUint(string(b[8:12]), 16, 16); err == nil {
 							if d := utf16.DecodeRune(r, rune(n2)); d != utf8.RuneError {
 								r, adv = d, 12
@@ -1740,7 +1774,7 @@ func decodeBackslash(b []byte) []byte {
 					continue
 				}
 			}
-		case 'x':
+		case 'x', 'X':
 			if len(b) >= 4 {
 				if n, err := strconv.ParseUint(string(b[2:4]), 16, 8); err == nil {
 					out = utf8.AppendRune(out, rune(n))
@@ -1859,7 +1893,7 @@ func (sc *Scrubber) decodedHolds(text, once, dv, flat []byte) bool {
 	// The decoded view undoes one kind of escape after the other. Read from the
 	// left, a text can come out differently: `\u` and then `&#97;`.
 	d, letters, ok := sc.inside.in(text, sc.fold)
-	if ok || d != nil && !bytes.Equal(d, dv) && (plainly(d) || sc.flatHolds(d, flatView(d))) || sc.spelled.in(text, sc.fold) {
+	if ok || d != nil && !bytes.Equal(d, dv) && (plainly(d) || sc.flatHolds(d, flatView(d))) || sc.spelled.in(text, sc.fold) || sc.spelledFlat.in(text, sc.fold) {
 		return true
 	}
 	if letters == nil {

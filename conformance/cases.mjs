@@ -2121,13 +2121,13 @@ export function cases(ctx) {
         }
       } finally { f.stop() }
     }],
-    ['C68', 'a line end is one however it is written: base64 or hex in lines, and a value of several lines, leave nothing readable in JSON inside JSON to any depth, with `\\u000a`, percent-encoded or by entity, with CR LF for LF, in pieces, or after text that ends in the start of an escape, nor does a value with quotes or backslashes, or one that holds an escape itself; nor does a new private key in a file as GitHub gives it, of any kind and wherever in a line it starts; text in lines without a value comes back as it was', async () => {
+    ['C68', 'a line end is one however it is written: base64 or hex in lines, and a value of several lines, leave nothing readable in JSON inside JSON to any depth, with `\\u000a`, percent-encoded or by entity, with CR LF for LF, in pieces, or after text that ends in the start of an escape, nor does a value with quotes or backslashes, or one that holds an escape or a `&` itself, nor one in escapes with a capital letter (`\\X41`); nor does a new private key in a file as GitHub gives it, of any kind and wherever in a line it starts; text in lines without a value comes back as it was', async () => {
       const word = n => randomBytes(2 * n).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n)
       // The base64 of the first, two characters into a group, starts with an n; that of the last, one into it, with Cn.
       const one = 'g' + word(59), many = Array.from({ length: 5 }, () => word(37)).join('\n'), letter = '\u0427' + word(29), odd = [word(20), word(20) + '%41', word(20) + '&amp;' + word(9)].join('\n'), tab = word(20) + '\t' + word(20), end = word(20) + '\n' + word(9) + '%4'
-      const quotes = Array.from({ length: 24 }, () => '"'.repeat(10) + word(5)).join(''), slash = word(20) + '\\' + word(9)
+      const quotes = Array.from({ length: 24 }, () => '"'.repeat(10) + word(5)).join(''), slash = word(20) + '\\' + word(9), and = '8d' + word(20) + '&' + word(9) + '"' + word(5) + '\n' + word(5)
       const f = await ctx.fresh('E', { keys: [{ name: 'LINE_KEY', value: one, locations: ['https://line.example.com'] }, { name: 'LINES_KEY', value: many, locations: ['https://lines.example.com'], site: { query: 'key' } }, { name: 'LETTER_KEY', value: letter, locations: ['https://letter.example.com'] },
-        ...[['ODD_KEY', odd], ['TAB_KEY', tab], ['END_KEY', end], ['QUOTE_KEY', quotes], ['SLASH_KEY', slash]].map(([name, value]) => ({ name, value, locations: [`https://${name.slice(0, 3).toLowerCase()}.example.com`], site: { query: 'key' } }))] })
+        ...[['ODD_KEY', odd], ['TAB_KEY', tab], ['END_KEY', end], ['QUOTE_KEY', quotes], ['SLASH_KEY', slash], ['AND_KEY', and]].map(([name, value]) => ({ name, value, locations: [`https://${name.slice(0, 3).toLowerCase()}.example.com`], site: { query: 'key' } }))] })
       try {
         const h = { headers: bearer(await f.handle('LINE_KEY')) }, get = (text, step, type) => { ctx.up.say = { text, step, type }; return f.call('GET', '/line.example.com/say', h) }
         const wrap = (s, w, nl) => s.match(new RegExp(`.{1,${w}}`, 'g')).join(nl), b64 = (lead, v) => Buffer.from(lead + v).toString('base64')
@@ -2158,6 +2158,18 @@ export function cases(ctx) {
         const more = { ...outer, ', in HTML': html, ', in HTML twice': s => html(html(s)), ', as encodeURI has it twice': s => encodeURI(encodeURI(s)) }
         for (let depth = 0; depth < 5; depth++) for (const [how, enc] of Object.entries(more)) for (const [name, value, after] of [['ODD_KEY', odd, ' '], ['TAB_KEY', tab, ' '], ...(how === '' || how.startsWith(', percent') ? [['END_KEY', end, '1 ']] : []), ['SLASH_KEY', slash, ' ']]) {
           await gone(`${name}, JSON ${depth} deep${how}`, enc(nest(`it is ${value}${after}now`, depth)), value.slice(0, 20))
+        }
+        // The start of an escape right before a value that holds a `&` and a quote, the backslashes of the JSON in escapes: the
+        // escape takes the first characters of the value, and what is left has more backslashes than two rounds undo.
+        for (const depth of [1, 2, 3, 5]) for (const slash of ['\\u005c', '%5C', '&#92;', '%255C']) for (const lead of ['', '%', '&#x', '\\x', '\\X', '\\u00', '\\U00']) for (const step of [undefined, 40]) {
+          await gone(`AND_KEY after ${lead || 'nothing'}, JSON ${depth} deep, each backslash ${slash}`, nest(`it is @${and} now`, depth).replaceAll('\\', slash).replace('@', lead), and.slice(2, 22), step)
+        }
+        // PHP and others read `\X41` as `\x41`.
+        for (const [how, code] of [['\\x', 2], ['\\X', 2], ['\\u', 4], ['\\U', 4]]) for (const step of [undefined, 40]) {
+          const text = `it is ${[...one].map(c => how + c.charCodeAt(0).toString(16).padStart(code, '0')).join('')} now`, undo = t => t.replace(/\\(?:x([0-9a-f]{2})|u([0-9a-f]{4}))/gi, (_, a, b) => String.fromCharCode(parseInt(a ?? b, 16)))
+          check(undo(text).includes(one), 'the case cannot see the value in its own text')
+          const back = run(undo((await get(text, step)).text), one)
+          check(back < 12, `a value in ${how}${step ? `, in pieces of ${step}` : ''}: ${back} of ${one.length} characters came back`)
         }
         // One with many quotes, whole and in pieces: a part of it is not out before the end of it is there. JSON in HTML leaves
         // `&quot;` of each when it is undone, which is more than the quote and must not count as more of the value. With this
