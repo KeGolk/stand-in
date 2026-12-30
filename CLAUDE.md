@@ -19,8 +19,8 @@ is next and what waits for Ivan.
   `impl-go/main.go` only starts it, so a product can build on the package; `swappoint/policy.go` is the product API
   (a policy with nothing secret in it, values from the product's vault).
 - `conformance/`: black-box suites for any swap point that follows the harness interface (SPEC 11.1). `run.mjs`
-  HTTP (62 cases), `mcp.mjs` (8), `cli.mjs` run binding (10), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
-  fuzz targets, `selftest.sh` mutants (185).
+  HTTP (80 cases), `mcp.mjs` (10), `cli.mjs` run binding (11), `diff.mjs` differential fuzzer, `oracle.mjs` for the Go
+  fuzz targets, `selftest.sh` mutants (303).
 - `check.sh`: every check the status table rests on, one run, one log.
 - `tools/package.mjs`: makes a release (`--version X.Y.Z --out DIR`, six archives and `SHA256SUMS`) and checks one
   (`--check FILE`); tested by `tools/test/package.mjs`. Never make archives with macOS `tar` or `zip`.
@@ -33,7 +33,7 @@ Needs Node 22, Go 1.26 or newer (`go.mod` asks for 1.27.5 and the go command fet
 ```
 ./check.sh                                   # everything (about an hour on a 4-core VM; faster on an M-series Mac)
 ./check.sh --quick                           # without the mutant selftest
-(cd poc && npm test)                         # 138 reference tests
+(cd poc && npm test)                         # 157 reference tests
 (cd impl-go && go test ./...)                # Go tests
 (cd conformance && node run.mjs --only C38,C40 -- node ../poc/standin-gate.mjs --config {config})
 (cd conformance && node run.mjs --only C38 -- ../impl-go/standin-go --http --config {config})
@@ -77,6 +77,8 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
   running check breaks.
 - `selftest.sh` runs each mutant against the suite named by the `suite=` line above it: an HTTP gate mutant goes
   before `suite=cli`, or it runs against the MCP suite and shows as NOT caught (2026-12-09).
+- Pieces a test sends apart arrive together on a busy machine. A row about what a stream lets out too early must fail for any
+  way they arrive: choose a value of which half would go out, not a few characters (C68, 2026-12-23).
 - The Go swap point started with a config that has no test routes runs in MCP mode: pass `--http` for the HTTP suite.
 - Running a few cases with `--only` prints "positive control MISSING"; that is expected, the control lives in other cases.
 - Some editing tools turn a `\uXXXX` escape you type into the character itself. After writing escapes into a test
@@ -84,6 +86,8 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
 - No regular expression in `poc/` may backtrack on a long run: two repeats next to each other that match the same
   character (`\s*(\d*)\s*`), or a repeat before `$`, let one 4 KB body stop the reference for 28 seconds (SPEC 16.15,
   2026-12-21). Trim with `trimEnds`, and time a new pattern on 200 KB of the character it repeats.
+- A case that stops waiting must fail then, not pass: C27 gave up after five seconds and so missed `padded-stream` once the
+  reference was slow (SPEC 16.15, 2026-12-23).
 - The HTTP fuzzer reaches a late check rarely. A check with a language of its own gets a Go fuzz target against the
   reference (`conformance/oracle.mjs`), with a seed for each rule.
 - The URL parser adds a trailing slash to a bare origin (`https://a.example` becomes `https://a.example/`); compare
@@ -101,5 +105,4 @@ suites start servers on local ports, and so does a Hushporter gate on the same M
   merged by PR). Pull `main` before starting work.
 - New or changed cases for GateCore go at the end of `/mnt/project-files/review/gatecore-suite-queue.md` in the
   Hushporter cloud project, or in a note to Ivan for the Hushporter thread "Harden and speed up Hushporter".
-- Installed Hushporter 0.5.0-rc.3 passes the suite as it stood before PR 65 (HTTP 59/59, MCP 8/8, run 10/10).
-  C38 and C40 (JWT assertion claims) are queued for 0.5.0-rc.4.
+- What each Hushporter release passed is in SPEC section 0.

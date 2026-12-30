@@ -73,22 +73,23 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918
 	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
 	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("192.88.99.0/24"),  // the old 6to4 relays (RFC 7526)
 	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918
 	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
 	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
 	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
 	netip.MustParsePrefix("224.0.0.0/4"),     // multicast
 	netip.MustParsePrefix("240.0.0.0/4"),     // reserved & broadcast
-	netip.MustParsePrefix("::/128"),          // unspecified
-	netip.MustParsePrefix("::1/128"),         // IPv6 loopback
-	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64
-	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
-	netip.MustParsePrefix("100::/64"),        // discard-only
+	netip.MustParsePrefix("2001::/23"),       // protocol assignments; Teredo carries an IPv4 address, 127.0.0.1 too
 	netip.MustParsePrefix("2001:db8::/32"),   // documentation
-	netip.MustParsePrefix("fc00::/7"),        // unique local (ULA)
-	netip.MustParsePrefix("fe80::/10"),       // link-local
-	netip.MustParsePrefix("ff00::/8"),        // multicast
+	netip.MustParsePrefix("2002::/16"),       // 6to4 carries an IPv4 address too
+	netip.MustParsePrefix("3fff::/20"),       // documentation
 }
+
+// Every public IPv6 address today is in 2000::/3, so only that is taken:
+// loopback, private, link-local, multicast, NAT64, IPv4-compatible (::7f00:1)
+// and whatever is set aside next are outside it.
+var publicIPv6 = netip.MustParsePrefix("2000::/3")
 
 // isPublicIP reports whether ip is a globally routable unicast address.
 // IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1) are unmapped first.
@@ -99,6 +100,9 @@ func isPublicIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if ip.Zone() != "" || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	if ip.Is6() && !publicIPv6.Contains(ip) {
 		return false
 	}
 	for _, p := range nonPublicPrefixes {

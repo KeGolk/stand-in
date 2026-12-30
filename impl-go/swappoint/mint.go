@@ -314,9 +314,9 @@ func (sp *SwapPoint) mintedToken(k *Key, of int64) (string, error) {
 func (sp *SwapPoint) retire(k *Key, tok string, refresh *string) {
 	sp.scrubMu.Lock()
 	defer sp.scrubMu.Unlock()
-	k.retired = lastN(append(k.retired, secret(tok)), 8)
+	k.minted = lastN(append(k.minted, secret(tok)), 8)
 	if refresh != nil {
-		k.retired = lastN(append(k.retired, k.value), 16)
+		k.retired = lastN(append(k.retired, k.value), 8)
 		k.value = secret(*refresh)
 	}
 	sp.scrub.Store(newScrubber(sp.cfg.Keys))

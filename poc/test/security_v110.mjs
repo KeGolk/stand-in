@@ -31,10 +31,12 @@ test('v1.1: composed base64 encodings are caught by buffered and streamed scrub'
 })
 
 test('v1.1: egress SSRF guard rejects non-public and dual-record DNS rebinding IPs', async () => {
-  for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '::1', 'fe80::1', 'fc00::1', '::ffff:127.0.0.1']) {
+  for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '::1', 'fe80::1', 'fc00::1', '::ffff:127.0.0.1',
+    // An IPv4 address inside an IPv6 one (6to4, Teredo, IPv4-compatible), and what is set aside (2026-12-22).
+    '192.88.99.1', '192.0.0.8', '2002:7f00:1::', '2002:808:808::1', '2001:0:7f00:1::1', '2001:2::1', '2001:10::1', '2001:1ff::1', '2001:db8::1', '3fff::1', '3fff:fff::1', '5f00::1', '::7f00:1', '::808:808', '64:ff9b::808:808', '64:ff9b:1::1', '100::1', '100:0:0:1::1', 'fec0::1', 'ff02::1', '4000::1', '1fff::1']) {
     assert.equal(isPublicIP(ip), false, `${ip} must not be public`)
   }
-  for (const ip of ['1.1.1.1', '8.8.8.8', '2606:4700:4700::1111']) {
+  for (const ip of ['1.1.1.1', '8.8.8.8', '2606:4700:4700::1111', '2001:200::1', '2001:4860:4860::8888', '2003::1', '2a00:1450:4001::1', '3ffe::1', '192.88.98.1']) {
     assert.equal(isPublicIP(ip), true, `${ip} must be public`)
   }
   await assert.rejects(() => assertPublicHost('127.0.0.1'))

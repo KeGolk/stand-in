@@ -114,10 +114,10 @@ func TestMintPolicy(t *testing.T) {
 	if _, err := mintKeyPolicy(&MintSite{Kind: "cloudflare_child"}, "cf\r\nx-evil: 1"); err == nil {
 		t.Fatal("a cloudflare_child value with a line break was taken")
 	}
-	if _, err := parseSite(map[string]any{"query": "key", "mint": good}); err == nil {
+	if _, err := parseSite(map[string]any{"query": "key", "mint": good}, "K"); err == nil {
 		t.Fatal("a query site took a mint")
 	}
-	if _, err := parseSite(map[string]any{"sigv4": map[string]any{"access_key_id": "AKIAIOSFODNN7EXAMPL0", "region": "r", "service": "s"}, "mint": good}); err == nil {
+	if _, err := parseSite(map[string]any{"sigv4": map[string]any{"access_key_id": "AKIAIOSFODNN7EXAMPL0", "region": "r", "service": "s"}, "mint": good}, "K"); err == nil {
 		t.Fatal("a SigV4 site took a mint")
 	}
 }

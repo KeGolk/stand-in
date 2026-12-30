@@ -204,6 +204,7 @@ function generate() {
   // Header values as bytes (16.15): a no-break space, a Latin-1 capital, a second or empty charset.
   const jsonType = pick(['application/json', 'application/json', 'Application/JSON; x=\xc0', 'application/json\xa0', 'application/json; charset=utf-8; charset=utf-16le', 'application/json; charset=', 'application/json; Charset="UTF-8"'])
   const remote = rnd() < 0.4 ? remoteSetup(name) : null, fault = clean ? 'ok' : pick(proofFaults)
+  const from = rnd() < 0.95 ? own : pick(FROM), hosts = from(1).filter(([h]) => h === 'Host').length
   return side => {
     const ks = side === 'R' ? kR : kO, k = ks[name]
     const hv = (k.site.prefix ?? '') + k.handle
@@ -250,13 +251,21 @@ function generate() {
       const proofBody = fault === 'body' ? Buffer.concat([body, Buffer.from('x')]) : body
       if (fault !== 'none') h.push(['DPoP', prove({ key: fault === 'key' ? newKey() : remote.key, method: m, url: at, chain: remote.chain, body: proofBody.length ? proofBody : undefined, contentType: proofBody.length ? type : '', now: tick - (fault === 'stale' ? 300 : 0) })])
     }
-    const head = `${method} /${host}${t} HTTP/1.1\r\nHost: gate\r\n${h.map(([a, b]) => `${a}: ${b}\r\n`).join('')}${body.length ? `content-length: ${body.length}\r\n` : ''}Connection: close${named ? `, ${named}` : ''}\r\n\r\n`
+    const head = `${method} /${host}${t} HTTP/1.1\r\n${[...from(new URL(side === 'R' ? R.url : O.url).port), ...h].map(([a, b]) => `${a}: ${b}\r\n`).join('')}${body.length ? `content-length: ${body.length}\r\n` : ''}Connection: close${named ? `, ${named}` : ''}\r\n\r\n`
     // An HTTP layer may turn away what it cannot parse (a method that is not uppercase, a byte outside printable
     // ASCII in the target) with a bare 400 or a closed connection, before any decision (SPEC 7.1).
-    const httpLayer = !/^[A-Z]+$/.test(method) || /[^\x21-\x7e]/.test(host + t)
-    return { head, body, httpLayer, label: `${remote ? `remote(${remote.chain.split('~').length} links, proof ${fault}) ` : ''}${method} /${host}${target} ${name} in ${where}${ov ? ` override ${ov[0]}:${ov[1]}` : ''} body ${bodyKind}` }
+    const httpLayer = hosts !== 1 || !/^[A-Z]+$/.test(method) || /[^\x21-\x7e]/.test(host + t)
+    return { head, body, httpLayer, label: `${from === own ? '' : `from ${JSON.stringify(from('PORT'))} `}${remote ? `remote(${remote.chain.split('~').length} links, proof ${fault}) ` : ''}${method} /${host}${target} ${name} in ${where}${ov ? ` override ${ov[0]}:${ov[1]}` : ''} body ${bodyKind}` }
   }
 }
+
+// Where a request says it comes from (7.1), for the port it goes to: most name the swap point's own address, as every
+// program does, and a few name another one or come from a web page.
+const own = p => [['Host', `127.0.0.1:${p}`]]
+const FROM = [p => [['Host', `localhost:${p}`]], p => [['Host', `[::1]:${p}`]], p => [['Host', `LOCALHOST:${p}`]], () => [['Host', 'localhost']], () => [['Host', '127.0.0.1:1']], () => [['Host', 'rebind.example']], p => [['Host', `rebind.example:${p}`]],
+  p => [['Host', `127.0.0.1.:${p}`]], p => [['Host', `127.1:${p}`]], p => [['Host', `user@127.0.0.1:${p}`]], p => [...own(p), ...own(p)], p => [...own(p), ['Host', 'rebind.example']], () => [['Host', '']], () => [],
+  p => [...own(p), ['Origin', `http://127.0.0.1:${p}`]], p => [...own(p), ['Origin', `http://localhost:${p}`]], p => [...own(p), ['Origin', `https://127.0.0.1:${p}`]], p => [...own(p), ['Origin', 'https://page.example']], p => [...own(p), ['Origin', 'null']], p => [...own(p), ['Origin', '']],
+  p => [...own(p), ['Origin', `http://127.0.0.1:${p}`], ['Origin', 'https://page.example']], ...['none', 'same-origin', 'Same-Origin', 'same-site', 'cross-site', '', 'odd'].map(v => p => [...own(p), ['Sec-Fetch-Site', v]]), p => [...own(p), ['Origin', `http://127.0.0.1:${p}`], ['Sec-Fetch-Site', 'cross-site']]]
 
 // What one side sent upstream, with values named instead of shown.
 // A gzip body that holds a handle differs between the sides only by the handle: compared as it decompresses.
@@ -292,7 +301,7 @@ function newReceipts(side) {
   const size = fstatSync(receiptFds[side]).size, b = Buffer.alloc(size - receiptAt[side])
   readSync(receiptFds[side], b, 0, b.length, receiptAt[side])
   receiptAt[side] = size
-  return b.toString('utf8').split('\n').filter(Boolean).map(l => { const r = JSON.parse(l); return [r.method, r.host, String(r.path).replace(/sti1_[A-Za-z0-9_]+/g, 'H').replace(/a{50,}/g, m => `a*${m.length}`), r.consumer, r.name, r.decision, r.code, r.approved && 'approved', r.approval && 'signed', r.pass, r.proof && 'proof'].join(' ') })
+  return b.toString('utf8').split('\n').filter(Boolean).map(l => { const r = JSON.parse(l); return [r.method, r.host, String(r.path).replace(/sti1_[A-Za-z0-9_]+/g, 'H').replace(/a{50,}/g, m => `a*${m.length}`), r.consumer, r.name, r.decision, r.code, r.approved && 'approved', r.approval && 'signed', r.pass, r.proof && 'proof', Object.keys(r).sort().join()].join(' ') })
 }
 const groups = new Map(), views = [], outcomes = new Map()
 let same = 0, forwarded = 0, httpLayer = 0
@@ -323,7 +332,7 @@ for (let i = 0; i < N; i++) {
   // Only a forwarded response is compared: refusal details are prose for people and may differ.
   if (a.up.length && b.up.length && a.response !== b.response) diffs.push(`response ${a.response} vs ${b.response}`)
   if (a.up.length) forwarded++
-  const tag = `${a.label.startsWith('remote') ? 'remote' : 'local'} ${a.up.length ? 'forwarded' : a.refusal || a.status}`
+  const tag = `${/^(?:from \S+ )?remote/.test(a.label) ? 'remote' : 'local'} ${a.up.length ? 'forwarded' : a.refusal || a.status}`
   outcomes.set(tag, (outcomes.get(tag) ?? 0) + 1)
   const bare = x => x.status === 0 || (x.status === 400 && !x.refusal)
   if (diffs.length && a.httpLayer && !a.up.length && !b.up.length && (bare(a) || bare(b))) { httpLayer++; same++; continue }

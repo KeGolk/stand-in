@@ -24,9 +24,24 @@ type Link struct {
 
 const thumbURN = "urn:ietf:params:oauth:jwk-thumbprint:sha-256:"
 
+// unseen says whether a person looking at a card or a receipt would not see r:
+// control, zero-width, bidi and tag characters (section 8).
+func unseen(r rune) bool {
+	return r <= 0x1f || r >= 0x7f && r <= 0x9f || r == 0x61c || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e ||
+		r >= 0x2060 && r <= 0x2069 || r == 0xfeff || r >= 0xe0000 && r <= 0xe007f
+}
+
+// isName says whether a sub or a jti can name a consumer on the approval card
+// and in receipts: 1 to most characters, all of them seen. Cleaning such a name
+// instead would make two consumers one.
+func isName(s string, most int) bool {
+	return s != "" && utf8.RuneCountInString(s) <= most && !strings.ContainsFunc(s, unseen)
+}
+
 // verifyChain verifies a grant chain against the anchor (section 5.4). It
 // reads only the configuration, so it runs without the lock. Claims and header
-// members the section does not name are ignored, as in any JWT.
+// members the section does not name are ignored, as in any JWT, but for crit,
+// nbf and exp, which say when a JWT must be refused.
 func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
 	if len(grant) > 16384 {
 		return nil, errors.New("grant over 16384 bytes")
@@ -63,13 +78,13 @@ func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
 		if l.iss, ok = asStr(c["iss"]); !ok {
 			return nil, fmt.Errorf("link %d: iss", i)
 		}
-		if l.sub, ok = asStr(c["sub"]); !ok || l.sub == "" {
+		if l.sub, ok = asStr(c["sub"]); !ok || !isName(l.sub, 256) {
 			return nil, fmt.Errorf("link %d: sub", i)
 		}
 		if l.aud, ok = asStr(c["aud"]); !ok || l.aud != sp.cfg.Audience {
 			return nil, fmt.Errorf("link %d: aud", i)
 		}
-		if l.jti, ok = asStr(c["jti"]); !ok || l.jti == "" || jtis[l.jti] {
+		if l.jti, ok = asStr(c["jti"]); !ok || !isName(l.jti, 128) || jtis[l.jti] {
 			return nil, fmt.Errorf("link %d: jti", i)
 		}
 		jtis[l.jti] = true
@@ -79,7 +94,7 @@ func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
 		if l.exp, ok = asInt(c["exp"]); !ok {
 			return nil, fmt.Errorf("link %d: exp", i)
 		}
-		if l.exp-l.iat > 3600 || l.exp <= now || l.iat > now+60 || l.exp < l.iat {
+		if l.exp-l.iat > 3600 || l.exp <= now || l.iat > now+60 || l.exp < l.iat || !j.inTime(now) {
 			return nil, fmt.Errorf("link %d: lifetime", i)
 		}
 		if l.depth, ok = asInt(c["depth"]); !ok {
@@ -91,8 +106,13 @@ func (sp *SwapPoint) verifyChain(grant string, now int64) ([]*Link, error) {
 		if l.depth > l.maxDepth {
 			return nil, fmt.Errorf("link %d: depth above max_depth", i)
 		}
+		// kid is a label; any other member of cnf would bind the grant some
+		// other way too (RFC 7800), which nothing here checks.
 		cnf, ok := c["cnf"].(map[string]any)
-		if !ok || len(cnf) != 1 {
+		for m := range cnf {
+			ok = ok && (m == "jwk" || m == "kid")
+		}
+		if !ok {
 			return nil, fmt.Errorf("link %d: cnf", i)
 		}
 		if l.cnf, err = parseJWK(cnf["jwk"]); err != nil {
@@ -405,8 +425,8 @@ func checkProof(in proofInput, leaf *Link, now int64) (string, error) {
 	if !sameHTU(htu, in.htu) {
 		return "", errors.New("htu")
 	}
-	iat, ok := asInt(c["iat"])
-	if !ok || iat > now+60 || iat < now-60 {
+	iat, ok := asNum(c["iat"])
+	if !ok || iat > float64(now+60) || iat < float64(now-60) || !j.inTime(now) {
 		return "", errors.New("proof iat")
 	}
 	jti, ok := asStr(c["jti"])

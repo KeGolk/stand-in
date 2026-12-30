@@ -79,13 +79,13 @@ test('C49 a statement is on the disk before it counts, on a local swap point too
     assert.ok((await go()).forward)
     const synced = gate.receipts._fsync, before = readFileSync(gate.receipts.path, 'utf8')
     gate.receipts._fsync = () => { throw new Error('EIO, a planted disk error') }
-    assert.deepEqual(await send(jws), { status: 503, code: 'audit-failed', type: 'tag:ivanm.dev,2026:stand-in:refusal:audit-failed' })
+    assert.deepEqual(await send(jws), { status: 503, code: 'audit-failed', type: 'tag:ivanm.dev,2026-03:stand-in:refusal:audit-failed' })
     assert.equal(readFileSync(gate.receipts.path, 'utf8'), before, 'the line that did not reach the disk was left in the log')
     assert.ok((await go()).forward, 'a revocation that was not written down counted')
     gate.receipts._fsync = synced
     assert.equal((await send(jws)).status, 200, 'the same statement was refused when the disk was back')
     refused(await go(), 'consumer-proof')
-    assert.deepEqual(await send(jws), { status: 400, code: 'bad-statement', type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-statement' })
+    assert.deepEqual(await send(jws), { status: 400, code: 'bad-statement', type: 'tag:ivanm.dev,2026-03:stand-in:refusal:bad-statement' })
   } finally { server.close() }
 })
 

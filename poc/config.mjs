@@ -2,8 +2,9 @@
 // (standin-gate.mjs) and the MCP binding (mcp.mjs). The config holds test values only, never a real key.
 import { readFileSync } from 'node:fs'
 import { Gate } from './gate.mjs'
+import { strictJSON } from './jose.mjs'
 import { Receipts } from './receipts.mjs'
-import { tokenPost, realDial } from './server.mjs'
+import { tokenPost, realDial, localNames } from './server.mjs'
 
 // Real egress (section 7.7). With no harness upstream the swap point reaches the real hosts with fetch, which checks
 // each certificate for its host against Node's built-in roots and takes no proxy. These variables would add a root,
@@ -13,14 +14,17 @@ export const EGRESS_ENV = ['NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJE
 // A flag on Node's own command line can do the same (--tls-min-v1.0, --tls-keylog, --use-openssl-ca, --openssl-config)
 // or load code before the swap point's (--import, --require), so real egress starts with none at all. The Go swap
 // point's equivalent is its build's GODEBUG defaults.
-export function egressReady(env = process.env, argv = process.execArgv) {
+export function egressReady(env = process.env, argv = process.execArgv, version = process.versions.node) {
   const set = EGRESS_ENV.find(v => Object.hasOwn(env, v))
   if (set) throw new Error(`${set} is set: a swap point that reaches real hosts takes no trust root or TLS setting from its environment (section 7.7)`)
   if (argv.length) throw new Error(`Node was started with ${String(argv[0]).split('=')[0]}: a swap point that reaches real hosts starts with no Node flag (section 7.7)`)
+  // CVE-2026-143945: a crafted JSON text corrupts the memory of the process that holds the values.
+  const [major, minor] = version.split('.').map(Number)
+  if (version.includes('-') || major === 26 && (minor < 15 || version === '26.15.0')) throw new Error(`Node ${version} is a pre-release or has a fault in JSON.parse that can run code (CVE-2026-143945): use Node 22, 24, or 26.15.1 and newer (section 7.7)`)
 }
 
 export function fromConfig(path, env = process.env, argv = process.execArgv) {
-  const cfg = JSON.parse(readFileSync(path, 'utf8'))
+  const cfg = strictJSON(readFileSync(path))
   if (cfg.standin_harness !== 1) throw new Error('not an Stand-in harness config')
   if (!cfg.upstream) egressReady(env, argv)
   let offset = 0   // seconds the harness moved the clock
@@ -37,7 +41,7 @@ export function fromConfig(path, env = process.env, argv = process.execArgv) {
   } : null
 
   // A relay syncs every receipt to disk (section 9). `head`: what the custodian kept of the log, checked at start.
-  const receipts = new Receipts(cfg.receipts.path, { key: cfg.receipts.key_hex ? Buffer.from(cfg.receipts.key_hex, 'hex') : null, head: cfg.receipts.head ?? null, sync: !!cfg.relay })
+  const receipts = Receipts.open(cfg.receipts, { sync: !!cfg.relay })
   // Every origin goes to the harness upstream at `{upstream}/{host}`, token endpoints included.
   const upstream = cfg.upstream?.replace(/\/$/, '')
   const dial = upstream ? origin => `${upstream}/${new URL(origin).host}` : realDial
@@ -46,5 +50,6 @@ export function fromConfig(path, env = process.env, argv = process.execArgv) {
     approver, approverKeys: cfg.approver?.device_keys ?? [], handleTTL: cfg.handle_ttl ?? 0, receipts, clock, post: tokenPost(dial),
     ...(cfg.max_body != null ? { maxBody: cfg.max_body } : {}),
   })
-  return { cfg, gate, receipts, dial, setNow: now => { offset = now - Date.now() / 1000 }, clock }
+  if (cfg.relay && cfg.local_names !== undefined) throw new Error('local_names is for a local swap point')
+  return { cfg, gate, receipts, dial, names: localNames(cfg.local_names), setNow: now => { offset = now - Date.now() / 1000 }, clock }
 }

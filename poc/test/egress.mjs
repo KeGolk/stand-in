@@ -164,7 +164,7 @@ test('E4 a request asking to upgrade the connection is refused with bad-request,
   try {
     for (const extra of ['upgrade: websocket\r\nconnection: upgrade\r\n', 'upgrade: h2c\r\nconnection: upgrade, http2-settings\r\nhttp2-settings: AAMAAABkAAQAAP__\r\n', 'upgrade: websocket\r\n']) {
       const raw = await new Promise((res, rej) => {
-        const c = connect(server.address().port, '127.0.0.1', () => c.write(`GET /api.openai.com/v1/realtime HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${handle('OPENAI_API_KEY')}\r\n${extra}\r\n`))
+        const c = connect(server.address().port, '127.0.0.1', () => c.write(`GET /api.openai.com/v1/realtime HTTP/1.1\r\nhost: 127.0.0.1:${server.address().port}\r\nauthorization: Bearer ${handle('OPENAI_API_KEY')}\r\n${extra}\r\n`))
         let got = ''
         c.on('data', d => { got += d; if (got.includes('\r\n\r\n') && /content-length: (\d+)/i.test(got)) { const m = got.match(/content-length: (\d+)/i); if (got.split('\r\n\r\n')[1].length >= +m[1]) c.end() } })
         c.on('end', () => res(got)); c.on('close', () => res(got)); c.on('error', rej)

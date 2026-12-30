@@ -38,6 +38,8 @@ const pin = p => `sha256:${sha(readFileSync(p))}`
 const isFalse = v => v === 'false' || v === '/usr/bin/false' || v === '/bin/false'
 const bind = (n, commands) => ({ path: P[n], pin: pin(P[n]), ...(commands ? { commands } : {}) })
 const V = Object.fromEntries(['GH_TOKEN', 'GIT_TOKEN', 'PG_PASSWORD', 'MYSQL_PWD', 'SQLITE_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'DEPLOY_KEY'].map(n => [n, plant()]))
+// A value of several lines, such as a certificate's key.
+V.DEPLOY_LINES = [1, 2, 3, 4].map(() => plant()).join('\n')
 const keys = [
   { name: 'GH_TOKEN', value: V.GH_TOKEN, programs: [bind('gh', ['api', 'alias', 'auth', 'codespace'])] },
   { name: 'GIT_TOKEN', value: V.GIT_TOKEN, programs: [bind('git', ['push', 'fetch', 'status', 'clone', 'ls-remote'])] },
@@ -47,6 +49,7 @@ const keys = [
   { name: 'AWS_ACCESS_KEY_ID', value: V.AWS_ACCESS_KEY_ID, programs: [bind('aws', ['s3 ls', 'configure'])] },
   { name: 'AWS_SECRET_ACCESS_KEY', value: V.AWS_SECRET_ACCESS_KEY, programs: [bind('aws', ['s3 ls', 'configure'])] },
   { name: 'DEPLOY_KEY', value: V.DEPLOY_KEY, programs: [bind('deploytool')], env_allow: ['DEPLOY_REGION'] },
+  { name: 'DEPLOY_LINES', value: V.DEPLOY_LINES, programs: [bind('deploytool')] },
 ]
 const config = (o = {}) => {
   const path = join(work.dir, `config-${randomBytes(4).toString('hex')}.json`)
@@ -113,6 +116,13 @@ const CASES = [
     check(r.report.receiptLines === n0 + 1, 'the receipt was not written before the program started')
     const w = await run(['GH_TOKEN'], ['gh', 'api', '/x'], { act: { out: ['ok ', '{NUL:GH_TOKEN}', ' more\n'] } })
     check(w.code === 0 && !leaks(w.out + w.err, [V.GH_TOKEN]) && /\[output withheld/.test(w.err), 'a value the scrub still reads was not withheld')
+    // A value of several lines, as it is, with CR LF as a Windows program or a terminal writes it, and in JSON three deep.
+    for (const [form, marked] of [['PLAIN', true], ['CRLF', true], ['JSON3', false]]) {
+      const m = await run(['DEPLOY_LINES'], ['deploytool', 'x'], { act: { out: [`before {${form}:DEPLOY_LINES} after\n`] } }), one = m.out.replace(/\\+n|[\r\n]/g, '')
+      check(m.report?.env.DEPLOY_LINES === V.DEPLOY_LINES, `the program did not run with a value of several lines: exit ${m.code} ${m.refusal ?? ''}`)
+      check(!V.DEPLOY_LINES.split('\n').some(l => one.includes(l.slice(0, 12))), `a value of several lines, ${form}: a line of it came out`)
+      check(marked ? m.out.includes('before [secret DEPLOY_LINES] after') : /\[output withheld/.test(m.err), `a value of several lines, ${form}: ${marked ? 'not marked where it stands' : 'the output was not withheld'}`)
+    }
   }],
   ['X2', 'a run that is not a listed command is refused and the program never starts; the program\'s own rules hold for listed ones too', async () => {
     await refused(['GH_TOKEN'], ['gh', 'repo', 'delete', 'x/y'], 'command-not-listed', 'gh repo delete')
@@ -298,6 +308,14 @@ const CASES = [
     check(r.report === null && r.code !== 0, `the program ran without a receipt: exit ${r.code}`)
     const k = await run(['DEPLOY_KEY'], ['deploytool', 'up'], { act: { signal: 'SIGTERM' } })
     check(k.code === 143, `a program killed by SIGTERM gave ${k.code}, not 143`)
+  }],
+  ['X11', 'a value typed where a key name or a program goes is not in the receipt or the refusal', async () => {
+    for (const [what, names, argv] of [['as the program', ['DEPLOY_KEY'], [V.DEPLOY_KEY]], ['in a path to a program', ['DEPLOY_KEY'], [`./${V.DEPLOY_KEY}/tool`]], ['as a key name', [V.GH_TOKEN], ['gh', 'api']]]) {
+      const r = await run(names, argv)
+      check(r.code === 77 && r.report === null, `a value typed ${what}: exit ${r.code}`)
+      check(!leaks(JSON.stringify(lines().at(-1)), Object.values(V)), `a value typed ${what} is in the receipt`)
+      check(!leaks(r.err, Object.values(V)), `the refusal repeats a value typed ${what}`)
+    }
   }],
 ]
 

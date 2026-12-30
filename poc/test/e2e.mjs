@@ -70,7 +70,7 @@ test('C15 an unmodified client uses the key through its base URL and never sees 
   const no = await agentSees('/evil.example/x', auth)
   assert.equal(no.r.status, 403)
   assert.equal(no.r.headers.get('sti-refusal'), 'host-not-bound')
-  assert.equal(JSON.parse(no.text).type, 'tag:ivanm.dev,2026:stand-in:refusal:host-not-bound')
+  assert.equal(JSON.parse(no.text).type, 'tag:ivanm.dev,2026-03:stand-in:refusal:host-not-bound')
 
   copyFileSync(receiptsPath, join(work, 'agent', 'receipts.jsonl'))
   const up = readFileSync(join(work, 'upstream', 'log.txt'), 'utf8')

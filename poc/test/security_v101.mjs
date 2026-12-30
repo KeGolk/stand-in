@@ -194,9 +194,9 @@ describe('Stand-in v1.0.1 security hardening', () => {
       await done
       child.kill()
       assert.equal(replies[0].result?.isError, true)
-      assert.equal(replies[0].result?.structuredContent?.type, 'tag:ivanm.dev,2026:stand-in:refusal:bad-request')
+      assert.equal(replies[0].result?.structuredContent?.type, 'tag:ivanm.dev,2026-03:stand-in:refusal:bad-request')
       assert.equal(replies[1].result?.isError, true)
-      assert.equal(replies[1].result?.structuredContent?.type, 'tag:ivanm.dev,2026:stand-in:refusal:site-shape')
+      assert.equal(replies[1].result?.structuredContent?.type, 'tag:ivanm.dev,2026-03:stand-in:refusal:site-shape')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })

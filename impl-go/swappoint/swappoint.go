@@ -33,6 +33,16 @@ type remembered struct {
 	uses  int64
 }
 
+// consumerName is the holder key behind a remote consumer's name: see claim.
+type consumerName struct {
+	holder string // the key's thumbprint
+	root   bool   // the custodian gave the name, in a root grant
+	until  int64
+}
+
+// passLife is the longest an approver's pass can live (section 8.2), in seconds.
+const passLife = 4 * 3600
+
 type SwapPoint struct {
 	cfg        *Config
 	roots      *x509.CertPool // real egress only (section 7.7)
@@ -53,7 +63,8 @@ type SwapPoint struct {
 	approvalJTIs map[string]int64 // jti to exp
 	remember     map[string]*remembered
 	budgets      map[string]*budget
-	pending      map[string]bool // consumer and key with a card waiting
+	pending      map[string]bool // root grant (or local) and key with a card waiting
+	names        map[string]*consumerName
 	decisions    int64
 
 	// Receipts: one append-mode handle, the offset of every line for
@@ -73,7 +84,7 @@ func newSwapPoint(cfg *Config) (*SwapPoint, error) {
 		cfg: cfg, keys: map[string]*Key{}, handles: map[string]*handleRec{}, current: map[string]string{},
 		currentExp: map[string]int64{}, revoked: map[string]bool{}, stmtSeq: map[string]int64{},
 		proofs: newReplayCache(), approvalJTIs: map[string]int64{}, remember: map[string]*remembered{},
-		budgets: map[string]*budget{}, pending: map[string]bool{}, rprev: "start",
+		budgets: map[string]*budget{}, pending: map[string]bool{}, names: map[string]*consumerName{}, rprev: "start",
 	}
 	if cfg.Upstream == "" {
 		roots, err := egressReady()
@@ -260,6 +271,13 @@ func (sp *SwapPoint) renewExpired() {
 // handle routes one request. It returns false when the connection must close.
 func (sp *SwapPoint) handle(req *Request, bw *bufio.Writer) bool {
 	path, _, _ := strings.Cut(req.Target, "?")
+	// Origin-form targets only (RFC 9112 3.2.1): another form names its own
+	// destination, and gets 404 below. A relay's requests each carry a proof for
+	// its public URL, which no web page can make.
+	if !sp.cfg.Relay && strings.HasPrefix(req.Target, "/") && !sp.forItself(req) {
+		writeFull(bw, req, 403, []Header{{"Content-Type", "text/plain"}}, []byte(notOwn))
+		return true
+	}
 	switch {
 	case path == "/.well-known/stand-in":
 		if sp.cfg.Relay {
@@ -272,7 +290,7 @@ func (sp *SwapPoint) handle(req *Request, bw *bufio.Writer) bool {
 			return true
 		}
 		if req.Method != "GET" && req.Method != "HEAD" {
-			writeFull(bw, req, 405, []Header{{"Allow", "GET"}}, nil)
+			writeFull(bw, req, 405, []Header{{"Allow", "GET, HEAD"}}, nil)
 			return true
 		}
 		jsonResp(bw, req, 200, sp.manifest(nil))
@@ -314,7 +332,7 @@ func (sp *SwapPoint) relayManifestProof(req *Request) (map[string]bool, *refusal
 	now := sp.now()
 	links, err := sp.verifyChain(grant, now)
 	if err != nil {
-		debugf("manifest grant: %v", err)
+		sp.debugf("manifest grant: %v", err)
 		return nil, no
 	}
 	audPath := ""
@@ -330,7 +348,7 @@ func (sp *SwapPoint) relayManifestProof(req *Request) (map[string]bool, *refusal
 	leaf := links[len(links)-1]
 	jti, err := checkProof(in, leaf, now)
 	if err != nil {
-		debugf("manifest proof: %v", err)
+		sp.debugf("manifest proof: %v", err)
 		return nil, no
 	}
 	sp.mu.Lock()
@@ -406,7 +424,7 @@ func (sp *SwapPoint) manifest(names map[string]bool) []byte {
 }
 
 func problem(code string, status int, detail string) []byte {
-	return newObj().str("type", "tag:ivanm.dev,2026:stand-in:refusal:"+code).
+	return newObj().str("type", "tag:ivanm.dev,2026-03:stand-in:refusal:"+code).
 		str("title", strings.ReplaceAll(code, "-", " ")).num("status", int64(status)).str("detail", detail).bytes()
 }
 
@@ -638,25 +656,25 @@ type rcpt struct {
 	n                                  int64 // set when written
 }
 
-var dropCRLF = strings.NewReplacer("\r", "", "\n", "")
-
-func (sp *SwapPoint) cleanStr(s string) string {
-	s = dropCRLF.Replace(s)
-	sc := sp.scrub.Load()
-	for i, v := range sc.values {
-		if strings.Contains(s, string(v)) {
-			s = strings.ReplaceAll(s, string(v), "[secret "+sc.names[i]+"]")
-		}
-	}
-	return s
-}
-
+// writeReceipt writes a decision's line. What an agent or a grant wrote is
+// cleaned of values first (section 9), and a host that is no host name is cut
+// only then: a cut before could leave most of one.
 func (sp *SwapPoint) writeReceipt(r *rcpt, code string) error {
+	sc := sp.scrub.Load()
+	method, host, path, consumer := sc.receiptText(r.method), sc.receiptText(r.host), sc.receiptText(r.path), sc.receiptText(r.consumer)
+	// http_request raises a method to upper case, so a value typed there is one
+	// in any case.
+	if len(r.method) > 7 && !sc.nameClean(r.method) {
+		method = receiptWithheld
+	}
+	if len(host) > 255 {
+		host = strings.ToValidUTF8(host[:255], "")
+	}
 	return sp.writeLine(func(o *jobj) {
 		r.n = sp.rn
-		o.str("method", sp.cleanStr(r.method)).str("host", sp.cleanStr(r.host)).str("path", sp.cleanStr(r.path))
-		if r.consumer != "" {
-			o.str("consumer", sp.cleanStr(r.consumer))
+		o.str("method", method).str("host", host).str("path", path)
+		if consumer != "" {
+			o.str("consumer", consumer)
 		}
 		if r.proof != "" {
 			o.str("proof", r.proof)

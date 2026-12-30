@@ -28,16 +28,16 @@ type Values interface {
 }
 
 var (
-	policyMembers   = map[string]bool{"stand_in_policy": true, "audience": true, "public_url": true, "relay": true, "custodian": true, "approver": true, "receipts": true, "handle_ttl": true, "max_body": true, "keys": true, "note": true}
+	policyMembers   = map[string]bool{"stand_in_policy": true, "audience": true, "public_url": true, "relay": true, "local_names": true, "custodian": true, "approver": true, "receipts": true, "handle_ttl": true, "max_body": true, "keys": true, "note": true}
 	receiptsMembers = map[string]bool{"path": true, "head": true}
 )
 
 // ParsePolicy reads a policy ({"stand_in_policy": 1, ...}) and asks v for the
 // values of the keys it names.
 func ParsePolicy(raw []byte, v Values) (*Config, error) {
-	m, err := parseObj(raw)
+	m, err := strictObj(raw)
 	if err != nil {
-		return nil, errors.New("the policy is not a JSON object")
+		return nil, errors.New("the policy is not a JSON object, each member once")
 	}
 	if n, ok := asInt(m["stand_in_policy"]); !ok || n != 1 {
 		return nil, errors.New("not a Stand-in policy (stand_in_policy: 1)")
@@ -95,8 +95,9 @@ func ParsePolicy(raw []byte, v Values) (*Config, error) {
 // harness upstream checks what real egress needs (section 7.7).
 func New(c *Config) (*SwapPoint, error) { return newSwapPoint(c) }
 
-// Serve answers the HTTP binding on ln until ln is closed. Only loopback
-// peers are served unless the config is a relay's.
+// Serve answers the HTTP binding on ln until ln is closed. Unless the
+// config is a relay's, only loopback peers are served, and only what they ask at
+// this swap point's own address (section 7.1; local_names adds names).
 func (sp *SwapPoint) Serve(ln net.Listener) error {
 	for {
 		c, err := ln.Accept()

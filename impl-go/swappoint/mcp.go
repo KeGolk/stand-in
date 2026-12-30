@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const mcpVersion = "2026-07-28"
@@ -20,7 +21,7 @@ const mcpLegacy = "2025-06-18"
 const mcpPrefix = "io.modelcontextprotocol/"
 
 var mcpVersions = []byte(`["` + mcpVersion + `","` + mcpLegacy + `"]`)
-var mcpInfo = []byte(`{"name":"standin-go","version":"1.0.2"}`)
+var mcpInfo = []byte(`{"name":"standin-go","version":"1.0.3"}`)
 var mcpDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 type rpcMsg struct {
@@ -65,6 +66,19 @@ var toolsJSON = []byte(`[` +
 func runMCP(sp *SwapPoint) {
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	var wg sync.WaitGroup
+	// The requests being answered. A client that cancels one or closes the
+	// input no longer waits for it (section 8).
+	var mu sync.Mutex
+	live := map[*mcpLive]bool{}
+	leave := func(all bool, id any) {
+		mu.Lock()
+		defer mu.Unlock()
+		for c := range live {
+			if all || c.id != nil && c.id == id {
+				c.gone.Store(true)
+			}
+		}
+	}
 	for {
 		line, err := in.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
@@ -72,18 +86,52 @@ func runMCP(sp *SwapPoint) {
 			if jerr := json.Unmarshal(line, &m); jerr != nil {
 				rpcError([]byte("null"), -32700, "parse error")
 			} else if len(m.ID) > 0 && string(m.ID) != "null" {
+				c := &mcpLive{id: rpcID(m.ID)}
+				mu.Lock()
+				live[c] = true
+				mu.Unlock()
 				wg.Add(1)
 				go func(m rpcMsg) {
 					defer wg.Done()
-					sp.mcpCall(m)
+					sp.mcpCall(m, c.gone.Load)
+					mu.Lock()
+					delete(live, c)
+					mu.Unlock()
 				}(m)
+			} else if m.Method == "notifications/cancelled" {
+				var p struct {
+					RequestID json.RawMessage `json:"requestId"`
+				}
+				if json.Unmarshal(m.Params, &p) == nil {
+					leave(false, rpcID(p.RequestID))
+				}
 			}
 		}
 		if err != nil {
 			break
 		}
 	}
+	leave(true, nil)
 	wg.Wait()
+}
+
+type mcpLive struct {
+	id   any
+	gone atomic.Bool
+}
+
+// rpcID reads a JSON-RPC id, a string or a number, so that two spellings of
+// one id are equal; nil for anything else.
+func rpcID(raw json.RawMessage) any {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	switch v.(type) {
+	case string, float64:
+		return v
+	}
+	return nil
 }
 
 // Metadata is scoped to one stdio request. Ordinary legacy calls carry no version.
@@ -122,7 +170,7 @@ func (m rpcMsg) modernRequest() (modern, ok bool) {
 	}
 }
 
-func (sp *SwapPoint) mcpCall(m rpcMsg) {
+func (sp *SwapPoint) mcpCall(m rpcMsg, gone func() bool) {
 	modern, ok := m.modernRequest()
 	if !ok {
 		return
@@ -168,7 +216,7 @@ func (sp *SwapPoint) mcpCall(m rpcMsg) {
 			sc := newObj().raw("keys", keyList(sp.keyObjects(nil))).bytes()
 			reply(toolResult(sc, false))
 		case "http_request":
-			sc, isErr := sp.mcpHTTP(p.Arguments)
+			sc, isErr := sp.mcpHTTP(p.Arguments, gone)
 			reply(toolResult(sc, isErr))
 		default:
 			rpcError(m.ID, -32602, "unknown tool")
@@ -195,7 +243,25 @@ func (sp *SwapPoint) currentHandle(name string) string {
 	return sp.current[name]
 }
 
-func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
+func (sp *SwapPoint) mcpHTTP(a map[string]any, gone func() bool) ([]byte, bool) {
+	// What the schema says, and nothing else: a body that is not a string would
+	// otherwise go out as no body at all. A null is a member left out.
+	for n, v := range a {
+		_, isStr := v.(string)
+		_, isObj := v.(map[string]any)
+		switch n {
+		case "key", "url", "method", "body", "reason":
+			if v != nil && !isStr {
+				return mcpProblem("bad-request", 400, n+" must be a string")
+			}
+		case "headers":
+			if v != nil && !isObj {
+				return mcpProblem("bad-request", 400, "headers must be an object of strings")
+			}
+		default:
+			return mcpProblem("bad-request", 400, "http_request takes key, url, method, headers, body and reason")
+		}
+	}
 	name, _ := a["key"].(string)
 	k := sp.keys[name]
 	if k == nil {
@@ -214,7 +280,7 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 	}
 	rest := u[8:]
 	if strings.ContainsRune(rest, '#') {
-		return mcpProblem("path-not-plain", 403, "the url has a fragment")
+		return mcpProblem("bad-host", 400, "the url has a fragment")
 	}
 	cut := strings.IndexAny(rest, "/?")
 	authority, target := rest, ""
@@ -240,7 +306,7 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 		for _, n := range names {
 			v, ok := hm[n].(string)
 			if !ok || !isToken(n) || strings.ContainsAny(v, "\r\n\x00") {
-				return mcpProblem("site-shape", 403, "headers must be an object of strings")
+				return mcpProblem("bad-request", 400, "headers must be an object of strings")
 			}
 			if strings.HasPrefix(strings.ToLower(n), "sti-") {
 				return mcpProblem("site-shape", 403, "STI-* headers are set by the swap point, not the tool")
@@ -285,7 +351,7 @@ func (sp *SwapPoint) mcpHTTP(a map[string]any) ([]byte, bool) {
 		hdrs = append(hdrs, Header{"STI-Reason", encodeURIComponent([]byte(r))})
 	}
 	req := &Request{Method: method, Target: "/" + authority + target, Proto: "HTTP/1.1", Headers: hdrs, Body: body,
-		Peer: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}
+		Peer: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, gone: gone}
 	var buf bytes.Buffer
 	bw := bufio.NewWriter(&buf)
 	sp.route(req, bw)

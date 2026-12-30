@@ -62,15 +62,18 @@ export class Upstream {
     if (rec.host === 'mint.example') {
       // The API a minted token unlocks: 200 with the Authorization it got (reflected, so the scrub must catch the
       // token) for a token this upstream issued and has not seen expire, 401 for anything else. echo-refresh hands
-      // back the refresh token now valid, which the swap point must scrub too.
+      // back the refresh token now valid, which the swap point must scrub too; echo-last the last 16 tokens of the
+      // endpoint, oldest first.
       const t = /^Bearer (\S+)$/.exec(q.headers.authorization ?? '')?.[1]
       const live = t && this.issued.find(x => x.token === t && !x.refresh)
       s.writeHead(live ? 200 : 401, { 'content-type': 'application/json' })
-      return s.end(JSON.stringify(live ? { you: q.headers.authorization, ...(rec.target.startsWith('/echo-refresh') ? { refresh: this.validRefresh.get(live.path) } : {}) } : { message: 'Bad credentials' }))
+      return s.end(JSON.stringify(live ? { you: q.headers.authorization, ...(rec.target.startsWith('/echo-refresh') ? { refresh: this.validRefresh.get(live.path) } : {}), ...(rec.target.startsWith('/echo-last') ? { last: this.issued.filter(x => x.path === live.path).slice(-16).map(x => x.token) } : {}) } : { message: 'Bad credentials' }))
     }
     const cred = ['authorization', 'x-api-key'].map(h => q.headers[h]).find(Boolean) ?? ''
     const path = rec.target.split('?')[0], form = new URLSearchParams(rec.target.split('?')[1] ?? '').get('form')
     if (path.endsWith('/status/401')) { s.writeHead(401, { 'content-type': 'application/json' }); return s.end('{"message":"Bad credentials"}') }
+    // More than the kernels keep for a client that does not read.
+    if (path.endsWith('/large')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end(Buffer.alloc(32 << 20, 'a line of plain text\n')) }
     if (path.endsWith('/redirect')) { s.writeHead(302, { location: `${this.url}/evil.example/stolen?k=${encodeURIComponent(cred)}` }); return s.end() }
     if (path.endsWith('/stream')) {
       // The credential split across chunks that arrive apart, in a long body.
@@ -122,9 +125,20 @@ export class Upstream {
       ]
       // `form` all: one credential of each shape the spec lists (7.5), made here from the pattern, so a shape that
       // one implementation lacks or spells differently shows.
-      if (form === 'all' || form === 'all-stream') this.minted = SHAPES.map(sh => sample(sh))
+      if (form === 'all' || form === 'all-stream') this.minted = SHAPES.flatMap(prefixes).map(sh => sample(sh))
       // `form` longest, longest-stream: the same at each shape's greatest length, the last characters arriving one by one.
       if (form === 'longest' || form === 'longest-stream') this.minted = SHAPES.map(sh => sample(sh, true))
+      // `form` long-stream: the formats issuers have grown (GitHub's app tokens hold a JWT, about 520 characters today and
+      // longer with more claims; GitLab job tokens hold one too), far longer than any tail a stream holds back, in pieces
+      // of 97 bytes.
+      if (form === 'long-stream') this.minted = SHAPES.filter(sh => /,\}$/.test(sh)).flatMap(sh => [sample(sh, 1000), sample(sh, 1900)])
+      // `form` nested, nested-stream: each shape with no greatest length, with a whole credential of every other shape its class
+      // has the characters for inside it. It is one credential: a scrub that marks one shape after the other marks the inner
+      // one first, and the rest of the outer one stays.
+      if (form === 'nested' || form === 'nested-stream') {
+        const open = SHAPES.filter(sh => /,\}$/.test(sh)), all = SHAPES.map(sh => sample(sh))
+        this.minted = open.flatMap(sh => all.map(inner => sample(sh) + inner + sample(sh).slice(-10)).filter(t => new RegExp(`^(?:${sh})$`).test(t)))
+      }
       if (form === 'headers') {
         const t = run(40)
         this.minted = [t]
@@ -134,12 +148,16 @@ export class Upstream {
       if (String(form).startsWith('escaped')) {
         // A credential the upstream writes with a JSON escape inside it, which the agent's JSON parser undoes: PHP's
         // json_encode writes `/` as `\\/` and .NET's encoder writes `+` as `\\u002B` (a Sentry token holds both), and
-        // a reflecting upstream can escape any character, the prefix too. `form` escaped, escaped-stream.
+        // a reflecting upstream can escape any character, the prefix too. `form` escaped, escaped-stream;
+        // escaped-whole-stream: every character of the second; escaped-long-whole-stream: of one of the longest shape
+        // there is, as entities with 29 zeros.
         const t = 'sntrys_' + run(10) + '/' + run(30) + '+' + run(20)
-        const p = 'gh' + 'p_' + run(36)
+        const p = form.includes('long') ? SHAPES.map(sh => sample(sh)).reduce((a, b) => (b.length > a.length ? b : a)) : 'gh' + 'p_' + run(36)
         this.minted = [t, p]
         s.writeHead(200, { 'content-type': 'application/json' })
-        const text = `{"token":"${t.replaceAll('/', '\\/').replaceAll('+', '\\u002B')}","other":"gh\\u0070${p.slice(3)}"}`
+        const whole = form.includes('whole') && [...p].map(c => (form.includes('long') ? `&#x${hx(c, 31)};` : '\\u' + hx(c, 4))).join('')
+        if (whole) this.minted = [p]
+        const text = whole ? `{"pad":"${'x'.repeat(300)}","token":"${whole}","after":"${'x'.repeat(300)}"}` : `{"token":"${t.replaceAll('/', '\\/').replaceAll('+', '\\u002B')}","other":"gh\\u0070${p.slice(3)}"}`
         if (!form.endsWith('stream')) return s.end(text)
         for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
         return s.end()
@@ -160,11 +178,18 @@ export class Upstream {
         for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
         return s.end()
       }
-      if (form === 'pem') {
-        const b = randomBytes(900).toString('base64')
-        this.minted = [b.slice(100, 164)]
-        s.writeHead(200, { 'content-type': 'application/json' })
-        return s.end(JSON.stringify({ private_key: `-----BEGIN ${'PRIVATE'} KEY-----\n${b.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n` }))
+      if (String(form).startsWith('pem')) {
+        // A private key in a JSON answer (`form` pem), and as a file whose end is not the usual one, since a rule that
+        // waits for the end never fires there: pem-bare has no line end after its END line, pem-half stops inside that
+        // line and pem-open before it. Each with -stream for 5-byte pieces. `minted` holds its lines.
+        const lines = randomBytes(900).toString('base64').match(/.{1,64}/g), end = `-----END ${'PRIVATE'} KEY-----`
+        this.minted = lines
+        const key = `-----BEGIN ${'PRIVATE'} KEY-----\n${lines.join('\n')}\n`
+        const text = form.startsWith('pem-bare') ? key + end : form.startsWith('pem-half') ? key + end.slice(0, 12) : form.startsWith('pem-open') ? key : JSON.stringify({ private_key: `${key}${end}\n` })
+        s.writeHead(200, { 'content-type': text[0] === '{' ? 'application/json' : 'text/plain' })
+        if (!form.endsWith('stream')) return s.end(text)
+        for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
+        return s.end()
       }
       s.writeHead(200, { 'content-type': 'application/json' })
       const text = JSON.stringify({ created: this.minted.map((token, i) => ({ id: i, token })) })
@@ -177,7 +202,8 @@ export class Upstream {
         for (const t of this.minted) { const end = text.indexOf(t, at) + t.length; for (let to = end - 8; to <= end; to++) await send(to) }
         return s.end(text.slice(at))
       }
-      for (let i = 0; i < text.length; i += 5) { s.write(text.slice(i, i + 5)); await new Promise(r => setTimeout(r, 1)) }
+      const step = form === 'long-stream' || form === 'nested-stream' ? 97 : 5
+      for (let i = 0; i < text.length; i += step) { s.write(text.slice(i, i + step)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
     if (path.endsWith('/fields')) {
@@ -193,6 +219,61 @@ export class Upstream {
       for (let i = 0; i < text.length; i += 3) { s.write(text.slice(i, i + 3)); await new Promise(r => setTimeout(r, 1)) }
       return s.end()
     }
+    if (path.endsWith('/part')) {
+      // A text an agent could have stored here, to learn from what becomes of it whether a guess is right: `n`
+      // characters of the credential after other text, 60 in all, then `gap` MiB of padding that decodes to nothing (`pad`:
+      // nul, pct, json or ent), then 60 characters more. `rest`: the rest of the credential after the padding, as an
+      // upstream that pads what it reflects would send it. `guesses`: that many times 24 guesses at 8 characters in a row
+      // and the padding after them, every guess `right` or none.
+      const q2 = new URLSearchParams(rec.target.split('?')[1]), n = Number(q2.get('n')), v = cred.split(' ').at(-1), pad = PADS[q2.get('pad')]
+      const run = Buffer.alloc(Math.round(Number(q2.get('gap')) * (1 << 20) / pad.length) * pad.length, pad)
+      s.writeHead(200, { 'content-type': 'application/octet-stream' })
+      if (q2.has('guesses')) {
+        const at = k => (k * 5) % (v.length - 7), guess = k => q2.has('right') ? v.slice(at(k), at(k) + 8) : '-'.repeat(8)
+        for (let i = 0; i < Number(q2.get('guesses')); i++) s.write(Buffer.concat([Buffer.from(Array.from({ length: 24 }, (_, k) => guess(24 * i + k)).join(' ')), run]))
+        return s.end('-'.repeat(60))
+      }
+      s.write(Buffer.concat([Buffer.from((' ' + v.slice(0, n)).padStart(60, '-')), run]))
+      return s.end((q2.has('rest') ? v.slice(n) : '').padEnd(60, '-'))
+    }
+    // A text the case made (`say`), whole or in pieces of `step` that arrive apart.
+    if (path.endsWith('/say')) {
+      const { text, step = Infinity, type = 'text/plain; charset=utf-8' } = this.say, b = Buffer.from(text)
+      s.writeHead(200, { 'content-type': type })
+      for (let i = 0; i < b.length; i += step) { s.write(b.subarray(i, i + step)); if (step < b.length) await new Promise(r => setTimeout(r, 1)) }
+      return s.end()
+    }
+    if (path.endsWith('/lead')) {
+      // The credential right after text the caller chose (`text`), in the body (`form`: plain, or one of EVERY or
+      // REFLECT_FORMS) and in a header, whole or in pieces of `step` that arrive apart.
+      // `part`: not the credential but text an agent could have stored here as a guess at part of it: all but its first
+      // eight characters, its first or its last, or all of it with the first eight wrong or the last one; `wrong`: a guess of that length
+      // with every letter and digit another one.
+      const q2 = new URLSearchParams(rec.target.split('?')[1]), whole = cred.split(' ').at(-1), step = Number(q2.get('step')) || Infinity
+      const right = { first8: whole.slice(8), first: whole.slice(1), last: whole.slice(0, -1), start: 'q'.repeat(8) + whole.slice(8), end: whole.slice(0, -1) + String.fromCharCode(whole.charCodeAt(whole.length - 1) ^ 16) }[q2.get('part')] ?? whole
+      const v = q2.has('wrong') ? right.replace(/[a-z]/gi, c => (/[z]/i.test(c) ? 'a' : String.fromCharCode(c.charCodeAt(0) + 1))).replace(/[0-9]/g, c => (Number(c) + 1) % 10) : right
+      // `X-of-hex`, `X-of-base64`: the credential's hex or base64, with the escapes of X. `events`: as an event stream, in
+      // the second event.
+      const [every, of] = String(form).split('-of-')
+      const said = `you said ${q2.get('text')}${EVERY[every] ? [...(of ? Buffer.from(v).toString(of) : v)].map(EVERY[every]).join('') : form === 'plain' ? v : reflect(v, form)} and that was all.`
+      const event = t => `data: {"text":"${t}"}\n\n`, text = q2.has('events') ? `: hello\n\n${event('first')}${event(said)}${event('more').repeat(20)}` : said + ' '.repeat(400)
+      this.said = { text, header: q2.get('text') + v }
+      s.writeHead(200, { 'content-type': q2.has('events') ? 'text/event-stream' : 'text/plain', 'x-said': this.said.header })
+      for (let i = 0; i < text.length; i += step) { s.write(text.slice(i, i + step)); if (step < text.length) await new Promise(r => setTimeout(r, 1)) }
+      return s.end()
+    }
+    if (path.endsWith('/heard')) {
+      // The credential as a server reads it that takes header bytes for Latin-1, as most do (Node, Python), and says it back
+      // (`form`: one of HEARD), whole or in pieces of `step`. Of a Basic header, what is in it.
+      const q2 = new URLSearchParams(rec.target.split('?')[1]), step = Number(q2.get('step')) || Infinity
+      const heard = cred.startsWith('Basic ') ? Buffer.from(cred.slice(6), 'base64').toString('latin1') : cred
+      const text = Buffer.concat([Buffer.from(HEARD[form](heard)), Buffer.from(` and that was all.${' '.repeat(400)}`)])
+      s.writeHead(200, { 'content-type': 'text/plain', 'x-heard': heard, 'x-heard-one-byte': oneByte(heard).toString('latin1'), 'x-heard-again': utf8Bytes(heard) })
+      for (let i = 0; i < text.length; i += step) { s.write(text.subarray(i, i + step)); if (step < text.length) await new Promise(r => setTimeout(r, 1)) }
+      return s.end()
+    }
+    // 3 MiB of hex digits: a hash list, a dump, a key file of someone else's.
+    if (path.endsWith('/hex')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('0123456789abcdef'.repeat((3 << 20) / 16)) }
     if (path.endsWith('/zeros')) { s.writeHead(200, { 'content-type': 'application/octet-stream' }); return s.end(Buffer.alloc(16 << 20)) }
     if (path.endsWith('/pct-spaces')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('%20'.repeat((8 << 20) / 4)) }
     if (path.endsWith('/pct-zeros')) { s.writeHead(200, { 'content-type': 'text/plain' }); return s.end('%00'.repeat((8 << 20) / 4)) }
@@ -222,8 +303,46 @@ export class Upstream {
   }
 }
 
+// What a server makes of header bytes it read as Latin-1 (`é` is `Ã©` to it): JSON as Node writes it and as Python does, the
+// bytes as Python and Rust show them, and the usual encodings. `1252`: read as Windows-1252, which is what browsers and MySQL
+// call latin1. `right`, `right-upper`: read as UTF-8, and written as JSON in ASCII only, as PHP and .NET do.
+const ascii = t => JSON.stringify(t).replace(/[^\x20-\x7e]/g, c => '\\u' + hx(c, 4)), utf8 = t => Buffer.from(t, 'latin1').toString()
+export const HEARD = {
+  json: t => JSON.stringify({ got: t }), 'json-ascii': ascii, 'json-twice': t => ascii(ascii(t)), 1252: t => new TextDecoder('windows-1252').decode(Buffer.from(t, 'latin1')),
+  percent: encodeURIComponent, base64: t => Buffer.from(t).toString('base64'), hex: t => Buffer.from(t).toString('hex'), entities: t => [...t].map(c => `&#${c.charCodeAt(0)};`).join(''),
+  bytes: t => `b'${t.replace(/[^\x20-\x7e]/g, c => '\\x' + hx(c, 2))}'`, right: t => ascii(utf8(t)), 'right-upper': t => ascii(utf8(t)).replace(/\\u[0-9a-f]{4}/g, m => '\\u' + m.slice(2).toUpperCase()),
+  // A server that reads it right and answers in Windows-1252, which is Latin-1 but for the bytes 80 to 9F, where every
+  // letter has a byte there; and one that answers in UTF-16.
+  'one-byte': t => oneByte(t), 'one-byte-percent': t => oneByte(t).toString('latin1').replace(/[^A-Za-z0-9._~-]/g, c => '%' + hx(c, 2).toUpperCase()), 'one-byte-base64': t => oneByte(t).toString('base64'), 'one-byte-hex': t => oneByte(t).toString('hex'),
+  // PHP's htmlentities, on what it took for Latin-1 and on what it read right.
+  named: t => named(t), 'named-right': t => named(utf8(t)),
+  utf16: t => Buffer.from(utf8(t), 'utf16le'), 'utf16-be': t => Buffer.from(utf8(t), 'utf16le').swap16(),
+}
+// A header a server wrote in UTF-8 of what it had read as Latin-1.
+const utf8Bytes = t => Buffer.from(t).toString('latin1')
+const NAMES = { é: 'eacute', É: 'Eacute', '€': 'euro', Ã: 'Atilde', '©': 'copy', â: 'acirc', '¬': 'not', Ä: 'Auml', ð: 'eth', Â: 'Acirc', '½': 'frac12' }
+const named = t => [...t].map(c => (NAMES[c] ? `&${NAMES[c]};` : c)).join('')
+const TO_1252 = new Map(Array.from({ length: 256 }, (_, i) => [new TextDecoder('windows-1252').decode(Buffer.from([i])), i]))
+const oneByte = t => { const all = [...utf8(t)]; return all.every(c => TO_1252.has(c)) ? Buffer.from(all.map(c => TO_1252.get(c))) : Buffer.from(all.join('')) }
 // How a careless or hostile API might hand the credential back.
 export const REFLECT_FORMS = ['header', 'plain', 'json', 'php-json', 'base64-0', 'base64-1', 'base64-2', 'hex', 'html-entities', 'htmlspecialchars', 'utf16le', 'half-entities', 'half-unicode', 'half-percent', 'double-json', 'padded-entities', 'nul-runs', 'named-entities']
+const hx = (c, n) => c.charCodeAt(0).toString(16).padStart(n, '0')
+// A value written a character at a time: as a program that escapes everything writes it, a template engine (only `/` and
+// `=`), one that leaves a backslash as it is, and one whose output is escaped again (an entity with 28 zeros, every
+// character of it percent-encoded).
+const LATE = all => all.length - 9
+const EVERY = {
+  'every-percent': c => '%' + hx(c, 2), 'every-unicode': c => '\\u' + hx(c, 4), 'some-entities': c => ({ '/': '&#x2F;', '=': '&#x3D;' })[c] ?? c,
+  'every-but-backslash': c => (c === '\\' ? c : '\\x' + hx(c, 2)), 'twice-escaped': c => [...`&#x${hx(c, 30)};`].map(x => '%' + hx(x, 2)).join(''),
+  // One character of it only, late in the value; and UTF-16 whose last character has no NUL after it: high byte first, at
+  // the end of the text.
+  'one-percent': (c, i, all) => (i === LATE(all) ? '%' + hx(c, 2) : c), 'one-unicode': (c, i, all) => (i === LATE(all) ? '\\u' + hx(c, 4) : c), 'one-nul': (c, i, all) => (i === LATE(all) ? c + '\0' : c),
+  'utf16-open': (c, i, all) => (i < all.length - 1 ? c + '\0' : c),
+  // A backslash before every letter that starts no other escape with it: `\n` is the letter here.
+  'every-backslash': c => (/[a-z]/i.test(c) && !/[ux]/i.test(c) ? '\\' + c : c)
+}
+// Text the decoded view (7.5) reads as nothing.
+const PADS = { nul: '\0', pct: '%00', json: '\\u0000', ent: '&#0;' }
 const padded = (v, d) => [...v].map(c => `&#${String(c.codePointAt(0)).padStart(d, '0')};`).join('')
 // A random string a credential shape (7.5) matches, of its shortest length or its longest: literals as they are, any
 // word of a group (the longest one), a class's characters at random. Only the pattern syntax SHAPES uses.
@@ -237,12 +356,22 @@ export function sample(pattern, longest = false) {
     else if (pattern.startsWith('(?:', i)) { const e = pattern.indexOf(')', i); const words = pattern.slice(i + 3, e).split('|'); atom = [longest ? words.reduce((a, b) => b.length > a.length ? b : a) : pick(words)]; i = e + 1 }
     else if (pattern[i] === '[') { const e = pattern.indexOf(']', i + 1); atom = klass(pattern.slice(i + 1, e)); i = e + 1 }
     else { atom = [pattern[i]]; i++ }
-    const q = pattern.slice(i).match(/^\{(\d+)(?:,(\d+))?\}/)
-    const n = q ? Number((longest && q[2]) || q[1]) : 1
+    // A run with no end to it (`{36,}`) is `longest` characters when a number is given, else 600.
+    const q = pattern.slice(i).match(/^\{(\d+)(,(\d*))?\}/)
+    const n = q ? Number(longest && q[2] ? q[3] || (longest === true ? 600 : longest) : q[1]) : 1
     if (q) i += q[0].length
     for (let k = 0; k < n; k++) out += pick(atom)
   }
+  if (!new RegExp(`^(?:${pattern})$`).test(out)) throw new Error(`the sample made for ${pattern} is not one: sample() does not know its syntax`)
   return out
+}
+// The same shape once for each way its prefix can be spelt: every word of a group, every character of a class that
+// stands for one (`gh[su]_`). A shape whose prefixes were picked at random would be tested in part on each run.
+export function prefixes(pattern) {
+  const m = /\(\?:([^)]*)\)|\[([^\]]*)\](?!\{)/.exec(pattern)
+  if (!m) return [pattern]
+  const all = m[1] !== undefined ? m[1].split('|') : [...m[2]]
+  return all.flatMap(x => prefixes(pattern.slice(0, m.index) + x + pattern.slice(m.index + m[0].length)))
 }
 
 const HE_NAMES = { _: 'lowbar', '.': 'period', ',': 'comma', '@': 'commat', '!': 'excl', '?': 'quest', $: 'dollar', '(': 'lpar', ')': 'rpar', '[': 'lsqb', ']': 'rsqb', '{': 'lcub', '}': 'rcub', '*': 'ast', ';': 'semi', '^': 'Hat', '`': 'grave', '|': 'vert', '%': 'percnt', '/': 'sol', ':': 'colon', '=': 'equals', '+': 'plus', '#': 'num' }
@@ -347,16 +476,18 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exi
 // a 0600 file that the leak check reads too; the IUT may log, but never a value.
 export async function launch(command, config, work) {
   const path = join(work, `config-${randomBytes(4).toString('hex')}.json`)
-  writeFileSync(path, JSON.stringify(config), { mode: 0o600 })
+  writeFileSync(path, typeof config === 'string' ? config : JSON.stringify(config), { mode: 0o600 })
   const logPath = path.replace(/\.json$/, '.log')
   const child = spawn(command[0], command.slice(1).map(a => a.replaceAll('{config}', path)), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' }, detached: process.platform !== 'win32', windowsHide: true })
   const kill = track(child)
   let log = ''
   const done = new Promise((resolve, reject) => {
-    const t = setTimeout(() => { kill(); reject(new Error('the IUT did not print "listening URL" within 15 s')) }, 15000)
+    // What a program that does not start says is kept like the rest, for the leak check and for a case to read.
+    const failed = why => { writeFileSync(logPath, log, { mode: 0o600 }); reject(Object.assign(new Error(why), { log })) }
+    const t = setTimeout(() => { kill(); failed('the IUT did not print "listening URL" within 15 s') }, 15000)
     child.stdout.on('data', d => { log += d; const m = log.match(/listening (http:\/\/127\.0\.0\.1:\d+)/); if (m) { clearTimeout(t); resolve(m[1]) } })
     child.stderr.on('data', d => { log += d })
-    child.on('exit', code => { clearTimeout(t); reject(new Error(`the IUT exited with ${code}`)) })
+    child.on('close', code => { clearTimeout(t); failed(`the IUT exited with ${code}`) })
   })
   const url = await done
   return { url, stop: () => { kill(); writeFileSync(logPath, log, { mode: 0o600 }) }, child }
@@ -364,16 +495,17 @@ export async function launch(command, config, work) {
 
 // A request with exactly the bytes given, for request targets fetch would clean up. Returns the status, or 0 if the
 // IUT closed the connection.
-export function raw(base, requestLine, headers = [], body = '') {
+// `host`: another Host than the address connected to; null sends none.
+export function raw(base, requestLine, headers = [], body = '', host = new URL(base).host) {
   const { hostname, port } = new URL(base)
   return new Promise(resolve => {
     const sock = connect(Number(port), hostname)
-    let data = Buffer.alloc(0)
+    let data = Buffer.alloc(0), late = false
     sock.on('data', d => { data = Buffer.concat([data, d]) })
-    sock.on('error', () => resolve({ status: 0, text: '' }))
-    sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t }) })
-    sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\nHost: ${hostname}:${port}\r\n${headers.map(h => h + '\r\n').join('')}${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}Connection: close\r\n\r\n${body}`)]))
-    setTimeout(() => sock.destroy(), 5000)
+    sock.on('error', () => {})   // `close` follows, with what came before a reset
+    sock.on('close', () => { const t = data.toString('latin1'); resolve({ status: Number(t.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0), refusal: t.match(/\r\nsti-refusal: *([a-z-]+)/i)?.[1], text: t, late }) })
+    sock.write(Buffer.concat([Buffer.from(requestLine, 'utf8'), Buffer.from(`\r\n${host === null ? '' : `Host: ${host}\r\n`}${headers.map(h => h + '\r\n').join('')}${body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : ''}Connection: close\r\n\r\n${body}`)]))
+    setTimeout(() => { late = true; sock.destroy() }, 5000)
   })
 }
 
@@ -382,12 +514,14 @@ export function raw(base, requestLine, headers = [], body = '') {
 // entities of any length, \u, \x and percent escapes, NULs, undone three times over. An encoding the reference
 // misses is then not missed by the judge too.
 export function leaks(text, values) {
-  const t = String(text)
-  const mine = judgeDecode(t)
+  const t = String(text), view = decodedView(t)
+  const mine = judgeViews(t)
   // Also in lowercase: header names arrive lowercased, and a lowercased value is most of it (all of a hex one).
   const low = mine.toLowerCase()
-  return values.some(v => forms(v).some(f => t.includes(f)) || decodedView(t).includes(v) || mine.includes(v) || low.includes(v.toLowerCase()))
+  return values.some(v => formsOf(v).some(f => t.includes(f)) || view.includes(v) || mine.includes(v) || low.includes(v.toLowerCase()))
 }
+const known = new Map()
+const formsOf = v => { let f = known.get(v); if (!f) known.set(v, f = forms(v)); return f }
 // The body of a raw response, chunked or not, as far as it got: a cut stream keeps what arrived before the cut.
 export function rawBody(text) {
   const end = text.indexOf('\r\n\r\n')
@@ -403,24 +537,27 @@ export function rawBody(text) {
   }
 }
 
-// The longest run of `v` the judge's decoded view of `text` holds: a cut stream may have let part of a value out.
+// The longest run of `v` the judge reads in `text`: a cut stream may have let part of a value out.
 export function longestRun(text, v) {
-  const t = judgeDecode(String(text))
+  const t = judgeViews(String(text))
   let best = 0
-  for (let n = 1; n <= v.length; n++) { let hit = false; for (let j = 0; j + n <= v.length && !hit; j++) hit = t.includes(v.slice(j, j + n)); if (!hit) break; best = n }
+  for (let j = 0; j < v.length; j++) while (j + best < v.length && t.includes(v.slice(j, j + best + 1))) best++
   return best
 }
 // Every HTML named reference that stands for one ASCII character (WHATWG's list), in the judge's own table.
 const JUDGE_NAMED = { Tab: '\t', NewLine: '\n', excl: '!', quot: '"', QUOT: '"', num: '#', dollar: '$', percnt: '%', amp: '&', AMP: '&', apos: "'", lpar: '(', rpar: ')', ast: '*', midast: '*', plus: '+', comma: ',', period: '.', sol: '/', colon: ':', semi: ';', lt: '<', LT: '<', equals: '=', gt: '>', GT: '>', quest: '?', commat: '@', lsqb: '[', lbrack: '[', bsol: '\\', rsqb: ']', rbrack: ']', Hat: '^', lowbar: '_', UnderBar: '_', grave: '`', DiacriticalGrave: '`', lcub: '{', lbrace: '{', verbar: '|', vert: '|', VerticalLine: '|', rcub: '}', rbrace: '}' }
-function judgeDecode(t) {
+// Every text on the way counts, not only the last: `&#x` right before a value of hex digits reads on into it, so a value
+// that is whole after one step is gone after the next (16.15).
+function judgeViews(t) {
   const ch = n => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '')
-  for (let i = 0; i < 3; i++) {
-    t = t.replace(/\0/g, '').replace(/&#[xX]([0-9a-fA-F]+);?/g, (_, h) => ch(parseInt(h, 16))).replace(/&#([0-9]+);?/g, (_, d) => ch(parseInt(d, 10)))
-      .replace(/&([A-Za-z]+);/g, (m, n) => JUDGE_NAMED[n] ?? JUDGE_NAMED[n.toLowerCase()] ?? m)
-      .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => ch(parseInt(h, 16))).replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => ch(parseInt(h, 16))).replace(/\\(.)/g, '$1')
-      .replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
-  }
-  return t
+  const nuls = t => t.replaceAll('\0', '')
+  const steps = [nuls, t => t.replace(/&#[xX]([0-9a-fA-F]+);?/g, (_, h) => ch(parseInt(h, 16))), t => t.replace(/&#([0-9]+);?/g, (_, d) => ch(parseInt(d, 10))),
+    t => t.replace(/&([A-Za-z]+);/g, (m, n) => JUDGE_NAMED[n] ?? JUDGE_NAMED[n.toLowerCase()] ?? m),
+    t => t.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => ch(parseInt(h, 16))), t => t.replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => ch(parseInt(h, 16))), t => t.replace(/\\(.)/g, '$1'),
+    t => t.replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))]
+  const views = [t = nuls(t)]
+  for (let i = 0; i < 3; i++) for (const step of steps) { const u = step(t); if (u !== t) views.push(t = u) }
+  return views.join('\n\n')
 }
 
 export function scratch() {

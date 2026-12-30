@@ -8,7 +8,7 @@ import { issue, derive, verifyChain, allows, under } from '../grant.mjs'
 import { prove } from '../dpop.mjs'
 import { newKey, unb64u } from '../jose.mjs'
 import { mint } from '../handle.mjs'
-import { scrub, forms } from '../scrub.mjs'
+import { scrub, forms, Scrubber, StreamScrub, WITHHELD } from '../scrub.mjs'
 import { plainPath, normalizeHost } from '../gate.mjs'
 
 const SEED = Number(process.env.STI_SEED ?? 20261028)
@@ -153,4 +153,101 @@ test(`P4 the scrub removes every known form of random values in random surroundi
     const out = scrub(`x${enc}y`, [{ name: 'K', value: v }])
     truthy(!forms(v).some(f => out.includes(f)), `seed ${SEED} value ${i}: a form survived`)
   }
+})
+
+// A reader that shares nothing with the scrub: it takes a text from one place on, and each character there is what stands
+// there, an escape, or an escape whose own characters are escapes.
+function readable(text, value) {
+  text = text.replaceAll('\0', '')
+  const raw = p => (p < text.length ? [text[p], p + 1] : null), hex = c => (c && /^[0-9a-fA-F]$/.test(c[0]) ? c[0] : null)
+  const NAMES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", sol: '/', equals: '=', percnt: '%', bsol: '\\', plus: '+', num: '#', semi: ';' }
+  // The escape that starts at `p`, when `get` reads one character of it.
+  const escape = (get, p) => {
+    const head = get(p), next = head && get(head[1])
+    if (!next) return null
+    const digits = (from, n) => { let s = '', at = from; while (s.length < n) { const c = get(at); if (!hex(c)) return null; s += c[0]; at = c[1] } return [String.fromCodePoint(parseInt(s, 16)), at] }
+    if (head[0] === '%') return digits(head[1], 2)
+    if (head[0] === '\\') return (next[0] === 'u' ? digits(next[1], 4) : next[0] === 'x' ? digits(next[1], 2) : null) ?? (next[0] === '0' ? ['', next[1]] : next)
+    if (head[0] !== '&') return null
+    let at = next, s = ''
+    if (at[0] === '#') {
+      at = get(at[1])
+      const base = at && /x/i.test(at[0]) ? 16 : 10
+      if (base === 16) at = get(at[1])
+      let end = at?.[1]
+      for (; at && (base === 16 ? hex(at) : /\d/.test(at[0])); at = get(at[1])) { s += at[0]; end = at[1] }
+      const n = parseInt(s, base)
+      return s && n < 0x110000 ? [n ? String.fromCodePoint(n) : '', at?.[0] === ';' ? at[1] : end] : null
+    }
+    for (; at && /[a-z]/i.test(at[0]) && s.length < 9; at = get(at[1])) s += at[0]
+    return at?.[0] === ';' && NAMES[s.toLowerCase()] ? [NAMES[s.toLowerCase()], at[1]] : null
+  }
+  const once = p => escape(raw, p) ?? raw(p)
+  const seen = new Set, todo = Array.from({ length: text.length }, (_, p) => [p, 0])
+  while (todo.length) {
+    const [p, i] = todo.pop()
+    if (seen.has(`${p} ${i}`)) continue
+    seen.add(`${p} ${i}`)
+    for (const c of [raw(p), escape(raw, p), escape(once, p)]) {
+      if (!c) continue
+      if (!c[0] || c[0] === '\0') { if (i) todo.push([c[1], i]) } else if (value[i] === c[0]) { if (i + 1 === value.length) return true; todo.push([c[1], i + 1]) }
+    }
+  }
+  return false
+}
+
+const stream = (s, text, step) => {
+  const st = new StreamScrub(s)
+  let out = ''
+  try {
+    for (let at = 0; at < text.length; at += step) for (const x of st.pieces(text.slice(at, at + step))) out += x
+    for (const x of st.rest()) out += x
+  } catch { return { out, cut: true } }
+  return { out, cut: false }
+}
+
+test(`P5 no value goes out in escapes, whatever stands before it, and a guess at a part of one is never answered (seed ${SEED}, 4000 texts)`, () => {
+  const r = rng(SEED + 4), HEX = '0123456789abcdef', WORD = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789-_', ODD = WORD.slice(0, 60) + '&\\%<>"\'/+=;#&\\%'
+  const some = (from, n) => Array.from({ length: n }, () => r.pick([...from])).join('')
+  const code = c => c.charCodeAt(0), h = (c, n) => code(c).toString(16).padStart(n, '0'), special = c => /[^A-Za-z0-9]/.test(c)
+  const values = { hex: () => some(HEX, 32), word: () => some(WORD, 24 + r.int(20)), zeros: () => '0'.repeat(1 + r.int(12)) + some(HEX, 20 + r.int(12)), odd: () => some(ODD, 18 + r.int(30)), short: () => some(r.pick([HEX, WORD]), 8 + r.int(10)), 'short odd': () => some(ODD, 8 + r.int(10)) }
+  const ways = [c => '%' + h(c, 2), c => '%' + h(c, 2).toUpperCase(), c => '\\u' + h(c, 4), c => '\\x' + h(c, 2), c => `&#x${h(c, 2)};`, c => `&#X${h(c, 2 + r.int(20))};`, c => `&#${code(c)};`, c => `&#${String(code(c)).padStart(3 + r.int(20), '0')};`]
+  const each = (s, f) => [...s].map(f).join('')
+  // Encoders as programs have them: every character or the special ones one way, JSON and HTML as libraries write them.
+  const encoders = {
+    all: s => { const w = r.pick(ways); return each(s, w) },
+    'special ones': s => { const w = r.pick(ways); return each(s, c => (special(c) ? w(c) : c)) },
+    JSON: s => JSON.stringify(s).slice(1, -1), 'JSON for HTML': s => each(JSON.stringify(s).slice(1, -1), c => ('<>&'.includes(c) ? '\\u' + h(c, 4) : c)),
+    HTML: s => each(s, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c),
+    'every other': s => { const w = r.pick(ways); let i = 0; return each(s, c => (i++ % 2 || special(c) ? w(c) : c)) },
+    NULs: s => each(s, c => c + '\0'.repeat(1 + r.int(3))),
+  }
+  const names = Object.keys(encoders), missed = {}, taken = {}
+  let found = 0, passed = 0
+  for (let i = 0; i < 4000; i++) {
+    const kind = r.pick(Object.keys(values)), v = values[kind](), one = r.pick(names), two = r.chance(0.5) ? r.pick(names) : null
+    const lead = r.pick(['', 'x ', some('\\%&#xu0123abc;', r.int(8)), r.pick(['%', '%4', '\\', '\\\\\\', '\\u', '\\u00', '&#x', '&#', '&', '&am', '%5Cu', '&amp;#x', '%25'])]), after = r.pick(['', ' y', some('\\%&#xu0123abc;', r.int(8))])
+    const write = s => { const e = encoders[one](s); return lead + (two ? encoders[two](e) : e) + after }
+    const s = new Scrubber([{ name: 'K', value: v }]), text = write(v), out = s.scrub(text)
+    const how = `${kind}, ${one}${two ? ` in ${two}` : ''}`
+    if (out === WITHHELD) found++
+    else if (readable(out, v)) missed[how] = (missed[how] ?? 0) + 1
+    // The same in a stream, in pieces: what went out before a cut may not hold a part of it either.
+    const sent = stream(s, text, 1 + r.int(40))
+    if (readable(sent.out, v.slice(0, 8)) && (!sent.cut || !readable(v.slice(0, 8), v))) missed[`stream: ${how}`] = (missed[`stream: ${how}`] ?? 0) + 1
+    // A guess that is right but for one character, or for its start or end, is no value: nothing may happen to it, or a
+    // caller would learn which part was right.
+    const at = r.int(v.length), other = v[at] === 'g' ? 'h' : 'g', near = r.pick([v.slice(0, at) + other + v.slice(at + 1), v.slice(8), v.slice(1), v.slice(0, -1), 'g'.repeat(8) + v.slice(8)]), t = write(near)
+    // Backslashes do not count, since JSON in JSON adds them, nor does the letter that makes one a line end or a NUL (7.5): a
+    // text that has all the rest of the value in a row has the whole of it.
+    const rest = [/\\+[nrt0]?/g, /\\+/g]
+    if (readable(t, v) || rest.some(e => readable(t, v.replace(e, '')) || [near, lead + near + after, t].some(x => x.replace(e, '').includes(v.replace(e, ''))))) continue
+    const o = stream(s, t, 1 + r.int(40))
+    // What has arrived is read as it stands: `\u` alone is a `u`, whatever comes after it.
+    if (o.cut && Array.from(t, (_, i) => t.slice(0, i)).some(x => readable(x, v))) continue
+    if (s.scrub(t) !== t || o.cut || o.out !== t) taken[how] = (taken[how] ?? 0) + 1
+    else passed++
+  }
+  assert.deepEqual([missed, taken], [{}, {}], `seed ${SEED}`)
+  truthy(found > 1000 && passed > 3000, `seed ${SEED}: ${found} withheld, ${passed} near ones passed`)
 })

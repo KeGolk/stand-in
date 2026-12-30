@@ -545,3 +545,72 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   approval was taken. A statement is the compact JWS and nothing else; it used to be taken inside a JSON object too, and with
   `exp` and `jti` claims.
 - A device list clears the remembered approvals.
+
+## Daily review, 2026-12-22, after 1.0.2 (SPEC 8)
+
+- `changed` first asks `Request.gone` whether the client still waits. Over HTTP that is `hungUp`: it peeks at the
+  connection for 20 ms, so an end of input or a reset shows, and a next request that came early stays in the buffer.
+  It looks past what is buffered: the first version stopped at the first byte there, so a client that sent its next
+  request and left counted as waiting (C50 and `TestHungUp` failed first). More than the buffer holds counts as gone.
+  Over MCP a request is marked by `notifications/cancelled` with its id, or by the end of the input. C50 and M9 failed
+  first: the approved write went out.
+- `feed` waits for half a window once the window is larger than twice what plain text leaves (`8*need`, 4 KB at least)
+  instead of 64 KB. 64 KB of `%00` or `&#0;` in 64-byte pieces was looked at once per piece, 1,024 times, each time with the
+  whole window: 122 to 980 ms, now 2 to 10. A look still comes before anything goes out.
+  `TestStreamLooksAtEmptyTextSeldom` failed first.
+
+## Review of the text, 2026-12-22, evening (SPEC 16.15)
+
+What changed here, each with a case or a unit test that failed first on the program before it, unless it says otherwise:
+
+- `forItself` in `httpserver.go` (7.1): `Host`, `Origin` and `Sec-Fetch-Site` of every request to a local swap point, before
+  any route. `Config.LocalNames` adds names. C57 and `TestLocalNames`.
+- The shapes with no greatest length: `feed` drops what goes on with one as it comes, by the bytes its last class takes, and `shapeMax` is
+  taken from the bounded ones, never under 259. C32.
+- Minted tokens and refresh tokens are kept in two lists of eight. C52.
+- Receipts: what an agent or a grant wrote goes through the scrubber (`receiptText`), a host no key is bound to and a method
+  in any letter case (C51, M10). The run binding cleans names and the program (X11).
+- A remembered read is tied to `headersHash` and the holder's thumbprint; `claim` gives a consumer's name to one holder
+  key; the card's place is counted by the root link. C53, C54, C58.
+- `agentSays` drops U+061C and the tag characters, and an empty reason is none.
+- A site with only `template` or `prefix` starts, with the defaults of 5.2 for the rest. Only this program refused it. C59.
+- `http_request` with a fragment is `bad-host`; it was `path-not-plain`. M10.
+- The S3 family in `sigv4.go`: `s3-outposts`, `s3-object-lambda` and `s3express` as `s3`. C37.
+- `isPublicIP`: 2000::/3 only, without 2001::/23, 2002::/16, 2001:db8::/32 and 3fff::/20, and not 192.88.99.0/24.
+
+## Ways past the response scrub, 2026-12-23 (SPEC 7.5, 16.15)
+
+In every 1.0.x, each with a case or a unit test that failed first here. The tests are in `cut_test.go` unless named:
+
+- The stream was cut with a full tail only when eight characters of a value stood in it. Now a tail of 1 MiB that still decodes
+  to too little is a cut whatever it says (`hold`, `release`). Runs of 16 or more raw NULs are held as 16 and a count, so a file
+  with a gigabyte of them passes. C62.
+- `next` finds the forms first. A shape ends where a form starts, and one that is still open when its start goes out drops what
+  follows only up to the next form. Where another key's form starts inside a form and ends after it, the text is withheld. C63.
+- `inside` looks for a value, its base64 and its hex from every place in an escape on, whole or not at all: a hash of the first
+  eight characters for each place, then one for each length. An escape of plain characters is gone over once, from its end, however
+  long it is, and `within` finds a value that stands in it whole. `speller` reads a value that holds `%`, `&` or `\` itself in every
+  way at every character, with one bit for each of its characters. C64, C65.
+- The tail and the window hold 44 characters more than the longest value reads, the most an escape has. C64.
+- They also hold the longest credential shape (`shapeRead`, 74 characters). With shorter keys the start of an escaped credential
+  went out before the cut. C32, `TestEscapedHexInPieces`.
+- An escape at the very end of the held text that may still go on is not read yet, so a value whose last `;` is on its way is
+  marked and not cut. `FuzzScrub` found it, in the reference.
+- `formAt` and `valueIndex` skip by a hash of eight bytes in a bit set, with a random multiplier in each process. The first byte
+  alone told by time whether it was right: 4.8 ms for 1 MiB of it. Eight at once are 1.4 ms now and seven nothing.
+- `innerScrubber`: of a value with another key's value in it, what the mark of the inner one leaves is looked for too, and the same
+  for its base64 and hex. `FuzzScrub` found that the inner mark hid the outer value (seed `value-in-value`). C66.
+- `spellings`: a value with a character past ASCII is looked for as a server writes it that read its UTF-8 bytes as Latin-1 or as
+  Windows-1252, and as the bytes it has in those two. `formsOf` leaves out what writes a character by its number where the value
+  is no UTF-8. `escapeAt` reads a surrogate pair as one character, and `decodeEntity` the names of
+  HTML 4 past ASCII. C67, `TestValuePastASCII`; `FuzzScrub` has such values too.
+- `flatView`: a text without CR, LF, TAB and backslashes, and without the letters that make a line end or a tab of a backslash. Every
+  value (`flatVals`) and its base64 and hex are looked for there, so JSON inside JSON hides nothing however deep it is. `flatFirst`
+  leaves the backslashes out before the two rounds, for JSON in JSON in HTML, and `flatValues` lists what a value with `%`, `&` or
+  `\` looks like after each round. `inside` goes on in the flat view, from the letters it leaves out as well, and gives back the
+  text with `\n` and the like read as letters. `characters` counts what the flat view reads, for `hold` and `tail`. `stripCRLF` is
+  gone: the flat view does its work. C68, X1, M5, `TestFlatView`.
+- `spellings` has a value with a line end once with LF and once with CR LF. C68, X1.
+- `formsOf` lists a value written by two JSON writers of which only the inner one escapes `/`, as the reference does.
+- `FuzzScrub` gives the same bytes in the same pieces to both programs and compares what goes out; it is in `check.sh`.
+- Escaped text costs three to four times as much as before (SPEC 15), text without escapes the same.

@@ -515,9 +515,9 @@ func loadRunConfig(path string) (*Config, map[string]*runKey, error) {
 	if err != nil {
 		return nil, nil, errors.New("cannot read the config file")
 	}
-	m, err := parseObj(raw)
+	m, err := strictObj(raw)
 	if err != nil {
-		return nil, nil, errors.New("the config is not a JSON object")
+		return nil, nil, errors.New("the config is not one JSON object with each member once")
 	}
 	c := &Config{}
 	if err := parseReceipts(m, c); err != nil {
@@ -963,9 +963,20 @@ func runMain(cfgPath string, names, argv []string, stdout, stderr io.Writer) int
 	if len(argv) > 0 {
 		typed = argv[0]
 	}
+	// What was typed is cleaned as in every receipt (section 9): a value typed
+	// where a name or a program goes is not written.
+	all := make([]*Key, 0, len(keys))
+	for _, k := range keys {
+		all = append(all, &Key{Name: k.name, value: k.value})
+	}
+	clean := newScrubber(all)
+	said := make([]string, len(names))
+	for i, n := range names {
+		said[i] = clean.receiptText(n)
+	}
 	err = sp.writeLine(func(o *jobj) {
 		if ref != nil {
-			o.str("decision", "refuse").str("code", ref.code).raw("names", strArrayJSON(names)).str("program", dropCRLF.Replace(typed))
+			o.str("decision", "refuse").str("code", ref.code).raw("names", strArrayJSON(said)).str("program", clean.receiptText(typed))
 		} else {
 			o.str("decision", "run").raw("names", strArrayJSON(names)).str("program", plan.program).str("argv_sha256", argvDigest(argv[1:])).str("exposure", "E2")
 		}
@@ -975,7 +986,7 @@ func runMain(cfgPath string, names, argv []string, stdout, stderr io.Writer) int
 		return 77
 	}
 	if ref != nil {
-		fmt.Fprintf(stderr, "stand-in: refused %s: %s\n", ref.code, ref.detail)
+		fmt.Fprintf(stderr, "stand-in: refused %s: %s\n", ref.code, clean.receiptText(ref.detail))
 		return 77
 	}
 	var ks []*Key
@@ -1004,14 +1015,10 @@ func runMain(cfgPath string, names, argv []string, stdout, stderr io.Writer) int
 			n, rerr := r.Read(buf)
 			final := rerr != nil
 			if !cut {
-				chunk, c := st.feed(buf[:n], final)
-				if c {
-					cut = true
+				if cut = st.feedTo(buf[:n], final, func(b []byte) { w.Write(b) }); cut {
 					mu.Lock()
 					withheld = true
 					mu.Unlock()
-				} else if len(chunk) > 0 {
-					w.Write(chunk)
 				}
 			}
 			if final {

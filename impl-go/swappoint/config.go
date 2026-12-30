@@ -86,16 +86,19 @@ type Key struct {
 	AlwaysAsk bool
 
 	// A minted site's state: the RSA key a JWT kind signs with, the cached
-	// token, and the minted tokens and rotated-out values still scrubbed.
-	rsaKey  *rsa.PrivateKey
-	minter  *minter
-	retired []secret
+	// token, and the minted tokens and rotated-out values still scrubbed, each
+	// kind in its own list: in one, a run of rotations pushed out tokens that
+	// still work.
+	rsaKey          *rsa.PrivateKey
+	minter          *minter
+	minted, retired []secret
 }
 
 type Config struct {
 	Audience     string
 	PublicURL    string
-	publicPath   string // the path of PublicURL, often empty
+	publicPath   string   // the path of PublicURL, often empty
+	LocalNames   []string // other names a local swap point is reached by (section 7.1)
 	Relay        bool
 	Upstream     string // host:port of the harness upstream; empty: real egress (section 7.7)
 	CustodianID  string
@@ -116,7 +119,8 @@ type Config struct {
 var (
 	nameRe      = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	fieldNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	prefixRe    = regexp.MustCompile(`^[A-Za-z0-9-]{0,16}[_-]?$`)
+	prefixRe    = regexp.MustCompile(`^(?:[A-Za-z0-9-]{0,15}[_-])?$`)
+	methodRe    = regexp.MustCompile(`^[A-Z]+$`)
 	queryRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	hoursRe     = regexp.MustCompile(`^([0-9]{2})-([0-9]{2})$`)
 	zoneRe      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$`)
@@ -151,7 +155,7 @@ func normHost(raw string) (string, bool) {
 	if i := strings.IndexByte(h, ':'); i >= 0 {
 		port = h[i+1:]
 		h = h[:i]
-		if port == "" || len(port) > 5 {
+		if port == "" || len(port) > 5 || port[0] == '0' {
 			return "", false
 		}
 		for j := 0; j < len(port); j++ {
@@ -160,7 +164,7 @@ func normHost(raw string) (string, bool) {
 			}
 		}
 		pn, _ := strconv.Atoi(port)
-		if pn < 1 || pn > 65535 {
+		if pn > 65535 {
 			return "", false
 		}
 	}
@@ -241,7 +245,7 @@ func parseDetail(m map[string]any, isKey bool) (*Detail, error) {
 				return nil, errors.New("actions")
 			}
 			for _, a := range l {
-				if !isToken(a) || strings.ToUpper(a) != a {
+				if !methodRe.MatchString(a) {
 					return nil, errors.New("an action is not an uppercase method")
 				}
 			}
@@ -366,10 +370,8 @@ func (d *Detail) limitsJSON() []byte {
 	return o.bytes()
 }
 
-func parseSite(v any) (Site, error) {
-	if v == nil {
-		return Site{Header: "Authorization", Template: "Bearer {secret}"}, nil
-	}
+// parseSite reads the site of the key called name.
+func parseSite(v any, name string) (Site, error) {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return Site{}, errors.New("site is not an object")
@@ -402,21 +404,21 @@ func parseSite(v any) (Site, error) {
 	}
 	_, isQ := m["query"]
 	_, isH := m["header"]
+	if !isQ {
+		s.Header = "Authorization"
+	}
 	if hasMint {
-		// A minted site is a header site; its header defaults like the template.
 		if isQ {
 			return Site{}, errors.New("a query site has no mint")
 		}
-		isH = true
-		s.Header = "Authorization"
 		mt, err := parseMint(mv)
 		if err != nil {
 			return Site{}, err
 		}
 		s.Mint = mt
 	}
-	if isQ == isH {
-		return Site{}, errors.New("site names neither or both of header and query")
+	if isQ && isH {
+		return Site{}, errors.New("site names both header and query")
 	}
 	for k, x := range m {
 		if k == "mint" {
@@ -451,7 +453,7 @@ func parseSite(v any) (Site, error) {
 			return Site{}, fmt.Errorf("unknown site member %q", k)
 		}
 	}
-	if isH {
+	if !isQ {
 		if _, has := m["template"]; !has {
 			s.Template = "Bearer {secret}" // each member defaults on its own (section 5.2)
 		}
@@ -464,6 +466,17 @@ func parseSite(v any) (Site, error) {
 			}
 		}
 	}
+	// The search (section 7.4 step 3) must find the handle where this site puts
+	// it. One it does not find would go out as it is, on a request no rule of the
+	// key has looked at.
+	h := mintHandle(name)
+	filled := "/?" + s.Query + "=" + s.Prefix + h
+	if !isQ {
+		filled = strings.Replace(s.Template, "{secret}", s.Prefix+h, 1)
+	}
+	if fs := findHandles(filled); len(fs) != 1 || filled[fs[0].start:fs[0].end] != h {
+		return Site{}, errors.New("a handle in this site would not be found: no letter or digit may stand next to {secret}")
+	}
 	return s, nil
 }
 
@@ -475,9 +488,9 @@ func loadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, errors.New("cannot read the config file")
 	}
-	m, err := parseObj(raw)
+	m, err := strictObj(raw)
 	if err != nil {
-		return nil, errors.New("the config is not a JSON object")
+		return nil, errors.New("the config is not a JSON object, each member once")
 	}
 	return configFrom(m)
 }
@@ -502,6 +515,19 @@ func configFrom(m map[string]any) (*Config, error) {
 		}
 	}
 	c.Relay, _ = m["relay"].(bool)
+	if v, has := m["local_names"]; has {
+		names, ok := v.([]any)
+		if !ok || c.Relay || len(names) > 16 {
+			return nil, errors.New("local_names is a list of up to 16 names, for a local swap point")
+		}
+		for _, x := range names {
+			n, _ := asStr(x)
+			if !validOrigin("https://" + n) {
+				return nil, errors.New("local_names holds host names in lower case, each with a port when it is not this swap point's")
+			}
+			c.LocalNames = append(c.LocalNames, n)
+		}
+	}
 	c.TestControl, _ = m["test_control"].(bool)
 	_, hasTC := m["test_control"]
 	c.mcpHarness = m["standin_harness"] != nil && !hasTC
@@ -594,7 +620,8 @@ func parseReceipts(m map[string]any, c *Config) error {
 	if err != nil || len(c.ReceiptKey) < 32 || c.ReceiptsPath == "" {
 		return errors.New("receipts.path or receipts.key_hex (at least 32 bytes)")
 	}
-	if h, ok := rc["head"].(map[string]any); ok {
+	if v := rc["head"]; v != nil {
+		h, _ := v.(map[string]any)
 		n, ok1 := asInt(h["count"])
 		last, ok2 := asStr(h["last"])
 		if !ok1 || !ok2 || n < 0 {
@@ -617,7 +644,11 @@ func parseKey(m map[string]any) (*Key, error) {
 		return nil, errors.New("value missing or shorter than 8 characters")
 	}
 	k.value = secret(val)
-	site, err := parseSite(m["site"])
+	sv, given := m["site"]
+	if !given {
+		sv = map[string]any{} // each member defaults on its own (section 5.2)
+	}
+	site, err := parseSite(sv, name)
 	if err != nil {
 		return nil, err
 	}
@@ -628,14 +659,14 @@ func parseKey(m map[string]any) (*Key, error) {
 		}
 		k.minter = &minter{}
 	}
-	if e, has := m["exp"]; has && e != nil {
+	if e, has := m["exp"]; has {
 		n, ok := asInt(e)
 		if !ok {
 			return nil, errors.New("exp")
 		}
 		k.Exp, k.HasExp = n, true
 	}
-	if n, has := m["note"]; has && n != nil {
+	if n, has := m["note"]; has {
 		s, ok := asStr(n)
 		if !ok {
 			return nil, errors.New("note")

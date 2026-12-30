@@ -27,7 +27,12 @@ func (secret) Format(f fmt.State, c rune)   { f.Write([]byte("[redacted]")) }
 
 func b64u(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
+// b64uDec takes base64url in its one spelling: no padding, no stray bits at
+// the end, and no line break, which Go's decoder skips even when strict.
 func b64uDec(s string) ([]byte, error) {
+	if strings.ContainsAny(s, "\r\n") {
+		return nil, errors.New("a line break in base64url")
+	}
 	return base64.RawURLEncoding.Strict().DecodeString(s)
 }
 
@@ -178,6 +183,95 @@ func parseObj(b []byte) (map[string]any, error) {
 	return m, nil
 }
 
+// strictObj reads a JSON object as a grant, a proof, a statement, an approval
+// and the policy are read (section 5): valid UTF-8, no member twice in one
+// object (compared after its escapes are undone) and no lone surrogate. Go
+// takes the last of two members and other parsers the first, and turns a lone
+// surrogate into U+FFFD, so one signed text would say two things.
+func strictObj(b []byte) (map[string]any, error) {
+	m, err := parseObj(b)
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(b) {
+		return nil, errors.New("not UTF-8")
+	}
+	// It is JSON, so its strings and brackets are all there is to read. open
+	// holds the names of each open object, nil for an array; name says whether
+	// the next string is a member's name.
+	var open []map[string]bool
+	name := false
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '"':
+			e := i + 1
+			for ; b[e] != '"'; e++ {
+				if b[e] == '\\' {
+					e++
+				}
+			}
+			if loneSurrogate(b[i+1 : e]) {
+				return nil, errors.New("a lone surrogate")
+			}
+			if name {
+				var s string
+				if err := json.Unmarshal(b[i:e+1], &s); err != nil {
+					return nil, err
+				}
+				if open[len(open)-1][s] {
+					return nil, errors.New("a member twice")
+				}
+				open[len(open)-1][s] = true
+				name = false
+			}
+			i = e
+		case '{':
+			open = append(open, map[string]bool{})
+			name = true
+		case '[':
+			open = append(open, nil)
+			name = false
+		case '}', ']':
+			open = open[:len(open)-1]
+			name = false
+		case ',':
+			name = open[len(open)-1] != nil
+		}
+	}
+	return m, nil
+}
+
+// loneSurrogate says whether the inside of a valid JSON string holds a \uD8XX
+// escape with no \uDCXX right after it, or a \uDCXX with none before.
+func loneSurrogate(s []byte) bool {
+	unit := func(i int) (uint64, bool) {
+		if i+6 > len(s) || s[i] != '\\' || s[i+1] != 'u' {
+			return 0, false
+		}
+		u, err := strconv.ParseUint(string(s[i+2:i+6]), 16, 16)
+		return u, err == nil
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			continue
+		}
+		u, ok := unit(i)
+		if !ok {
+			i++ // a two-character escape
+			continue
+		}
+		i += 5
+		if u < 0xd800 || u > 0xdfff {
+			continue
+		}
+		if lo, ok := unit(i + 1); u > 0xdbff || !ok || lo < 0xdc00 || lo > 0xdfff {
+			return true
+		}
+		i += 6
+	}
+	return false
+}
+
 func asInt(v any) (int64, bool) {
 	n, ok := v.(json.Number)
 	if !ok {
@@ -188,6 +282,16 @@ func asInt(v any) (int64, bool) {
 		return 0, false
 	}
 	return int64(f), true
+}
+
+// asNum is a JSON number, whole or not.
+func asNum(v any) (float64, bool) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	f, err := n.Float64()
+	return f, err == nil && !math.IsInf(f, 0)
 }
 
 func asStr(v any) (string, bool) { s, ok := v.(string); return s, ok }

@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-// rawStatus sends exactly text and returns the status and STI-Refusal.
+// rawStatus sends exactly text and returns the status and STI-Refusal. `Host: g`
+// in it stands for the swap point's own address, the only one it answers to.
 func rawStatus(t *testing.T, e *env, text string) (int, string) {
 	t.Helper()
 	c, err := net.Dial("tcp", strings.TrimPrefix(e.url, "http://"))
@@ -25,7 +26,7 @@ func rawStatus(t *testing.T, e *env, text string) (int, string) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	c.Write([]byte(text))
+	c.Write([]byte(strings.Replace(text, "\r\nHost: g\r\n", "\r\nHost: "+c.RemoteAddr().String()+"\r\n", 1)))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		return 0, ""
@@ -59,13 +60,14 @@ func TestNotForwardable(t *testing.T) {
 	}
 }
 
-// RFC 9112 3.2: an HTTP/1.1 request without Host gets 400.
+// RFC 9112 3.2: an HTTP/1.1 request without Host gets 400. An older one names
+// no address, so it is not for this swap point (SPEC 7.1).
 func TestHostHeaderRequired(t *testing.T) {
 	e := newEnv(t, okUp(t), gkeys(), nil)
 	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.1\r\nConnection: close\r\n\r\n"); st != 400 {
 		t.Errorf("HTTP/1.1 without Host got %d", st)
 	}
-	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.0\r\n\r\n"); st != 200 {
+	if st, _ := rawStatus(t, e, "GET /g.example.com/x HTTP/1.0\r\n\r\n"); st != 403 {
 		t.Errorf("HTTP/1.0 without Host got %d", st)
 	}
 }
@@ -191,6 +193,73 @@ func TestStreamHoldsNULSpread(t *testing.T) {
 			if n := longestRun(out, v); n >= 8 {
 				t.Errorf("%q x %d in pieces of %d: %d characters of the value went out", c.sep, c.gap, piece, n)
 			}
+		}
+	}
+}
+
+// Text that decodes to nothing is not read again at every piece: each look
+// gives what it releases, so the pieces that give any count the looks, and one
+// per piece reads the whole window each time. Plain text still flows behind a
+// long value, and a value that follows such text is caught.
+func TestStreamLooksAtEmptyTextSeldom(t *testing.T) {
+	v := []byte("pv_" + randBase62(32))
+	sc := newScrubber([]*Key{{Name: "K", value: secret(v)}})
+	looks := func(st *stream, text []byte) (n int) {
+		for i := 0; i < len(text); i += 64 {
+			if out, _ := st.feed(text[i:min(i+64, len(text))], false); len(out) > 0 {
+				n++
+			}
+		}
+		return
+	}
+	encodings := []func(byte, int) string{
+		func(c byte, _ int) string { return string(c) },
+		func(c byte, i int) string {
+			if i%2 == 1 {
+				return fmt.Sprintf("&#%d;", c)
+			}
+			return string(c)
+		},
+		func(c byte, i int) string {
+			if i%2 == 1 {
+				return fmt.Sprintf("%%%02x", c)
+			}
+			return string(c)
+		},
+	}
+	for _, nothing := range []string{"%00", "%2500", "&#0;", `\u0000`, `\x00`} {
+		if n := looks(sc.newStream(), []byte(strings.Repeat(nothing, 65536/len(nothing)))); n >= 100 {
+			t.Errorf("64 KB of %s in 64-byte pieces was looked at %d times", nothing, n)
+		}
+		for _, size := range []int{3000, 4090, 4200, 9000, 40000, 140000} {
+			for _, enc := range encodings {
+				var b strings.Builder
+				b.WriteString(strings.Repeat(nothing, size/len(nothing)))
+				for i, c := range v {
+					b.WriteString(enc(c, i))
+				}
+				b.WriteString(strings.Repeat(nothing, 300))
+				text, st := []byte(b.String()), sc.newStream()
+				var out []byte
+				for i := 0; i < len(text); i += 64 {
+					chunk, cut := st.feed(text[i:min(i+64, len(text))], i+64 >= len(text))
+					if cut {
+						break
+					}
+					out = append(out, chunk...)
+				}
+				if n := max(longestRun(out, v), longestRun(decodedView(out), v)); n >= 8 {
+					t.Errorf("after %d bytes of %s: %d characters of the value went out", size, nothing, n)
+				}
+			}
+		}
+	}
+	st := newScrubber([]*Key{{Name: "K", value: secret(randBase62(3200))}}).newStream()
+	st.feed([]byte(strings.Repeat("a plain line of text\n", 12000)), false)
+	for range 1000 {
+		st.feed([]byte("a plain line of text, 64 bytes of it, over and over in a stream\n"), false)
+		if n, most := len(st.pending), st.sc.maxLen*9/8+64; n > most {
+			t.Fatalf("%d bytes of plain text waited, at most %d have to", n, most)
 		}
 	}
 }

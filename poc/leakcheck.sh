@@ -16,8 +16,8 @@ if [ "${1:-}" = "--mutant" ]; then
   case "$2" in
     whole) perl -pi -e 's/^  scrub\(text, seen = null\) \{$/  scrub(text, seen = null) { return String(text) }\n  unused(text, seen) {/' "$work/src/scrub.mjs"
            grep -q 'scrub(text, seen = null) { return String(text) }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
-    stream) perl -0pi -e 's/^  push\(chunk\) \{\n.*?^  \}$/  push(chunk) { return chunk }/ms; s/^  end\(\) \{.*$/  end() { return "" }/m' "$work/src/scrub.mjs"
-           grep -q 'push(chunk) { return chunk }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
+    stream) perl -0pi -e 's/^  \*pieces\(chunk\) \{\n.*?^  \}$/  *pieces(chunk) { yield chunk }/ms; s/^  \*rest\(\) \{.*$/  *rest() { }/m' "$work/src/scrub.mjs"
+           grep -q '\*pieces(chunk) { yield chunk }' "$work/src/scrub.mjs" || { echo "mutation not applied"; exit 1; } ;;
     *) echo "mutants: whole, stream"; exit 2 ;;
   esac
   src="$work/src"
